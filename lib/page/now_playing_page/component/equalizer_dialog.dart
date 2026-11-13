@@ -659,32 +659,37 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     final maxContentHeight = (viewSize.height - 240)
         .clamp(380.0, 680.0)
         .toDouble();
-    final exclusiveExtra = playbackService.wasapiExclusive.value ? 48.0 : 0.0;
-    final contentHeight = _tabIndex == 1
-        ? math.min(
-            maxContentHeight,
-            (_effects.limiterEnabled ? 520.0 : 472.0) + exclusiveExtra,
-          )
-        : maxContentHeight;
+    final isEffectsTab = _tabIndex == 1;
     final isImporting = _isImportingWaveletEq || _isImportingFolder;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: _dialogTitle(scheme, playbackService, isImporting),
-      content: SizedBox(
-        width: contentWidth,
-        height: contentHeight,
-        child: Column(
-          children: [
-            _deviceRow(scheme, playbackService),
-            const SizedBox(height: 8),
-            _tabBar(),
-            if (playbackService.wasapiExclusive.value) ...[
+      // 音效页按内容高度收尾，EQ 页固定为最大高度让曲线吃掉剩余空间。
+      content: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxContentHeight),
+        child: SizedBox(
+          width: contentWidth,
+          child: Column(
+            mainAxisSize: isEffectsTab ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              _deviceRow(scheme, playbackService),
               const SizedBox(height: 8),
-              _exclusiveNotice(scheme),
+              _tabBar(),
+              if (playbackService.wasapiExclusive.value) ...[
+                const SizedBox(height: 8),
+                _exclusiveNotice(scheme),
+              ],
+              const SizedBox(height: 8),
+              if (isEffectsTab)
+                Flexible(
+                  child: _tabBody(scheme, playbackService, isImporting),
+                )
+              else
+                Expanded(
+                  child: _tabBody(scheme, playbackService, isImporting),
+                ),
             ],
-            const SizedBox(height: 8),
-            Expanded(child: _tabBody(scheme, playbackService, isImporting)),
-          ],
+          ),
         ),
       ),
       actions: _dialogActions(playbackService, isImporting),
@@ -1228,7 +1233,7 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         ),
         const Spacer(),
         if (!playbackService.eqEnabled)
-          Expanded(
+          Flexible(
             child: Text(
               '未启用，调整不会生效',
               textAlign: TextAlign.right,
@@ -1401,7 +1406,7 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         const Text('启用音效处理'),
         const Spacer(),
         if (!_effects.enabled)
-          Expanded(
+          Flexible(
             child: Text(
               '未启用，调整不会生效',
               textAlign: TextAlign.right,
