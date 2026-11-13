@@ -4,9 +4,11 @@ import 'package:pure_music/core/equalizer_preset_parser.dart';
 import 'package:pure_music/core/audio_dsp_settings.dart';
 import 'package:pure_music/core/design_tokens.dart';
 import 'package:pure_music/core/preference.dart';
+import 'package:pure_music/page/now_playing_page/component/eq_curve_editor.dart';
 import 'package:pure_music/play_service/play_service.dart';
 import 'package:pure_music/core/utils.dart';
 import 'package:pure_music/core/hotkeys.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -17,6 +19,8 @@ import 'package:material_symbols_icons/symbols.dart';
 const _maxEqImportFileBytes = 8 * 1024 * 1024;
 const _maxEqImportTotalBytes = 64 * 1024 * 1024;
 const _maxEqImportFileCount = 2048;
+
+enum _DeviceMenuAction { remember, autoSwitch, applyAll, forget }
 
 class _EqValuePill extends StatelessWidget {
   const _EqValuePill({required this.value});
@@ -63,6 +67,8 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   bool _isImportingWaveletEq = false;
   bool _isImportingFolder = false;
   int _tabIndex = 0;
+  int _selectedBand = 5;
+  bool _gainExpanded = false;
   static const _eqCenters = eqBandLabels;
 
   @override
@@ -621,11 +627,10 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     final scheme = Theme.of(context).colorScheme;
     final playbackService = PlayService.instance.playbackService;
     final viewSize = MediaQuery.sizeOf(context);
-    final contentWidth = (viewSize.width - 96).clamp(280.0, 600.0).toDouble();
-    final contentHeight = (viewSize.height - 260)
-        .clamp(220.0, 360.0)
+    final contentWidth = (viewSize.width - 96).clamp(320.0, 760.0).toDouble();
+    final contentHeight = (viewSize.height - 240)
+        .clamp(380.0, 620.0)
         .toDouble();
-    final bandsWidth = contentWidth < 520 ? 520.0 : contentWidth;
     final isImporting = _isImportingWaveletEq || _isImportingFolder;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
@@ -635,15 +640,15 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         height: contentHeight,
         child: Column(
           children: [
+            _deviceRow(scheme, playbackService),
+            const SizedBox(height: 8),
             _tabBar(),
             if (playbackService.wasapiExclusive.value) ...[
               const SizedBox(height: 8),
               _exclusiveNotice(scheme),
             ],
-            const SizedBox(height: 12),
-            Expanded(
-              child: _tabBody(scheme, playbackService, isImporting, bandsWidth),
-            ),
+            const SizedBox(height: 8),
+            Expanded(child: _tabBody(scheme, playbackService, isImporting)),
           ],
         ),
       ),
@@ -673,10 +678,9 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     ColorScheme scheme,
     PlaybackService playbackService,
     bool isImporting,
-    double bandsWidth,
   ) {
     if (_tabIndex == 0) {
-      return _buildEqPanel(scheme, playbackService, isImporting, bandsWidth);
+      return _buildEqPanel(scheme, playbackService, isImporting);
     }
     return _buildEffectsPanel(disabled: isImporting);
   }
@@ -723,7 +727,6 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
       ],
     );
   }
-
 
   void _toggleMenu(MenuController controller) {
     if (controller.isOpen) {
@@ -827,7 +830,6 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     );
   }
 
-
   void _resetCurrentTab(PlaybackService playbackService) {
     if (_tabIndex == 0) {
       setState(() {
@@ -850,7 +852,8 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   ) {
     return [
       TextButton.icon(
-        onPressed: isImporting || (_tabIndex == 0 ? _isFlatEq : _isDefaultEffects)
+        onPressed:
+            isImporting || (_tabIndex == 0 ? _isFlatEq : _isDefaultEffects)
             ? null
             : () => _resetCurrentTab(playbackService),
         icon: const Icon(Symbols.restart_alt),
@@ -878,22 +881,264 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     ColorScheme scheme,
     PlaybackService playbackService,
     bool isImporting,
-    double bandsWidth,
   ) {
-    return Column(
+    final editable = !isImporting;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final fixedHeight = _gainExpanded ? 288.0 : 140.0;
+        final curveHeight = (constraints.maxHeight - fixedHeight)
+            .clamp(120.0, 420.0)
+            .toDouble();
+        return SingleChildScrollView(
+          child: Column(
+            children: [
+              _eqEnableRow(scheme, playbackService, isImporting),
+              const SizedBox(height: 4),
+              SizedBox(
+                height: curveHeight,
+                child: EqCurveEditor(
+                  gains: _gains,
+                  enabled: editable,
+                  selectedBand: _selectedBand,
+                  onSelectedBandChanged: (band) =>
+                      setState(() => _selectedBand = band),
+                  onGainChanged: (band, value) =>
+                      _onBandGainChanged(playbackService, band, value),
+                  onGainChangeEnd: playbackService.savePreference,
+                ),
+              ),
+              const SizedBox(height: 4),
+              _selectedBandRow(scheme, playbackService, isImporting),
+              _gainSummaryRow(scheme, playbackService),
+              if (_gainExpanded) ...[
+                _preampRow(scheme, playbackService, isImporting),
+                _autoGainRow(scheme, playbackService, isImporting),
+                if (playbackService.eqAutoGainEnabled)
+                  _headroomRow(playbackService, isImporting),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _gainSummaryRow(ColorScheme scheme, PlaybackService playbackService) {
+    final autoGain = playbackService.eqAutoGainEnabled
+        ? '防削波 ${playbackService.eqAutoGainDb.toStringAsFixed(1)} dB'
+        : '防削波关';
+    return Row(
       children: [
-        _eqEnableRow(scheme, playbackService, isImporting),
-        const SizedBox(height: 8),
-        _preampRow(scheme, playbackService, isImporting),
-        const SizedBox(height: 12),
-        _autoGainRow(scheme, playbackService, isImporting),
-        _headroomRow(playbackService, isImporting),
-        const SizedBox(height: 4),
-        Expanded(
-          child: _bandSliders(scheme, playbackService, isImporting, bandsWidth),
+        Text(
+          '前级 ${_preampDb.toStringAsFixed(1)} dB',
+          style: TextStyle(
+            color: scheme.onSurfaceVariant,
+            fontSize: AppType.microlabel,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          autoGain,
+          style: TextStyle(
+            color: scheme.onSurfaceVariant,
+            fontSize: AppType.microlabel,
+          ),
+        ),
+        const Spacer(),
+        TextButton.icon(
+          onPressed: () => setState(() => _gainExpanded = !_gainExpanded),
+          icon: Icon(
+            _gainExpanded ? Symbols.expand_less : Symbols.expand_more,
+            size: 18,
+          ),
+          label: Text(_gainExpanded ? '收起' : '增益与保护'),
         ),
       ],
     );
+  }
+
+  void _onBandGainChanged(
+    PlaybackService playbackService,
+    int band,
+    double value,
+  ) {
+    setState(() => _gains[band] = value);
+    playbackService.setEQ(band, value);
+  }
+
+  Widget _selectedBandRow(
+    ColorScheme scheme,
+    PlaybackService playbackService,
+    bool isImporting,
+  ) {
+    final band = _selectedBand.clamp(0, eqBandCount - 1).toInt();
+    final gain = _gains[band];
+    return Row(
+      children: [
+        SizedBox(
+          width: 64,
+          child: Text(
+            '${_eqCenters[band]} Hz',
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: AppType.caption,
+              fontWeight: AppType.weightSemibold,
+            ),
+          ),
+        ),
+        _EqValuePill(value: gain),
+        Expanded(
+          child: Slider(
+            min: eqGainMinDb,
+            max: eqGainMaxDb,
+            value: gain.clamp(eqGainMinDb, eqGainMaxDb).toDouble(),
+            onChanged: isImporting
+                ? null
+                : (value) => _onBandGainChanged(playbackService, band, value),
+            onChangeEnd: isImporting
+                ? null
+                : (_) => playbackService.savePreference(),
+          ),
+        ),
+        TextButton(
+          onPressed: isImporting || gain.abs() < 0.001
+              ? null
+              : () {
+                  _onBandGainChanged(playbackService, band, 0);
+                  playbackService.savePreference();
+                },
+          child: const Text('归零'),
+        ),
+      ],
+    );
+  }
+
+  Widget _deviceRow(ColorScheme scheme, PlaybackService playbackService) {
+    final exclusive = playbackService.wasapiExclusive.value;
+    final name = playbackService.currentOutputDeviceName;
+    final hasProfile =
+        !exclusive && playbackService.currentDeviceHasAudioProfile;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+        borderRadius: AppRadius.mdCircular,
+      ),
+      child: Row(
+        children: [
+          Icon(
+            exclusive ? Symbols.headset : Symbols.speaker,
+            size: 16,
+            color: scheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '输出：${name.isEmpty ? '系统默认设备' : name}',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: scheme.onSurface,
+                fontSize: AppType.caption,
+              ),
+            ),
+          ),
+          if (exclusive)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text(
+                '独占',
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: AppType.microlabel,
+                ),
+              ),
+            )
+          else ...[
+            Text(
+              hasProfile ? '已记忆' : '未记忆',
+              style: TextStyle(
+                color: hasProfile ? scheme.primary : scheme.onSurfaceVariant,
+                fontSize: AppType.microlabel,
+              ),
+            ),
+            PopupMenuButton<_DeviceMenuAction>(
+              tooltip: '设备配置',
+              icon: const Icon(Symbols.more_vert, size: 18),
+              padding: EdgeInsets.zero,
+              onSelected: (action) => _onDeviceMenu(action, playbackService),
+              itemBuilder: (context) => _deviceMenuItems(playbackService),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<PopupMenuEntry<_DeviceMenuAction>> _deviceMenuItems(
+    PlaybackService playbackService,
+  ) {
+    final profile = playbackService.activeDeviceProfile;
+    final globalAutoSwitch =
+        AppPreference.instance.playbackPref.autoSwitchOutputDevice;
+    return [
+      const PopupMenuItem(
+        value: _DeviceMenuAction.remember,
+        child: Text('记住当前设置'),
+      ),
+      PopupMenuItem(
+        value: _DeviceMenuAction.autoSwitch,
+        enabled: profile != null && globalAutoSwitch,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(globalAutoSwitch ? '接入时自动切换' : '接入时自动切换（总开关已关）'),
+            if (profile?.autoSwitch ?? false) ...[
+              const SizedBox(width: 12),
+              const Icon(Symbols.check, size: 18),
+            ],
+          ],
+        ),
+      ),
+      const PopupMenuDivider(),
+      PopupMenuItem(
+        value: _DeviceMenuAction.applyAll,
+        enabled: playbackService.deviceAudioProfiles.length > 1,
+        child: const Text('同步到所有已记忆设备'),
+      ),
+      PopupMenuItem(
+        value: _DeviceMenuAction.forget,
+        enabled: profile != null,
+        child: const Text('忘记此设备'),
+      ),
+    ];
+  }
+
+  void _onDeviceMenu(
+    _DeviceMenuAction action,
+    PlaybackService playbackService,
+  ) {
+    final key = playbackService.activeAudioProfileKey;
+    switch (action) {
+      case _DeviceMenuAction.remember:
+        playbackService.savePreference();
+        showTextOnSnackBar('已记住当前设备的 EQ 和音效');
+      case _DeviceMenuAction.autoSwitch:
+        final profile = playbackService.activeDeviceProfile;
+        if (profile == null) return;
+        final next = !profile.autoSwitch;
+        playbackService.setDeviceAutoSwitch(key, next);
+        unawaited(AppPreference.instance.save());
+        showTextOnSnackBar(next ? '这台设备接入时自动切换' : '这台设备接入时不再自动切换');
+      case _DeviceMenuAction.applyAll:
+        final count = playbackService.applyCurrentProfileToAllDevices();
+        unawaited(AppPreference.instance.save());
+        showTextOnSnackBar('已同步到 $count 台已记忆设备');
+      case _DeviceMenuAction.forget:
+        playbackService.forgetDeviceProfile(key);
+        unawaited(AppPreference.instance.save());
+        showTextOnSnackBar('已忘记这台设备，下次调整时会重新记忆');
+    }
+    setState(() {});
   }
 
   Widget _eqEnableRow(
@@ -959,7 +1204,6 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     );
   }
 
-
   void _onPreampChanged(PlaybackService playbackService, double value) {
     setState(() => _preampDb = value);
     playbackService.setEqPreampDb(value);
@@ -995,7 +1239,6 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     );
   }
 
-
   void _onHeadroomChanged(PlaybackService playbackService, double value) {
     playbackService.setEqAutoHeadroomDb(value);
     setState(() {});
@@ -1022,88 +1265,6 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _bandSliders(
-    ColorScheme scheme,
-    PlaybackService playbackService,
-    bool isImporting,
-    double bandsWidth,
-  ) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SizedBox(
-        width: bandsWidth,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: List.generate(eqBandCount, (index) {
-            return _eqBand(scheme, playbackService, isImporting, index);
-          }),
-        ),
-      ),
-    );
-  }
-
-  Widget _eqBand(
-    ColorScheme scheme,
-    PlaybackService playbackService,
-    bool isImporting,
-    int index,
-  ) {
-    return Column(
-      children: [
-        Text(
-          '${_gains[index].toInt()}',
-          style: TextStyle(
-            fontSize: AppType.microlabel,
-            color: scheme.onSurfaceVariant,
-          ),
-        ),
-        Expanded(
-          child: RotatedBox(
-            quarterTurns: 3,
-            child: _eqBandSlider(playbackService, isImporting, index),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          _eqCenters[index],
-          style: const TextStyle(fontSize: AppType.microlabel),
-        ),
-      ],
-    );
-  }
-
-  Widget _eqBandSlider(
-    PlaybackService playbackService,
-    bool isImporting,
-    int index,
-  ) {
-    return SliderTheme(
-      data: SliderTheme.of(context).copyWith(
-        trackHeight: 4.0,
-        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.0),
-        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14.0),
-      ),
-      child: Slider(
-        min: -15.0,
-        max: 15.0,
-        value: _gains[index],
-        onChanged: isImporting || !playbackService.eqEnabled
-            ? null
-            : (value) {
-                setState(() {
-                  _gains[index] = value;
-                });
-                playbackService.setEQ(index, value);
-              },
-        onChangeEnd: isImporting
-            ? null
-            : (_) {
-                playbackService.savePreference();
-              },
-      ),
     );
   }
 
@@ -1155,7 +1316,6 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
       ],
     );
   }
-
 
   void _onLimiterChanged(bool value) {
     _updateEffects(_effects.copyWith(limiterEnabled: value), save: true);
