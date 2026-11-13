@@ -179,7 +179,7 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
         SettingsTile(
           description: '已记忆的设备',
           subtitle: _profileCount == 0
-              ? '调整 EQ 或音效后按设备自动保存'
+              ? '使用过的设备会自动记忆'
               : '$_profileCount 台设备，可单独关闭自动切换',
           action: TextButton(
             onPressed: _profileCount == 0 ? null : _manageProfiles,
