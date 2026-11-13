@@ -862,6 +862,7 @@ class PlaybackService extends ChangeNotifier {
   bool _outputDeviceReconcilePending = false;
   List<String> _knownSharedDeviceKeys = const [];
   DateTime? _manualOutputSwitchAt;
+  int _outputDeviceRequestId = 0;
   late final _outputDeviceRevision = ValueNotifier(0);
 
   /// 输出设备列表或当前选择变化时递增，供界面刷新。
@@ -930,24 +931,38 @@ class PlaybackService extends ChangeNotifier {
     if (current.length != previous.length || !current.containsAll(previous)) {
       _outputDeviceRevision.value++;
     }
-    final currentKey = _player.currentSharedDeviceKey;
+    var currentKey = _player.currentSharedDeviceKey;
 
     // 新接入且保存过配置的设备优先自动切换。
     final candidate = _autoSwitchCandidate(previous, current);
     if (candidate != null) {
       if (candidate == currentKey) return;
+      final previousSaved = _pref.sharedOutputDevice;
       final result = await _switchOutputDevice(
         candidate,
         force: true,
         persist: true,
         announce: false,
       );
-      if (!result.succeeded) return;
-      final name = _player.sharedDeviceForKey(candidate)?.name;
-      showTextOnSnackBar(
-        '已自动切换到${name == null || name.isEmpty ? '新设备' : ' $name'}',
-      );
-      return;
+      if (result.status != AudioOutputApplyStatus.applied) {
+        if (result.status == AudioOutputApplyStatus.fellBackToDefault) {
+          // 目标设备刚好消失时不要把用户原来的选择改成不存在的设备。
+          if (previousSaved != _pref.sharedOutputDevice) {
+            _pref.sharedOutputDevice = previousSaved;
+            unawaited(AppPreference.instance.save());
+          }
+          // 切换已经把输出改到默认设备，后面按最新的实际设备判断。
+          currentKey = _player.currentSharedDeviceKey;
+        } else {
+          return;
+        }
+      } else {
+        final name = _player.sharedDeviceForKey(candidate)?.name;
+        showTextOnSnackBar(
+          '已自动切换到${name == null || name.isEmpty ? '新设备' : ' $name'}',
+        );
+        return;
+      }
     }
 
     final saved = _pref.sharedOutputDevice;
@@ -1041,10 +1056,19 @@ class PlaybackService extends ChangeNotifier {
         activeKey: '',
       );
     }
+    final requestId = ++_outputDeviceRequestId;
     _eq.captureActiveDeviceProfile(touch: false);
     final faded = await _player.fadeOutForDeviceSwitch();
     if (_closed) {
       if (faded) _player.resetDeviceSwitchGain();
+      return const AudioOutputApplyResult(
+        status: AudioOutputApplyStatus.failed,
+        requestedKey: '',
+        activeKey: '',
+      );
+    }
+    // 已有更新的切换请求时让位，避免自动切换盖掉手动选择。
+    if (requestId != _outputDeviceRequestId) {
       return const AudioOutputApplyResult(
         status: AudioOutputApplyStatus.failed,
         requestedKey: '',
