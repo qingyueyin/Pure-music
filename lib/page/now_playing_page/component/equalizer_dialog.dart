@@ -659,10 +659,11 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     final maxContentHeight = (viewSize.height - 240)
         .clamp(380.0, 680.0)
         .toDouble();
+    final exclusiveExtra = playbackService.wasapiExclusive.value ? 48.0 : 0.0;
     final contentHeight = _tabIndex == 1
         ? math.min(
             maxContentHeight,
-            _effects.limiterEnabled ? 520.0 : 472.0,
+            (_effects.limiterEnabled ? 520.0 : 472.0) + exclusiveExtra,
           )
         : maxContentHeight;
     final isImporting = _isImportingWaveletEq || _isImportingFolder;
@@ -1227,11 +1228,15 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         ),
         const Spacer(),
         if (!playbackService.eqEnabled)
-          Text(
-            '未启用，调整不会生效',
-            style: TextStyle(
-              color: scheme.onSurfaceVariant,
-              fontSize: AppType.microlabel,
+          Expanded(
+            child: Text(
+              '未启用，调整不会生效',
+              textAlign: TextAlign.right,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: AppType.microlabel,
+              ),
             ),
           ),
         const SizedBox(width: 8),
@@ -1396,11 +1401,15 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         const Text('启用音效处理'),
         const Spacer(),
         if (!_effects.enabled)
-          Text(
-            '未启用，调整不会生效',
-            style: TextStyle(
-              color: scheme.onSurfaceVariant,
-              fontSize: AppType.microlabel,
+          Expanded(
+            child: Text(
+              '未启用，调整不会生效',
+              textAlign: TextAlign.right,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: AppType.microlabel,
+              ),
             ),
           ),
         const SizedBox(width: 8),
