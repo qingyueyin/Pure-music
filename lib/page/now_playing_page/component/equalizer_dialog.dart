@@ -22,6 +22,38 @@ const _maxEqImportFileCount = 2048;
 
 enum _DeviceMenuAction { remember, autoSwitch, applyAll, forget }
 
+String _formatFrequency(double hz) {
+  if (hz < 1000) return '${hz.round()} Hz';
+  final value = hz / 1000;
+  final text = value == value.roundToDouble()
+      ? value.toStringAsFixed(0)
+      : value.toStringAsFixed(1);
+  return '$text kHz';
+}
+
+class _MenuSectionLabel extends StatelessWidget {
+  const _MenuSectionLabel(this.text, {this.emphasized = false});
+
+  final String text;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: emphasized ? scheme.onSurface : scheme.onSurfaceVariant,
+          fontSize: emphasized ? AppType.caption : AppType.microlabel,
+          fontWeight: AppType.weightSemibold,
+        ),
+      ),
+    );
+  }
+}
+
 class _EqValuePill extends StatelessWidget {
   const _EqValuePill({required this.value});
 
@@ -69,7 +101,6 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   int _tabIndex = 0;
   int _selectedBand = 5;
   bool _gainExpanded = false;
-  static const _eqCenters = eqBandLabels;
 
   @override
   void initState() {
@@ -123,32 +154,29 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     required ValueChanged<double> onChanged,
     bool enabled = true,
   }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          SizedBox(width: 48, child: Text(label)),
-          Expanded(
-            child: Slider(
-              value: value.clamp(min, max).toDouble(),
-              min: min,
-              max: max,
-              onChanged: enabled ? onChanged : null,
-              onChangeEnd: enabled
-                  ? (_) => PlayService.instance.playbackService.savePreference()
-                  : null,
-            ),
+    return Row(
+      children: [
+        SizedBox(width: 48, child: Text(label)),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min,
+            max: max,
+            onChanged: enabled ? onChanged : null,
+            onChangeEnd: enabled
+                ? (_) => PlayService.instance.playbackService.savePreference()
+                : null,
           ),
-          SizedBox(
-            width: 48,
-            child: Text(
-              format(value),
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontSize: AppType.microlabel),
-            ),
+        ),
+        SizedBox(
+          width: 48,
+          child: Text(
+            format(value),
+            textAlign: TextAlign.end,
+            style: const TextStyle(fontSize: AppType.microlabel),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -628,9 +656,15 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     final playbackService = PlayService.instance.playbackService;
     final viewSize = MediaQuery.sizeOf(context);
     final contentWidth = (viewSize.width - 96).clamp(320.0, 760.0).toDouble();
-    final contentHeight = (viewSize.height - 240)
-        .clamp(380.0, 620.0)
+    final maxContentHeight = (viewSize.height - 240)
+        .clamp(380.0, 680.0)
         .toDouble();
+    final contentHeight = _tabIndex == 1
+        ? math.min(
+            maxContentHeight,
+            _effects.limiterEnabled ? 520.0 : 472.0,
+          )
+        : maxContentHeight;
     final isImporting = _isImportingWaveletEq || _isImportingFolder;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
@@ -741,7 +775,7 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
       builder: (context, controller, child) {
         return IconButton(
           onPressed: isImporting ? null : () => _toggleMenu(controller),
-          tooltip: '预设',
+          tooltip: 'EQ 预设',
           icon: const Icon(Symbols.queue_music),
         );
       },
@@ -755,10 +789,15 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   ) {
     final presets = playbackService.eqPresets;
     return [
-      if (presets.isEmpty)
-        const MenuItemButton(onPressed: null, child: Text('无预设')),
-      ...presets.map((preset) => _presetMenuItem(preset, isImporting)),
+      const _MenuSectionLabel('EQ 预设', emphasized: true),
       const Divider(),
+      const _MenuSectionLabel('我的预设'),
+      if (presets.isEmpty)
+        const MenuItemButton(onPressed: null, child: Text('暂无自定义预设'))
+      else
+        ...presets.map((preset) => _presetMenuItem(preset, isImporting)),
+      const Divider(),
+      const _MenuSectionLabel('内置预设'),
       for (final preset in builtInAudioPresets)
         MenuItemButton(
           onPressed: isImporting
@@ -883,41 +922,60 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     bool isImporting,
   ) {
     final editable = !isImporting;
+    final eqActive = playbackService.eqEnabled;
+    final dimmedControls = Opacity(
+      opacity: eqActive ? 1 : 0.45,
+      child: Column(
+        children: [
+          _selectedBandRow(scheme, playbackService, isImporting),
+          _gainSummaryRow(scheme, playbackService),
+          if (_gainExpanded) ...[
+            _preampRow(scheme, playbackService, isImporting),
+            _autoGainRow(scheme, playbackService, isImporting),
+            if (playbackService.eqAutoGainEnabled)
+              _headroomRow(playbackService, isImporting),
+          ],
+        ],
+      ),
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final fixedHeight = _gainExpanded ? 288.0 : 140.0;
-        final curveHeight = (constraints.maxHeight - fixedHeight)
-            .clamp(120.0, 420.0)
-            .toDouble();
-        return SingleChildScrollView(
-          child: Column(
+        final curve = Opacity(
+          opacity: eqActive ? 1 : 0.45,
+          child: EqCurveEditor(
+            gains: _gains,
+            enabled: editable,
+            selectedBand: _selectedBand,
+            onSelectedBandChanged: (band) =>
+                setState(() => _selectedBand = band),
+            onGainChanged: (band, value) =>
+                _onBandGainChanged(playbackService, band, value),
+            onGainChangeEnd: playbackService.savePreference,
+          ),
+        );
+        Widget buildColumn(Widget curveChild) {
+          return Column(
             children: [
               _eqEnableRow(scheme, playbackService, isImporting),
               const SizedBox(height: 4),
-              SizedBox(
-                height: curveHeight,
-                child: EqCurveEditor(
-                  gains: _gains,
-                  enabled: editable,
-                  selectedBand: _selectedBand,
-                  onSelectedBandChanged: (band) =>
-                      setState(() => _selectedBand = band),
-                  onGainChanged: (band, value) =>
-                      _onBandGainChanged(playbackService, band, value),
-                  onGainChangeEnd: playbackService.savePreference,
-                ),
-              ),
+              curveChild,
               const SizedBox(height: 4),
-              _selectedBandRow(scheme, playbackService, isImporting),
-              _gainSummaryRow(scheme, playbackService),
-              if (_gainExpanded) ...[
-                _preampRow(scheme, playbackService, isImporting),
-                _autoGainRow(scheme, playbackService, isImporting),
-                if (playbackService.eqAutoGainEnabled)
-                  _headroomRow(playbackService, isImporting),
-              ],
+              dimmedControls,
             ],
-          ),
+          );
+        }
+
+        final minHeight =
+            300.0 +
+            (_gainExpanded
+                ? 96.0 +
+                      (playbackService.eqAutoGainEnabled ? 48.0 : 0.0)
+                : 0.0);
+        if (constraints.maxHeight >= minHeight) {
+          return buildColumn(Expanded(child: curve));
+        }
+        return SingleChildScrollView(
+          child: buildColumn(SizedBox(height: 140, child: curve)),
         );
       },
     );
@@ -978,7 +1036,7 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         SizedBox(
           width: 64,
           child: Text(
-            '${_eqCenters[band]} Hz',
+            _formatFrequency(eqBandFrequenciesHz[band]),
             style: TextStyle(
               color: scheme.onSurface,
               fontSize: AppType.caption,
@@ -1016,6 +1074,9 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   Widget _deviceRow(ColorScheme scheme, PlaybackService playbackService) {
     final exclusive = playbackService.wasapiExclusive.value;
     final name = playbackService.currentOutputDeviceName;
+    final displayName = name.isEmpty || name.toLowerCase() == 'default'
+        ? '系统默认设备'
+        : name;
     final hasProfile =
         !exclusive && playbackService.currentDeviceHasAudioProfile;
     return Container(
@@ -1034,7 +1095,7 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '输出：${name.isEmpty ? '系统默认设备' : name}',
+              '输出：$displayName',
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: scheme.onSurface,
@@ -1085,31 +1146,40 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         value: _DeviceMenuAction.remember,
         child: Text('记住当前设置'),
       ),
-      PopupMenuItem(
-        value: _DeviceMenuAction.autoSwitch,
-        enabled: profile != null && globalAutoSwitch,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(globalAutoSwitch ? '接入时自动切换' : '接入时自动切换（总开关已关）'),
-            if (profile?.autoSwitch ?? false) ...[
-              const SizedBox(width: 12),
-              const Icon(Symbols.check, size: 18),
+      if (profile == null)
+        const PopupMenuItem<_DeviceMenuAction>(
+          enabled: false,
+          child: Text('调整 EQ 后会自动记忆'),
+        )
+      else ...[
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: _DeviceMenuAction.autoSwitch,
+          enabled: globalAutoSwitch,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                globalAutoSwitch ? '接入时自动切换' : '接入时自动切换（总开关已关）',
+              ),
+              if (profile.autoSwitch) ...[
+                const SizedBox(width: 12),
+                const Icon(Symbols.check, size: 18),
+              ],
             ],
-          ],
+          ),
         ),
-      ),
-      const PopupMenuDivider(),
-      PopupMenuItem(
-        value: _DeviceMenuAction.applyAll,
-        enabled: playbackService.deviceAudioProfiles.length > 1,
-        child: const Text('同步到所有已记忆设备'),
-      ),
-      PopupMenuItem(
-        value: _DeviceMenuAction.forget,
-        enabled: profile != null,
-        child: const Text('忘记此设备'),
-      ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: _DeviceMenuAction.applyAll,
+          enabled: playbackService.deviceAudioProfiles.length > 1,
+          child: const Text('同步到所有已记忆设备'),
+        ),
+        const PopupMenuItem(
+          value: _DeviceMenuAction.forget,
+          child: Text('忘记此设备'),
+        ),
+      ],
     ];
   }
 
@@ -1156,6 +1226,15 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
           ),
         ),
         const Spacer(),
+        if (!playbackService.eqEnabled)
+          Text(
+            '未启用，调整不会生效',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: AppType.microlabel,
+            ),
+          ),
+        const SizedBox(width: 8),
         Switch(
           value: playbackService.eqEnabled,
           onChanged: isImporting
@@ -1269,24 +1348,34 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   }
 
   Widget _buildEffectsPanel({required bool disabled}) {
+    final active = _effects.enabled;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _effectsEnableRow(disabled),
-          _limiterRow(disabled),
-          if (_effects.limiterEnabled)
-            _effectSlider(
-              label: '上限',
-              value: _effects.limiterCeilingDb,
-              min: -12,
-              max: -0.1,
-              format: (value) => '${value.toStringAsFixed(1)}dB',
-              onChanged: (value) =>
-                  _updateEffects(_effects.copyWith(limiterCeilingDb: value)),
-              enabled: !disabled,
+          Opacity(
+            opacity: active ? 1 : 0.45,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _limiterRow(disabled),
+                if (_effects.limiterEnabled)
+                  _effectSlider(
+                    label: '上限',
+                    value: _effects.limiterCeilingDb,
+                    min: -12,
+                    max: -0.1,
+                    format: (value) => '${value.toStringAsFixed(1)}dB',
+                    onChanged: (value) => _updateEffects(
+                      _effects.copyWith(limiterCeilingDb: value),
+                    ),
+                    enabled: !disabled,
+                  ),
+                ..._toneSliders(disabled),
+              ],
             ),
-          ..._toneSliders(disabled),
+          ),
           const SizedBox(height: 8),
           Text(
             '处理顺序：EQ → 滤波 → 染色 → 压缩 → 输出 → 峰值保护',
@@ -1301,10 +1390,20 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   }
 
   Widget _effectsEnableRow(bool disabled) {
+    final scheme = Theme.of(context).colorScheme;
     return Row(
       children: [
         const Text('启用音效处理'),
         const Spacer(),
+        if (!_effects.enabled)
+          Text(
+            '未启用，调整不会生效',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: AppType.microlabel,
+            ),
+          ),
+        const SizedBox(width: 8),
         Switch(
           value: _effects.enabled,
           onChanged: disabled
@@ -1344,7 +1443,7 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
           dspHighPassMaxHz,
           _effects.lowPassHz - dspMinimumPassBandGapHz,
         ),
-        format: (value) => '${value.round()}Hz',
+        format: _formatFrequency,
         onChanged: (value) =>
             _updateEffects(_effects.copyWith(highPassHz: value)),
         enabled: !disabled,
@@ -1357,7 +1456,7 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
           _effects.highPassHz + dspMinimumPassBandGapHz,
         ),
         max: dspLowPassMaxHz,
-        format: (value) => '${(value / 1000).toStringAsFixed(1)}k',
+        format: _formatFrequency,
         onChanged: (value) =>
             _updateEffects(_effects.copyWith(lowPassHz: value)),
         enabled: !disabled,
