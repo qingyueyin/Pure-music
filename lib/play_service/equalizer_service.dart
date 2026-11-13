@@ -56,9 +56,11 @@ class EqualizerService {
   bool get eqEnabled => _pref.eqEnabled;
   AudioDspSettings get audioEffects => _pref.audioDspSettings;
 
-  /// 当前实际输出设备对应的配置 key。
-  String get activeDeviceKey =>
-      _player.resolveSharedDeviceKey(_pref.sharedOutputDevice);
+  /// 当前实际输出设备对应的配置 key。优先用已套用的 key，避免每次读取都重新枚举设备。
+  String get activeDeviceKey {
+    if (_appliedDeviceKey.isNotEmpty) return _appliedDeviceKey;
+    return _player.resolveSharedDeviceKey(_pref.sharedOutputDevice);
+  }
 
   double _computeEqAutoGainDb() {
     return computeEqAutoGainDb(
@@ -175,6 +177,8 @@ class EqualizerService {
         : activeDeviceKey;
     if (key.isEmpty) return;
     final existing = _pref.deviceAudioProfiles[key];
+    // touch 为 false 只表示把参数写回旧设备，没有档案就不该凭空建档。
+    if (!touch && existing == null) return;
     _pref.deviceAudioProfiles[key] = DeviceAudioProfile(
       deviceName:
           _player.sharedDeviceForKey(key)?.name ?? existing?.deviceName ?? '',
