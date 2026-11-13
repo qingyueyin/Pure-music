@@ -11,6 +11,7 @@ class DeviceAudioProfile {
     required this.eqAutoHeadroomDb,
     required this.audioDspSettings,
     required this.updatedAtMs,
+    this.autoSwitch = true,
   });
 
   String deviceName;
@@ -22,6 +23,9 @@ class DeviceAudioProfile {
   AudioDspSettings audioDspSettings;
   int updatedAtMs;
 
+  /// 这台设备接入时是否自动把输出切过来。
+  bool autoSwitch;
+
   Map<String, dynamic> toMap() => {
     'deviceName': deviceName,
     'eqGains': eqGains,
@@ -32,6 +36,7 @@ class DeviceAudioProfile {
     'eqAutoHeadroomDb': eqAutoHeadroomDb,
     'audioDspSettings': audioDspSettings.toMap(),
     'updatedAtMs': updatedAtMs,
+    'autoSwitch': autoSwitch,
   };
 
   factory DeviceAudioProfile.fromMap(Map<String, dynamic> map) {
@@ -62,6 +67,7 @@ class DeviceAudioProfile {
         min: 0,
         max: 0x7fffffffffffffff,
       ),
+      autoSwitch: _normalizedBool(map['autoSwitch'], defaultValue: true),
     );
   }
 }

@@ -857,11 +857,55 @@ class PlaybackService extends ChangeNotifier {
       ? AppPreference.instance.playbackPref.wasapiOutputDevice
       : AppPreference.instance.playbackPref.sharedOutputDevice;
 
+  /// 当前实际输出设备的显示名；拿不到时返回空字符串。
+  String get currentOutputDeviceName {
+    if (_player.wasapiExclusive) {
+      final key = AppPreference.instance.playbackPref.wasapiOutputDevice;
+      for (final device in _player.listWasapiOutputDevices()) {
+        if (device.key == key) return device.name;
+      }
+      return '';
+    }
+    final key = _player.currentSharedDeviceKey;
+    if (key.isEmpty) return '';
+    return _player.sharedDeviceForKey(key)?.name ?? '';
+  }
+
+  /// 当前共享输出设备对应的 EQ 记忆 key。
+  String get activeAudioProfileKey => _eq.activeDeviceKey;
+
+  bool get currentDeviceHasAudioProfile {
+    if (_player.wasapiExclusive) return false;
+    return AppPreference.instance.playbackPref.deviceAudioProfiles.containsKey(
+      activeAudioProfileKey,
+    );
+  }
+
+  List<MapEntry<String, DeviceAudioProfile>> get deviceAudioProfiles =>
+      _eq.deviceAudioProfiles;
+
+  DeviceAudioProfile? get activeDeviceProfile => _eq.activeDeviceProfile;
+
+  bool setDeviceAutoSwitch(String deviceKey, bool value) =>
+      _eq.setDeviceAutoSwitch(deviceKey, value);
+
+  bool forgetDeviceProfile(String deviceKey) =>
+      _eq.forgetDeviceProfile(deviceKey);
+
+  int clearDeviceProfiles() => _eq.clearDeviceProfiles();
+
+  int applyCurrentProfileToAllDevices() =>
+      _eq.applyCurrentProfileToAllDevices();
+
   Timer? _outputDeviceDebounce;
   bool _outputDeviceReconciling = false;
   bool _outputDeviceReconcilePending = false;
   List<String> _knownSharedDeviceKeys = const [];
-  DateTime? _manualOutputSwitchAt;
+
+  /// 手动切换时已在场的设备。用户已经明确选过别的输出，这些设备本次运行内
+  /// 不再自动抢；拔掉后移出，重新插入时恢复自动切换资格。
+  Set<String> _manualSwitchSuppressedKeys = <String>{};
+  bool _outputSwitchInFlight = false;
   int _outputDeviceRequestId = 0;
   late final _outputDeviceRevision = ValueNotifier(0);
 
@@ -922,12 +966,19 @@ class PlaybackService extends ChangeNotifier {
   Future<void> _reconcileOutputDevicesOnce() async {
     // 独占模式下输出由 WASAPI 自己管理，退出独占后再统一处理。
     if (_player.wasapiExclusive) return;
+    // 切换进行中先不动，结束后重算，避免自动切换盖掉手动选择。
+    if (_outputSwitchInFlight) {
+      _outputDeviceReconcilePending = true;
+      return;
+    }
     final keys = _sharedDeviceKeys();
     // 枚举失败时不要当成设备全部被拔掉。
     if (keys.isEmpty) return;
     final previous = _knownSharedDeviceKeys.toSet();
     final current = keys.toSet();
     _knownSharedDeviceKeys = keys;
+    // 拔掉的设备移出抑制集合，重新插入时可以再次自动切换。
+    _manualSwitchSuppressedKeys.retainAll(current);
     if (current.length != previous.length || !current.containsAll(previous)) {
       _outputDeviceRevision.value++;
     }
@@ -937,6 +988,12 @@ class PlaybackService extends ChangeNotifier {
     final candidate = _autoSwitchCandidate(previous, current);
     if (candidate != null) {
       if (candidate == currentKey) return;
+      final candidateName = _player.sharedDeviceForKey(candidate)?.name ?? '';
+      log.playback.info(
+        'output_device_auto_switch',
+        '新设备接入，自动切换输出',
+        fields: {'device': candidateName, 'key': candidate},
+      );
       final previousSaved = _pref.sharedOutputDevice;
       final result = await _switchOutputDevice(
         candidate,
@@ -954,12 +1011,25 @@ class PlaybackService extends ChangeNotifier {
           // 切换已经把输出改到默认设备，后面按最新的实际设备判断。
           currentKey = _player.currentSharedDeviceKey;
         } else {
+          log.playback.warn(
+            'output_device_auto_switch',
+            '自动切换输出失败，保持当前设备',
+            fields: {'device': candidateName, 'key': candidate},
+          );
+          showTextOnSnackBar(
+            '自动切换到${candidateName.isEmpty ? '新设备' : ' $candidateName'}失败，已保持当前设备',
+            variant: ToastVariant.error,
+          );
           return;
         }
       } else {
-        final name = _player.sharedDeviceForKey(candidate)?.name;
+        log.playback.info(
+          'output_device_auto_switch',
+          '已自动切换输出',
+          fields: {'device': candidateName, 'key': candidate},
+        );
         showTextOnSnackBar(
-          '已自动切换到${name == null || name.isEmpty ? '新设备' : ' $name'}',
+          '已自动切换到${candidateName.isEmpty ? '新设备' : ' $candidateName'}',
         );
         return;
       }
@@ -981,7 +1051,11 @@ class PlaybackService extends ChangeNotifier {
         return;
       }
       // 启动时可能因为设备缺失落到默认设备，设备回来后补一次重新初始化。
-      if (currentKey != targetKey) {
+      // 关闭自动切换或这台设备单独关了自动切换时，只保留“设备消失回落默认”。
+      final savedProfile = _pref.deviceAudioProfiles[targetKey];
+      final canRestore =
+          _pref.autoSwitchOutputDevice && (savedProfile?.autoSwitch ?? true);
+      if (currentKey != targetKey && canRestore) {
         await _switchOutputDevice(
           saved,
           force: true,
@@ -1008,14 +1082,11 @@ class PlaybackService extends ChangeNotifier {
 
   String? _autoSwitchCandidate(Set<String> previous, Set<String> current) {
     if (!_pref.autoSwitchOutputDevice) return null;
-    final manualAt = _manualOutputSwitchAt;
-    if (manualAt != null &&
-        DateTime.now().difference(manualAt) < const Duration(seconds: 3)) {
-      return null;
-    }
     final added = current.difference(previous);
     if (added.isEmpty) return null;
-    return _mostRecentProfiledDevice(added);
+    return _mostRecentProfiledDevice(
+      added.where((key) => !_manualSwitchSuppressedKeys.contains(key)).toSet(),
+    );
   }
 
   String? _mostRecentProfiledDevice(Set<String> keys) {
@@ -1023,7 +1094,7 @@ class PlaybackService extends ChangeNotifier {
     var bestAt = -1;
     for (final key in keys) {
       final profile = _pref.deviceAudioProfiles[key];
-      if (profile == null) continue;
+      if (profile == null || !profile.autoSwitch) continue;
       if (profile.updatedAtMs > bestAt) {
         best = key;
         bestAt = profile.updatedAtMs;
@@ -1034,13 +1105,20 @@ class PlaybackService extends ChangeNotifier {
 
   /// 切换输出设备并保存；播放中会保留位置重建输出，切换前淡出 20ms 防爆音。
   Future<AudioOutputApplyResult> setOutputDevice(String deviceKey) async {
-    _manualOutputSwitchAt = DateTime.now();
-    return _switchOutputDevice(
-      deviceKey,
-      force: false,
-      persist: true,
-      announce: true,
-    );
+    // 记录用户做选择时已经在场的设备，它们本次运行内不再自动抢输出。
+    _manualSwitchSuppressedKeys = _sharedDeviceKeys().toSet();
+    _outputSwitchInFlight = true;
+    try {
+      return await _switchOutputDevice(
+        deviceKey,
+        force: false,
+        persist: true,
+        announce: true,
+      );
+    } finally {
+      _outputSwitchInFlight = false;
+      _scheduleOutputDeviceReconcile();
+    }
   }
 
   Future<AudioOutputApplyResult> _switchOutputDevice(
@@ -1093,14 +1171,11 @@ class PlaybackService extends ChangeNotifier {
       if (persist) unawaited(AppPreference.instance.save());
     }
     if (announce) {
-      showTextOnSnackBar(
-        switch (result.status) {
-          AudioOutputApplyStatus.applied => '已切换输出设备',
-          AudioOutputApplyStatus.fellBackToDefault => '设备不可用，已回退系统默认',
-          AudioOutputApplyStatus.failed => '切换输出设备失败',
-        },
-        variant: result.succeeded ? ToastVariant.success : ToastVariant.error,
-      );
+      showTextOnSnackBar(switch (result.status) {
+        AudioOutputApplyStatus.applied => '已切换输出设备',
+        AudioOutputApplyStatus.fellBackToDefault => '设备不可用，已回退系统默认',
+        AudioOutputApplyStatus.failed => '切换输出设备失败',
+      }, variant: result.succeeded ? ToastVariant.success : ToastVariant.error);
     }
     return result;
   }
@@ -1944,7 +2019,11 @@ class PlaybackService extends ChangeNotifier {
   }
 
   /// 预热下一曲的封面字节本体，排到封面过渡结束后，避免和过渡帧抢主线程。
-  void _onSongChangeCoverBytes(int token, int audioIndex, List<Audio> playlist) {
+  void _onSongChangeCoverBytes(
+    int token,
+    int audioIndex,
+    List<Audio> playlist,
+  ) {
     if (!_songChangeTasks.isCurrent(token)) return;
     if (audioIndex + 1 >= playlist.length) return;
     final next = playlist[audioIndex + 1];
@@ -2721,9 +2800,7 @@ class PlaybackService extends ChangeNotifier {
     final effectivePosition = transitioned ? _player.position : position;
     final remaining = _player.length - effectivePosition;
     // 队列里还没有下一曲时立即补建，避免曲尾 200ms 内播完掉到非无缝兜底。
-    if (transitioned ||
-        remaining > 1.0 ||
-        _pendingGaplessTransition == null) {
+    if (transitioned || remaining > 1.0 || _pendingGaplessTransition == null) {
       _rebuildGaplessPreparation();
     }
     _updateSmtcPosition();

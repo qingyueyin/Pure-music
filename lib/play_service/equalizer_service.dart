@@ -187,6 +187,7 @@ class EqualizerService {
       updatedAtMs: touch
           ? DateTime.now().millisecondsSinceEpoch
           : existing?.updatedAtMs ?? 0,
+      autoSwitch: existing?.autoSwitch ?? true,
     );
     _appliedDeviceKey = key;
     _pruneDeviceProfiles();
@@ -248,6 +249,45 @@ class EqualizerService {
     for (var i = 0; i < entries.length - maxProfiles; i++) {
       profiles.remove(entries[i].key);
     }
+  }
+
+  /// 已记忆的设备，按最近使用时间从新到旧。
+  List<MapEntry<String, DeviceAudioProfile>> get deviceAudioProfiles {
+    return _pref.deviceAudioProfiles.entries.toList()
+      ..sort((a, b) => b.value.updatedAtMs.compareTo(a.value.updatedAtMs));
+  }
+
+  DeviceAudioProfile? get activeDeviceProfile =>
+      _pref.deviceAudioProfiles[activeDeviceKey];
+
+  bool setDeviceAutoSwitch(String deviceKey, bool value) {
+    final profile = _pref.deviceAudioProfiles[deviceKey];
+    if (profile == null || profile.autoSwitch == value) return false;
+    profile.autoSwitch = value;
+    return true;
+  }
+
+  bool forgetDeviceProfile(String deviceKey) =>
+      _pref.deviceAudioProfiles.remove(deviceKey) != null;
+
+  int clearDeviceProfiles() {
+    final count = _pref.deviceAudioProfiles.length;
+    _pref.deviceAudioProfiles.clear();
+    return count;
+  }
+
+  /// 把当前 EQ / DSP 复制到所有已记忆设备，保留设备名和自动切换开关。
+  int applyCurrentProfileToAllDevices() {
+    final profiles = _pref.deviceAudioProfiles.values;
+    for (final profile in profiles) {
+      profile.eqGains = List<double>.from(_pref.eqGains);
+      profile.eqEnabled = _pref.eqEnabled;
+      profile.eqPreampDb = _pref.eqPreampDb;
+      profile.eqAutoGainEnabled = _pref.eqAutoGainEnabled;
+      profile.eqAutoHeadroomDb = _pref.eqAutoHeadroomDb;
+      profile.audioDspSettings = _pref.audioDspSettings;
+    }
+    return _pref.deviceAudioProfiles.length;
   }
 
   void setEqPreampDb(double value) {
@@ -447,7 +487,12 @@ class EqualizerService {
       try {
         _restoreRuntimeSnapshot(previous);
       } catch (restoreError, restoreTrace) {
-        log.bass.error('legacy', '回滚 EQ 预设失败', error: restoreError, stackTrace: restoreTrace);
+        log.bass.error(
+          'legacy',
+          '回滚 EQ 预设失败',
+          error: restoreError,
+          stackTrace: restoreTrace,
+        );
       }
       return false;
     }
