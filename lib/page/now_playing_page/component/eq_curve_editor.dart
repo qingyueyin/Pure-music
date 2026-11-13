@@ -146,6 +146,13 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
                       widget.onGainChangeEnd();
                     }
                   : null,
+              onPanCancel: widget.enabled
+                  ? () {
+                      if (_draggingBand == null) return;
+                      _draggingBand = null;
+                      widget.onGainChangeEnd();
+                    }
+                  : null,
               child: CustomPaint(
                 painter: _EqCurvePainter(
                   gains: widget.gains,
