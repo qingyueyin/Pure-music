@@ -22,6 +22,11 @@ import 'package:path/path.dart' as path;
 
 const int _bassConfigMidiDeffont = 0x10403;
 
+/// BASS_CONFIG_DEV_NOTIFY：设备列表变化时回调，比轮询可靠。
+const int _bassConfigDevNotify = 33;
+const int _bassDeviceNotifyEnabled = 0;
+const int _bassDeviceNotifyDefault = 1;
+
 /// 播放预缓冲。解码可以提前准备，不直接等于听到的延迟。
 const int _playbackBufferMs = 500;
 
@@ -153,6 +158,14 @@ class BassPlayer {
   BassChannel? _bassChannel;
   ffi.NativeCallable<BassSyncProc>? _queueSyncCallback;
   ffi.NativeCallable<BassSyncProc>? _posSyncCallback;
+  ffi.NativeCallable<ffi.Void Function(ffi.Uint32)>? _deviceNotifyCallback;
+
+  /// 输出设备列表变化（插拔、启用/禁用）。
+  void Function()? onDeviceListChanged;
+
+  /// 系统默认输出设备变化。
+  void Function()? onDefaultDeviceChanged;
+
   bool get isBassFxLoaded => _bassFx != null;
 
   late final String _bassDir;
@@ -410,6 +423,50 @@ class BassPlayer {
     return null;
   }
 
+  /// 系统默认输出设备的 key，没有可用设备时返回空字符串。
+  String get defaultSharedDeviceKey {
+    for (final device in listSharedOutputDevices()) {
+      if (device.isDefault) return device.key;
+    }
+    return '';
+  }
+
+  /// 当前实际打开的输出设备 key；没有初始化或找不到时返回空字符串。
+  String get currentSharedDeviceKey {
+    final index = _bass.BASS_GetDevice();
+    if (index < 0 || index > 0x7fffffff) return '';
+    for (final device in listSharedOutputDevices()) {
+      if (device.index == index) return device.key;
+    }
+    return '';
+  }
+
+  /// 把保存的 key（可能是旧版设备名）解析成当前设备列表里的 key。
+  /// 设备不存在时回落到系统默认设备。
+  String resolveSharedDeviceKey(String key) {
+    final target = _normalizeDeviceKey(key);
+    if (target.isEmpty) return defaultSharedDeviceKey;
+    for (final device in listSharedOutputDevices()) {
+      if (_normalizeDeviceKey(device.key) == target ||
+          _normalizeDeviceKey(device.name) == target) {
+        return device.key;
+      }
+    }
+    return defaultSharedDeviceKey;
+  }
+
+  AudioOutputDevice? sharedDeviceForKey(String key) {
+    final target = _normalizeDeviceKey(key);
+    if (target.isEmpty) return null;
+    for (final device in listSharedOutputDevices()) {
+      if (_normalizeDeviceKey(device.key) == target ||
+          _normalizeDeviceKey(device.name) == target) {
+        return device;
+      }
+    }
+    return null;
+  }
+
   /// 返回 null 表示已选择但当前不存在，-1 表示系统默认。
   int? _resolveWasapiDeviceIndex(String key) {
     final target = _normalizeDeviceKey(key);
@@ -426,14 +483,26 @@ class BassPlayer {
   /// 切换输出设备并保存设置；正在播放时保留播放位置重建输出。
   ///
   /// 返回是否已达到期望的输出模式。设备名不存在时按系统默认设备初始化。
-  AudioOutputApplyResult applyOutputDevice(String deviceKey) {
+  AudioOutputApplyResult applyOutputDevice(
+    String deviceKey, {
+    bool force = false,
+    bool persist = true,
+  }) {
     final normalized = _normalizeDeviceKey(deviceKey);
     final pref = AppPreference.instance.playbackPref;
     final wasExclusive = wasapiExclusive;
     final previous = wasExclusive
         ? pref.wasapiOutputDevice
         : pref.sharedOutputDevice;
-    if (previous == normalized) {
+    final resolved = wasExclusive
+        ? _resolveWasapiDeviceIndex(normalized)
+        : _resolveSharedDeviceIndex(normalized);
+    final fellBack = normalized.isNotEmpty && resolved == null;
+    // 保存的选择和请求一致时通常无需重建；实际输出可能已回落到默认设备，再确认一次。
+    final actualMatches =
+        wasExclusive ||
+        currentSharedDeviceKey == resolveSharedDeviceKey(normalized);
+    if (!force && !fellBack && previous == normalized && actualMatches) {
       return AudioOutputApplyResult(
         status: AudioOutputApplyStatus.applied,
         requestedKey: normalized,
@@ -441,15 +510,14 @@ class BassPlayer {
       );
     }
 
-    final resolved = wasExclusive
-        ? _resolveWasapiDeviceIndex(normalized)
-        : _resolveSharedDeviceIndex(normalized);
-    final fellBack = normalized.isNotEmpty && resolved == null;
     final effective = fellBack ? '' : normalized;
-    if (wasExclusive) {
-      pref.wasapiOutputDevice = effective;
-    } else {
-      pref.sharedOutputDevice = effective;
+    // 设备暂时不可用时保留用户选择，等它重新接入再恢复。
+    if (persist) {
+      if (wasExclusive) {
+        pref.wasapiOutputDevice = normalized;
+      } else {
+        pref.sharedOutputDevice = normalized;
+      }
     }
 
     final path = _fPath;
@@ -484,7 +552,6 @@ class BassPlayer {
           _createSharedStream(path, lastPos, startPlayback: wasPlaying);
         }
       }
-      unawaited(AppPreference.instance.save());
       return AudioOutputApplyResult(
         status: fellBack
             ? AudioOutputApplyStatus.fellBackToDefault
@@ -493,10 +560,12 @@ class BassPlayer {
         activeKey: effective,
       );
     } catch (error, trace) {
-      if (wasExclusive) {
-        pref.wasapiOutputDevice = previous;
-      } else {
-        pref.sharedOutputDevice = previous;
+      if (persist) {
+        if (wasExclusive) {
+          pref.wasapiOutputDevice = previous;
+        } else {
+          pref.sharedOutputDevice = previous;
+        }
       }
       try {
         if (wasExclusive) {
@@ -1422,6 +1491,35 @@ class BassPlayer {
     refreshAudioEffects();
   }
 
+  /// 整组套用设备配置：只改播放器状态，不触发独占模式切换。
+  void applyAudioProfile({
+    required Iterable<double> gains,
+    required bool enabled,
+    required double preampDb,
+    required AudioDspSettings audioEffects,
+    bool refresh = true,
+  }) {
+    final values = gains.toList(growable: false);
+    _eqRemovalTimer?.cancel();
+    _eqRemovalTimer = null;
+    _cancelEqSmoothing();
+    for (var i = 0; i < eqBandCount; i++) {
+      final value = i < values.length ? values[i] : 0.0;
+      _eqGains[i] = value.isFinite
+          ? value.clamp(eqGainMinDb, eqGainMaxDb).toDouble()
+          : 0.0;
+      _appliedEqGains[i] = _eqGains[i];
+    }
+    _eqEnabled = enabled;
+    _eqPreampDb = preampDb.isFinite
+        ? preampDb.clamp(eqPreampMinDb, eqPreampMaxDb).toDouble()
+        : 0.0;
+    _audioEffects = audioEffects.normalized();
+    if (_fstream == null || !refresh) return;
+    refreshEQ();
+    refreshAudioEffects();
+  }
+
   void _smoothEQBand(int band, {double? targetGain}) {
     _eqSmoothingTimers[band]?.cancel();
     final start = _appliedEqGains[band];
@@ -2035,6 +2133,8 @@ class BassPlayer {
       log.bass.debug('legacy', '[bass] async file buffer=1MB');
     }
     _reapplyMidiSoundfont();
+    // BASS_Free() 会清掉设备通知配置，每次重新初始化后都要补注册。
+    _registerDeviceNotify();
   }
 
   void _applyOutputBufferConfig() {
@@ -2242,10 +2342,38 @@ class BassPlayer {
     } catch (err) {
       log.bass.error('legacy', '[bass] Init failed: $err');
     }
+    _registerDeviceNotify();
 
     // ─── 7. 预加载 BASS_FX（在 bass.dll 已就绪时加载，避免后续依赖解析问题） ─
     _loadBassFx();
     _loadBassMix();
+  }
+
+  void _registerDeviceNotify() {
+    if (_deviceNotifyCallback == null) {
+      final callback =
+          ffi.NativeCallable<ffi.Void Function(ffi.Uint32)>.listener((
+            int notify,
+          ) {
+            if (_freed) return;
+            if (notify == _bassDeviceNotifyEnabled) {
+              onDeviceListChanged?.call();
+            } else if (notify == _bassDeviceNotifyDefault) {
+              onDefaultDeviceChanged?.call();
+            }
+          });
+      _deviceNotifyCallback = callback;
+    }
+    final result = _bass.BASS_SetConfigPtr(
+      _bassConfigDevNotify,
+      _deviceNotifyCallback!.nativeFunction.cast(),
+    );
+    if (result == 0) {
+      log.bass.warn(
+        'legacy',
+        '[bass] Device notify registration failed: ${_bass.BASS_ErrorGetCode()}',
+      );
+    }
   }
 
   void _loadBassFx() {
@@ -4556,6 +4684,15 @@ class BassPlayer {
     _releaseMidiFontPointer();
     _midiFontPath = null;
     _hasMidiSoundfont = false;
+
+    final deviceNotify = _deviceNotifyCallback;
+    _deviceNotifyCallback = null;
+    if (deviceNotify != null) {
+      try {
+        _bass.BASS_SetConfigPtr(_bassConfigDevNotify, ffi.nullptr);
+      } catch (_) {}
+      deviceNotify.close();
+    }
 
     if (_bass.BASS_Free() == 0) {
       switch (_bass.BASS_ErrorGetCode()) {

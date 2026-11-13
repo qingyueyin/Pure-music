@@ -18,7 +18,9 @@ class AudioOutputSettingsPanel extends StatefulWidget {
 class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
   late final PlaybackService _service;
   late final ValueNotifier<bool> _exclusiveMode;
+  late final ValueNotifier<int> _deviceRevision;
   var _exclusive = false;
+  var _autoSwitch = true;
   String _selected = '';
   List<AudioOutputDevice> _devices = const [];
 
@@ -27,15 +29,19 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
     super.initState();
     _service = PlayService.instance.playbackService;
     _exclusiveMode = _service.wasapiExclusive;
+    _deviceRevision = _service.outputDeviceRevision;
     _exclusive = _exclusiveMode.value;
+    _autoSwitch = AppPreference.instance.playbackPref.autoSwitchOutputDevice;
     _selected = _currentKey;
     _exclusiveMode.addListener(_onModeChanged);
+    _deviceRevision.addListener(_onDevicesChanged);
     _reload();
   }
 
   @override
   void dispose() {
     _exclusiveMode.removeListener(_onModeChanged);
+    _deviceRevision.removeListener(_onDevicesChanged);
     super.dispose();
   }
 
@@ -47,6 +53,14 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
     if (!mounted) return;
     setState(() {
       _exclusive = _exclusiveMode.value;
+      _selected = _currentKey;
+      _reload();
+    });
+  }
+
+  void _onDevicesChanged() {
+    if (!mounted) return;
+    setState(() {
       _selected = _currentKey;
       _reload();
     });
@@ -82,7 +96,7 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
           for (final device in _devices)
             _DeviceOption(
               label: device.name.isEmpty ? '未命名设备' : device.name,
-              note: device.isDefault ? '系统默认' : null,
+              note: _deviceNote(device),
               selected: _selected == device.key,
               onTap: () => Navigator.pop(context, device.key),
             ),
@@ -98,18 +112,52 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
       ),
     );
     if (pick == null || !mounted) return;
-    final result = await _service.setOutputDevice(pick);
+    await _service.setOutputDevice(pick);
     if (!mounted) return;
-    setState(() => _selected = result.activeKey);
-    if (result.succeeded) await AppPreference.instance.save();
+    setState(() => _selected = _currentKey);
+  }
+
+  String? _deviceNote(AudioOutputDevice device) {
+    final notes = <String>[];
+    if (device.isDefault) notes.add('系统默认');
+    if (!_exclusive &&
+        AppPreference.instance.playbackPref.deviceAudioProfiles.containsKey(
+          device.key,
+        )) {
+      notes.add('已记忆 EQ');
+    }
+    return notes.isEmpty ? null : notes.join(' · ');
   }
 
   @override
   Widget build(BuildContext context) {
-    return SettingsTile(
-      description: '输出设备',
-      subtitle: _subtitle,
-      action: TextButton(onPressed: _pick, child: const Text('选择')),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsTile(
+          description: '输出设备',
+          subtitle: _subtitle,
+          action: TextButton(onPressed: _pick, child: const Text('选择')),
+        ),
+        const SizedBox(height: 16.0),
+        SettingsTile(
+          description: '自动切换输出设备',
+          subtitle: _exclusive
+              ? '独占模式下不自动切换'
+              : _autoSwitch
+              ? '已记忆 EQ 的设备接入时自动切到它'
+              : '新设备接入时不自动切换',
+          action: Switch(
+            value: _autoSwitch,
+            onChanged: (value) {
+              setState(() => _autoSwitch = value);
+              AppPreference.instance.playbackPref.autoSwitchOutputDevice =
+                  value;
+              AppPreference.instance.save();
+            },
+          ),
+        ),
+      ],
     );
   }
 }

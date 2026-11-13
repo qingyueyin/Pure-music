@@ -1,5 +1,71 @@
 part of 'preference.dart';
 
+/// 单个输出设备的 EQ / DSP 配置快照。
+class DeviceAudioProfile {
+  DeviceAudioProfile({
+    required this.deviceName,
+    required this.eqGains,
+    required this.eqEnabled,
+    required this.eqPreampDb,
+    required this.eqAutoGainEnabled,
+    required this.eqAutoHeadroomDb,
+    required this.audioDspSettings,
+    required this.updatedAtMs,
+  });
+
+  String deviceName;
+  List<double> eqGains;
+  bool eqEnabled;
+  double eqPreampDb;
+  bool eqAutoGainEnabled;
+  double eqAutoHeadroomDb;
+  AudioDspSettings audioDspSettings;
+  int updatedAtMs;
+
+  Map<String, dynamic> toMap() => {
+    'deviceName': deviceName,
+    'eqGains': eqGains,
+    'eqBandModelVersion': currentEqBandModelVersion,
+    'eqEnabled': eqEnabled,
+    'eqPreampDb': eqPreampDb,
+    'eqAutoGainEnabled': eqAutoGainEnabled,
+    'eqAutoHeadroomDb': eqAutoHeadroomDb,
+    'audioDspSettings': audioDspSettings.toMap(),
+    'updatedAtMs': updatedAtMs,
+  };
+
+  factory DeviceAudioProfile.fromMap(Map<String, dynamic> map) {
+    return DeviceAudioProfile(
+      deviceName: map['deviceName'] is String
+          ? map['deviceName'] as String
+          : '',
+      eqGains: migrateEqGains(
+        map['eqGains'],
+        fromVersion: PlaybackPreference._storedEqBandVersion(map),
+      ),
+      eqEnabled: _normalizedBool(map['eqEnabled'], defaultValue: true),
+      eqPreampDb: normalizedEqPreampDb(map['eqPreampDb']),
+      eqAutoGainEnabled: _normalizedBool(
+        map['eqAutoGainEnabled'],
+        defaultValue: true,
+      ),
+      eqAutoHeadroomDb: _normalizedBoundedDouble(
+        map['eqAutoHeadroomDb'],
+        defaultValue: 1.0,
+        min: 0.0,
+        max: 24.0,
+      ),
+      audioDspSettings: AudioDspSettings.fromMap(map['audioDspSettings']),
+      updatedAtMs: _normalizedBoundedInt(
+        map['updatedAtMs'],
+        defaultValue: 0,
+        min: 0,
+        max: 0x7fffffffffffffff,
+      ),
+    );
+  }
+}
+
 class PlaybackPreference {
   PlayMode playMode;
   double volumeDsp;
@@ -32,6 +98,12 @@ class PlaybackPreference {
   /// WASAPI 独占模式选定的输出设备 key；空字符串表示跟随系统默认设备。
   String wasapiOutputDevice;
 
+  /// 按输出设备保存的 EQ / DSP 配置，key 为设备 key。
+  Map<String, DeviceAudioProfile> deviceAudioProfiles;
+
+  /// 已保存过配置的设备接入时是否自动切换输出。
+  bool autoSwitchOutputDevice;
+
   PlaybackPreference(
     this.playMode,
     this.volumeDsp,
@@ -59,7 +131,10 @@ class PlaybackPreference {
     this.sleepTimerAction = SleepTimerAction.pause,
     this.sharedOutputDevice = '',
     this.wasapiOutputDevice = '',
-  });
+    Map<String, DeviceAudioProfile>? deviceAudioProfiles,
+    this.autoSwitchOutputDevice = true,
+  }) : deviceAudioProfiles =
+           deviceAudioProfiles ?? <String, DeviceAudioProfile>{};
 
   Map<String, dynamic> toMap() => {
     'playMode': playMode.name,
@@ -88,6 +163,10 @@ class PlaybackPreference {
     'sleepTimerAction': sleepTimerAction.name,
     'sharedOutputDevice': sharedOutputDevice,
     'wasapiOutputDevice': wasapiOutputDevice,
+    'deviceAudioProfiles': deviceAudioProfiles.map(
+      (key, profile) => MapEntry(key, profile.toMap()),
+    ),
+    'autoSwitchOutputDevice': autoSwitchOutputDevice,
   };
 
   factory PlaybackPreference.fromMap(Object? value) {
@@ -135,7 +214,28 @@ class PlaybackPreference {
       wasapiOutputDevice: _normalizedOutputDeviceName(
         map['wasapiOutputDevice'] ?? legacyOutputDevice,
       ),
+      deviceAudioProfiles: _deviceAudioProfilesFromMap(
+        map['deviceAudioProfiles'],
+      ),
+      autoSwitchOutputDevice: _normalizedBool(
+        map['autoSwitchOutputDevice'],
+        defaultValue: true,
+      ),
     );
+  }
+
+  static Map<String, DeviceAudioProfile> _deviceAudioProfilesFromMap(
+    Object? value,
+  ) {
+    if (value is! Map) return <String, DeviceAudioProfile>{};
+    final result = <String, DeviceAudioProfile>{};
+    for (final entry in value.entries) {
+      final key = entry.key;
+      final raw = entry.value;
+      if (key is! String || key.isEmpty || raw is! Map) continue;
+      result[key] = DeviceAudioProfile.fromMap(Map<String, dynamic>.from(raw));
+    }
+    return result;
   }
 
   static String _normalizedOutputDeviceName(Object? value) {

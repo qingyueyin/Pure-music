@@ -31,6 +31,12 @@ class EqualizerService {
   final BassPlayer _player;
   final PlaybackPreference _pref;
 
+  /// 上一次套用配置的设备 key，用于设备拔掉时把参数写回正确的档案。
+  String _appliedDeviceKey = '';
+
+  /// 独占模式下只关闭播放器里的 EQ / DSP，保存的配置保持不动。
+  bool _exclusiveOverride = false;
+
   EqualizerService(this._player, this._pref) {
     _player.setEqEnabled(_pref.eqEnabled);
     _player.setEqPreampDb(_pref.eqPreampDb);
@@ -50,6 +56,10 @@ class EqualizerService {
   bool get eqEnabled => _pref.eqEnabled;
   AudioDspSettings get audioEffects => _pref.audioDspSettings;
 
+  /// 当前实际输出设备对应的配置 key。
+  String get activeDeviceKey =>
+      _player.resolveSharedDeviceKey(_pref.sharedOutputDevice);
+
   double _computeEqAutoGainDb() {
     return computeEqAutoGainDb(
       eqEnabled: _pref.eqEnabled,
@@ -62,10 +72,9 @@ class EqualizerService {
   }
 
   void _applyOutputGain({bool smooth = false}) {
-    final preampDb = _pref.eqEnabled ? eqPreampDb : 0.0;
-    final autoGainDb = _pref.eqEnabled && eqAutoGainEnabled
-        ? eqAutoGainDb
-        : 0.0;
+    final eqActive = _pref.eqEnabled && !_exclusiveOverride;
+    final preampDb = eqActive ? eqPreampDb : 0.0;
+    final autoGainDb = eqActive && eqAutoGainEnabled ? eqAutoGainDb : 0.0;
     final targetVolume = eqOutputVolume(
       volumeDsp: _pref.volumeDsp,
       totalDb: preampDb + autoGainDb,
@@ -91,9 +100,26 @@ class EqualizerService {
     final next = gain.isFinite
         ? gain.clamp(eqGainMinDb, eqGainMaxDb).toDouble()
         : 0.0;
-    _player.setEQ(band, next);
-    if (band >= 0 && band < _pref.eqGains.length) {
-      _pref.eqGains[band] = next;
+    if (_exclusiveOverride) {
+      // 独占下只更新保存值，不碰播放器，避免触发退出独占。
+      final gains = List<double>.from(_player.eqGains);
+      if (band >= 0 && band < gains.length) gains[band] = next;
+      _pref.eqGains = normalizedEqGains(gains);
+      _player.applyAudioProfile(
+        gains: _pref.eqGains,
+        enabled: false,
+        preampDb: 0.0,
+        audioEffects: _pref.audioDspSettings.copyWith(
+          enabled: false,
+          limiterEnabled: false,
+        ),
+        refresh: false,
+      );
+    } else {
+      _player.setEQ(band, next);
+      if (band >= 0 && band < _pref.eqGains.length) {
+        _pref.eqGains[band] = next;
+      }
     }
     _applyOutputGain(smooth: true);
   }
@@ -101,41 +127,134 @@ class EqualizerService {
   void setEqEnabled(bool enabled) {
     if (_pref.eqEnabled == enabled) return;
     _pref.eqEnabled = enabled;
-    _player.setEqEnabled(enabled);
+    if (!_exclusiveOverride) _player.setEqEnabled(enabled);
     _applyOutputGain(smooth: true);
   }
 
   void setAudioEffects(AudioDspSettings settings) {
     final normalized = settings.normalized();
     _pref.audioDspSettings = normalized;
-    _player.setAudioEffects(normalized);
+    if (!_exclusiveOverride) _player.setAudioEffects(normalized);
   }
 
   List<String> disableForExclusiveMode() {
+    _exclusiveOverride = true;
     final disabled = <String>[];
     if (!_player.isEqNeutral) {
-      _pref.eqEnabled = false;
       _player.setEqEnabled(false);
-      _applyOutputGain();
       disabled.add('EQ');
     }
     if (!_player.isDspNeutral) {
-      final effects = _pref.audioDspSettings.copyWith(
-        enabled: false,
-        limiterEnabled: false,
+      _player.setAudioEffects(
+        _pref.audioDspSettings.copyWith(enabled: false, limiterEnabled: false),
       );
-      _pref.audioDspSettings = effects;
-      _player.setAudioEffects(effects);
       disabled.add('DSP');
     }
+    _applyOutputGain();
     return disabled;
+  }
+
+  /// 退出独占后把保存的配置重新套到播放器上。
+  bool restoreAfterExclusiveMode() {
+    if (!_exclusiveOverride || _player.wasapiExclusive) return false;
+    _exclusiveOverride = false;
+    _applyPlayerFromPrefs();
+    captureActiveDeviceProfile();
+    return true;
+  }
+
+  /// 独占切换失败回落时，如果播放器已经不在独占状态，恢复配置。
+  bool handleExclusiveModeEnded() {
+    return restoreAfterExclusiveMode();
+  }
+
+  /// 把当前 EQ / DSP 状态写进当前设备的配置。
+  void captureActiveDeviceProfile({bool touch = true}) {
+    final key = _appliedDeviceKey.isNotEmpty
+        ? _appliedDeviceKey
+        : activeDeviceKey;
+    if (key.isEmpty) return;
+    final existing = _pref.deviceAudioProfiles[key];
+    _pref.deviceAudioProfiles[key] = DeviceAudioProfile(
+      deviceName:
+          _player.sharedDeviceForKey(key)?.name ?? existing?.deviceName ?? '',
+      eqGains: List<double>.from(_player.eqGains),
+      eqEnabled: _pref.eqEnabled,
+      eqPreampDb: _pref.eqPreampDb,
+      eqAutoGainEnabled: _pref.eqAutoGainEnabled,
+      eqAutoHeadroomDb: _pref.eqAutoHeadroomDb,
+      audioDspSettings: _pref.audioDspSettings,
+      updatedAtMs: touch
+          ? DateTime.now().millisecondsSinceEpoch
+          : existing?.updatedAtMs ?? 0,
+    );
+    _appliedDeviceKey = key;
+    _pruneDeviceProfiles();
+  }
+
+  /// 套用指定设备的配置；没有档案时沿用当前设置并建档。
+  void applyDeviceProfile(String deviceKey, {bool refresh = true}) {
+    if (_player.wasapiExclusive) return;
+    final profile = _pref.deviceAudioProfiles[deviceKey];
+    if (profile == null) {
+      _appliedDeviceKey = deviceKey;
+      captureActiveDeviceProfile();
+      return;
+    }
+    _pref.eqEnabled = profile.eqEnabled;
+    _pref.eqPreampDb = normalizedEqPreampDb(profile.eqPreampDb);
+    _pref.eqAutoGainEnabled = profile.eqAutoGainEnabled;
+    _pref.eqAutoHeadroomDb = profile.eqAutoHeadroomDb
+        .clamp(0.0, 24.0)
+        .toDouble();
+    _pref.audioDspSettings = profile.audioDspSettings.normalized();
+    _pref.eqGains = normalizedEqGains(profile.eqGains);
+    _appliedDeviceKey = deviceKey;
+    _player.applyAudioProfile(
+      gains: _pref.eqGains,
+      enabled: _pref.eqEnabled,
+      preampDb: _pref.eqPreampDb,
+      audioEffects: _pref.audioDspSettings,
+      refresh: refresh,
+    );
+    _applyOutputGain(smooth: true);
+    // 记录该设备最近一次作为输出设备使用的时间。
+    captureActiveDeviceProfile();
+  }
+
+  /// 套用当前实际输出设备的配置。
+  void applyActiveDeviceProfile({bool refresh = true}) {
+    final key = activeDeviceKey;
+    if (key.isEmpty) return;
+    applyDeviceProfile(key, refresh: refresh);
+  }
+
+  void _applyPlayerFromPrefs() {
+    _player.applyAudioProfile(
+      gains: _pref.eqGains,
+      enabled: _pref.eqEnabled,
+      preampDb: _pref.eqPreampDb,
+      audioEffects: _pref.audioDspSettings,
+    );
+    _applyOutputGain(smooth: true);
+  }
+
+  void _pruneDeviceProfiles() {
+    const maxProfiles = 32;
+    final profiles = _pref.deviceAudioProfiles;
+    if (profiles.length <= maxProfiles) return;
+    final entries = profiles.entries.toList()
+      ..sort((a, b) => a.value.updatedAtMs.compareTo(b.value.updatedAtMs));
+    for (var i = 0; i < entries.length - maxProfiles; i++) {
+      profiles.remove(entries[i].key);
+    }
   }
 
   void setEqPreampDb(double value) {
     final next = value.isFinite ? value.clamp(-24.0, 24.0).toDouble() : 0.0;
     if (_pref.eqPreampDb == next) return;
     _pref.eqPreampDb = next;
-    _player.setEqPreampDb(next);
+    if (!_exclusiveOverride) _player.setEqPreampDb(next);
     _applyOutputGain(smooth: true);
   }
 
@@ -312,12 +431,14 @@ class EqualizerService {
       eqAutoHeadroomDb: snapshot.eqAutoHeadroomDb,
       audioDspSettings: snapshot.audioDspSettings,
     );
+    captureActiveDeviceProfile(touch: false);
   }
 
   Future<bool> _applyAndSave(void Function() apply) async {
     final previous = _captureRuntimeSnapshot();
     try {
       apply();
+      captureActiveDeviceProfile();
       final saved = await AppPreference.instance.save();
       if (!saved) _restoreRuntimeSnapshot(previous);
       return saved;
@@ -365,11 +486,24 @@ class EqualizerService {
       _pref.audioDspSettings = audioDspSettings.normalized();
     }
 
-    _player.setEqEnabled(_pref.eqEnabled);
-    _player.setEqPreampDb(_pref.eqPreampDb);
-    _player.setAudioEffects(_pref.audioDspSettings);
     _pref.eqGains = nextGains;
-    _player.applyEqGains(nextGains, smooth: false);
+    if (_exclusiveOverride) {
+      _player.applyAudioProfile(
+        gains: nextGains,
+        enabled: false,
+        preampDb: 0.0,
+        audioEffects: _pref.audioDspSettings.copyWith(
+          enabled: false,
+          limiterEnabled: false,
+        ),
+        refresh: false,
+      );
+    } else {
+      _player.setEqEnabled(_pref.eqEnabled);
+      _player.setEqPreampDb(_pref.eqPreampDb);
+      _player.setAudioEffects(_pref.audioDspSettings);
+      _player.applyEqGains(nextGains, smooth: false);
+    }
     _applyOutputGain(smooth: true);
   }
 

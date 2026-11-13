@@ -259,6 +259,7 @@ class PlaybackService extends ChangeNotifier {
     _bindPlayerState();
     _bindSmtcControls();
     _bindEqualizerAndSmartTransitions();
+    _bindOutputDeviceWatcher();
     _bindSleepTimer();
     _scheduleSessionRestore();
   }
@@ -275,6 +276,15 @@ class PlaybackService extends ChangeNotifier {
     _player.onExclusiveModeChanged = (exclusive) {
       _wasapiExclusive.value = exclusive;
       _rebuildGaplessPreparation();
+      if (!exclusive) {
+        Future.microtask(() {
+          if (_closed || _player.wasapiExclusive) return;
+          if (_eq.handleExclusiveModeEnded()) {
+            unawaited(AppPreference.instance.save());
+          }
+          _scheduleOutputDeviceReconcile();
+        });
+      }
     };
   }
 
@@ -631,6 +641,7 @@ class PlaybackService extends ChangeNotifier {
   }
 
   void savePreference() {
+    _eq.captureActiveDeviceProfile();
     AppPreference.instance.save();
   }
 
@@ -654,13 +665,11 @@ class PlaybackService extends ChangeNotifier {
     );
     _synchronizeGaplessTransition();
     final disabled = <String>[];
-    final previousEqEnabled = _eq.eqEnabled;
-    final previousAudioEffects = _eq.audioEffects;
     final previousRate = _rate.value;
     final previousPitch = _pitch.value;
     if (exclusive && !_player.wasapiExclusive) {
+      disabled.addAll(_eq.disableForExclusiveMode());
       if (_player.hasAudioSource) {
-        disabled.addAll(_eq.disableForExclusiveMode());
         if ((_rate.value - 1.0).abs() > 1e-6) {
           _rate.value = 1.0;
           _player.setRate(1.0);
@@ -674,12 +683,9 @@ class PlaybackService extends ChangeNotifier {
       }
     }
     final applied = _player.useExclusiveMode(exclusive);
-    if (!applied && disabled.isNotEmpty) {
-      if (disabled.contains('EQ')) {
-        _eq.setEqEnabled(previousEqEnabled);
-      }
-      if (disabled.contains('DSP')) {
-        _eq.setAudioEffects(previousAudioEffects);
+    if (!applied) {
+      if (_eq.restoreAfterExclusiveMode()) {
+        unawaited(AppPreference.instance.save());
       }
       if (disabled.contains('变速')) {
         _rate.value = previousRate;
@@ -689,19 +695,23 @@ class PlaybackService extends ChangeNotifier {
         _pitch.value = previousPitch;
         _player.setPitch(previousPitch);
       }
+      return false;
     }
-    if (applied) {
-      _wasapiExclusive.value = exclusive;
-      if (disabled.isNotEmpty) {
+    _wasapiExclusive.value = exclusive;
+    if (!exclusive) {
+      if (_eq.restoreAfterExclusiveMode()) {
         unawaited(AppPreference.instance.save());
       }
-      final modeLabel = exclusive ? '独占' : '共享';
-      final message = disabled.isEmpty
-          ? '已切换到$modeLabel'
-          : '已切换到$modeLabel，已关闭${disabled.join('、')}';
-      showTextOnSnackBar(message, variant: ToastVariant.success);
+      _scheduleOutputDeviceReconcile();
     }
-    return applied;
+    final modeLabel = exclusive ? '独占' : '共享';
+    final message = !exclusive
+        ? '已切换到$modeLabel'
+        : disabled.isEmpty
+        ? '已切换到$modeLabel'
+        : '已切换到独占，${disabled.join('、')}暂时不生效';
+    showTextOnSnackBar(message, variant: ToastVariant.success);
+    return true;
   }
 
   late final _nowPlaying = _NowPlayingNotifier();
@@ -847,24 +857,227 @@ class PlaybackService extends ChangeNotifier {
       ? AppPreference.instance.playbackPref.wasapiOutputDevice
       : AppPreference.instance.playbackPref.sharedOutputDevice;
 
+  Timer? _outputDeviceDebounce;
+  bool _outputDeviceReconciling = false;
+  bool _outputDeviceReconcilePending = false;
+  List<String> _knownSharedDeviceKeys = const [];
+  DateTime? _manualOutputSwitchAt;
+  late final _outputDeviceRevision = ValueNotifier(0);
+
+  /// 输出设备列表或当前选择变化时递增，供界面刷新。
+  ValueNotifier<int> get outputDeviceRevision => _outputDeviceRevision;
+
+  void _bindOutputDeviceWatcher() {
+    _player.onDeviceListChanged = _scheduleOutputDeviceReconcile;
+    _player.onDefaultDeviceChanged = _scheduleOutputDeviceReconcile;
+    _knownSharedDeviceKeys = _sharedDeviceKeys();
+    _eq.applyActiveDeviceProfile();
+  }
+
+  List<String> _sharedDeviceKeys() {
+    try {
+      return _player
+          .listSharedOutputDevices()
+          .map((device) => device.key)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  void _scheduleOutputDeviceReconcile() {
+    if (_closed) return;
+    _outputDeviceDebounce?.cancel();
+    _outputDeviceDebounce = Timer(const Duration(milliseconds: 700), () {
+      unawaited(_reconcileOutputDevices());
+    });
+  }
+
+  Future<void> _reconcileOutputDevices() async {
+    if (_closed) return;
+    if (_outputDeviceReconciling) {
+      _outputDeviceReconcilePending = true;
+      return;
+    }
+    _outputDeviceReconciling = true;
+    try {
+      await _reconcileOutputDevicesOnce();
+    } catch (error, trace) {
+      log.playback.warn(
+        'legacy',
+        '输出设备变化处理失败',
+        error: error,
+        stackTrace: trace,
+      );
+    } finally {
+      _outputDeviceReconciling = false;
+      if (_outputDeviceReconcilePending && !_closed) {
+        _outputDeviceReconcilePending = false;
+        _scheduleOutputDeviceReconcile();
+      }
+    }
+  }
+
+  Future<void> _reconcileOutputDevicesOnce() async {
+    // 独占模式下输出由 WASAPI 自己管理，退出独占后再统一处理。
+    if (_player.wasapiExclusive) return;
+    final keys = _sharedDeviceKeys();
+    // 枚举失败时不要当成设备全部被拔掉。
+    if (keys.isEmpty) return;
+    final previous = _knownSharedDeviceKeys.toSet();
+    final current = keys.toSet();
+    _knownSharedDeviceKeys = keys;
+    if (current.length != previous.length || !current.containsAll(previous)) {
+      _outputDeviceRevision.value++;
+    }
+    final currentKey = _player.currentSharedDeviceKey;
+
+    // 新接入且保存过配置的设备优先自动切换。
+    final candidate = _autoSwitchCandidate(previous, current);
+    if (candidate != null) {
+      if (candidate == currentKey) return;
+      final result = await _switchOutputDevice(
+        candidate,
+        force: true,
+        persist: true,
+        announce: false,
+      );
+      if (!result.succeeded) return;
+      final name = _player.sharedDeviceForKey(candidate)?.name;
+      showTextOnSnackBar(
+        '已自动切换到${name == null || name.isEmpty ? '新设备' : ' $name'}',
+      );
+      return;
+    }
+
+    final saved = _pref.sharedOutputDevice;
+    if (saved.isNotEmpty) {
+      final targetKey = _player.sharedDeviceForKey(saved)?.key ?? '';
+      if (targetKey.isEmpty) {
+        // 保存的设备被拔掉，回落到系统默认；保存的选择保留，等设备回来再恢复。
+        final defaultKey = _player.defaultSharedDeviceKey;
+        if (currentKey.isNotEmpty && currentKey == defaultKey) return;
+        await _switchOutputDevice(
+          '',
+          force: true,
+          persist: false,
+          announce: false,
+        );
+        return;
+      }
+      // 启动时可能因为设备缺失落到默认设备，设备回来后补一次重新初始化。
+      if (currentKey != targetKey) {
+        await _switchOutputDevice(
+          saved,
+          force: true,
+          persist: false,
+          announce: false,
+        );
+      }
+      return;
+    }
+
+    // 选择跟随系统默认时，默认设备变了就重新初始化。
+    final defaultKey = _player.defaultSharedDeviceKey;
+    if (defaultKey.isNotEmpty &&
+        currentKey.isNotEmpty &&
+        currentKey != defaultKey) {
+      await _switchOutputDevice(
+        '',
+        force: true,
+        persist: false,
+        announce: false,
+      );
+    }
+  }
+
+  String? _autoSwitchCandidate(Set<String> previous, Set<String> current) {
+    if (!_pref.autoSwitchOutputDevice) return null;
+    final manualAt = _manualOutputSwitchAt;
+    if (manualAt != null &&
+        DateTime.now().difference(manualAt) < const Duration(seconds: 3)) {
+      return null;
+    }
+    final added = current.difference(previous);
+    if (added.isEmpty) return null;
+    return _mostRecentProfiledDevice(added);
+  }
+
+  String? _mostRecentProfiledDevice(Set<String> keys) {
+    String? best;
+    var bestAt = -1;
+    for (final key in keys) {
+      final profile = _pref.deviceAudioProfiles[key];
+      if (profile == null) continue;
+      if (profile.updatedAtMs > bestAt) {
+        best = key;
+        bestAt = profile.updatedAtMs;
+      }
+    }
+    return best;
+  }
+
   /// 切换输出设备并保存；播放中会保留位置重建输出，切换前淡出 20ms 防爆音。
   Future<AudioOutputApplyResult> setOutputDevice(String deviceKey) async {
+    _manualOutputSwitchAt = DateTime.now();
+    return _switchOutputDevice(
+      deviceKey,
+      force: false,
+      persist: true,
+      announce: true,
+    );
+  }
+
+  Future<AudioOutputApplyResult> _switchOutputDevice(
+    String deviceKey, {
+    required bool force,
+    required bool persist,
+    required bool announce,
+  }) async {
+    if (_closed) {
+      return const AudioOutputApplyResult(
+        status: AudioOutputApplyStatus.failed,
+        requestedKey: '',
+        activeKey: '',
+      );
+    }
+    _eq.captureActiveDeviceProfile(touch: false);
     final faded = await _player.fadeOutForDeviceSwitch();
+    if (_closed) {
+      if (faded) _player.resetDeviceSwitchGain();
+      return const AudioOutputApplyResult(
+        status: AudioOutputApplyStatus.failed,
+        requestedKey: '',
+        activeKey: '',
+      );
+    }
     AudioOutputApplyResult result;
     try {
-      result = _player.applyOutputDevice(deviceKey);
+      result = _player.applyOutputDevice(
+        deviceKey,
+        force: force,
+        persist: persist,
+      );
     } finally {
       if (faded) _player.resetDeviceSwitchGain();
     }
     _wasapiExclusive.value = _player.wasapiExclusive;
-    showTextOnSnackBar(
-      switch (result.status) {
-        AudioOutputApplyStatus.applied => '已切换输出设备',
-        AudioOutputApplyStatus.fellBackToDefault => '设备不可用，已回退系统默认',
-        AudioOutputApplyStatus.failed => '切换输出设备失败',
-      },
-      variant: result.succeeded ? ToastVariant.success : ToastVariant.error,
-    );
+    _eq.applyActiveDeviceProfile();
+    if (result.succeeded) {
+      _outputDeviceRevision.value++;
+      // 设备配置在切换后才套用，保存要放在这之后。
+      if (persist) unawaited(AppPreference.instance.save());
+    }
+    if (announce) {
+      showTextOnSnackBar(
+        switch (result.status) {
+          AudioOutputApplyStatus.applied => '已切换输出设备',
+          AudioOutputApplyStatus.fellBackToDefault => '设备不可用，已回退系统默认',
+          AudioOutputApplyStatus.failed => '切换输出设备失败',
+        },
+        variant: result.succeeded ? ToastVariant.success : ToastVariant.error,
+      );
+    }
     return result;
   }
 
@@ -2514,6 +2727,8 @@ class PlaybackService extends ChangeNotifier {
     await _closeSmtc(smtcCancels);
     _disposePlaybackNotifiers();
     _player.onAudioFilesChanged = null;
+    _player.onDeviceListChanged = null;
+    _player.onDefaultDeviceChanged = null;
     try {
       _player.free();
     } catch (e) {
@@ -2566,6 +2781,8 @@ class PlaybackService extends ChangeNotifier {
 
   void _disposePlaybackNotifiers() {
     _playbackWatchdog.stop();
+    _outputDeviceDebounce?.cancel();
+    _outputDeviceDebounce = null;
     _sleepTimerActionTimer?.cancel();
     _sleepTimerActionTimer = null;
     SleepTimerService.instance.stateNotifier.removeListener(
@@ -2573,6 +2790,9 @@ class PlaybackService extends ChangeNotifier {
     );
     try {
       _wasapiExclusive.dispose();
+    } catch (_) {}
+    try {
+      _outputDeviceRevision.dispose();
     } catch (_) {}
     try {
       _nowPlaying.dispose();

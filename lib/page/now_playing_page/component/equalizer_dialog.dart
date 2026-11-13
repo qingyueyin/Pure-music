@@ -58,6 +58,8 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
   late List<double> _gains;
   late double _preampDb;
   late AudioDspSettings _effects;
+  late final ValueNotifier<int> _deviceRevision;
+  late final ValueNotifier<bool> _exclusiveMode;
   bool _isImportingWaveletEq = false;
   bool _isImportingFolder = false;
   int _tabIndex = 0;
@@ -70,6 +72,32 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     _gains = List.from(playbackService.eqGains);
     _preampDb = playbackService.eqPreampDb;
     _effects = playbackService.audioEffects;
+    _deviceRevision = playbackService.outputDeviceRevision;
+    _exclusiveMode = playbackService.wasapiExclusive;
+    _deviceRevision.addListener(_reloadFromService);
+    _exclusiveMode.addListener(_onExclusiveModeChanged);
+  }
+
+  @override
+  void dispose() {
+    _deviceRevision.removeListener(_reloadFromService);
+    _exclusiveMode.removeListener(_onExclusiveModeChanged);
+    super.dispose();
+  }
+
+  void _reloadFromService() {
+    if (!mounted) return;
+    final playbackService = PlayService.instance.playbackService;
+    setState(() {
+      _gains = List.from(playbackService.eqGains);
+      _preampDb = playbackService.eqPreampDb;
+      _effects = playbackService.audioEffects;
+    });
+  }
+
+  void _onExclusiveModeChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _updateEffects(AudioDspSettings effects, {bool save = false}) {
@@ -608,6 +636,10 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
         child: Column(
           children: [
             _tabBar(),
+            if (playbackService.wasapiExclusive.value) ...[
+              const SizedBox(height: 8),
+              _exclusiveNotice(scheme),
+            ],
             const SizedBox(height: 12),
             Expanded(
               child: _tabBody(scheme, playbackService, isImporting, bandsWidth),
@@ -619,6 +651,23 @@ class _EqualizerDialogState extends State<EqualizerDialog> {
     );
   }
 
+  Widget _exclusiveNotice(ColorScheme scheme) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: AppRadius.mdCircular,
+      ),
+      child: Text(
+        '独占模式下 EQ / DSP 暂不生效，参数会保留',
+        style: TextStyle(
+          color: scheme.onSecondaryContainer,
+          fontSize: AppType.caption,
+        ),
+      ),
+    );
+  }
 
   Widget _tabBody(
     ColorScheme scheme,
