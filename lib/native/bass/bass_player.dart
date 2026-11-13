@@ -338,30 +338,43 @@ class BassPlayer {
     return devices;
   }
 
+  static final _multiByteToWideChar = _loadMultiByteToWideChar();
+
+  static int Function(
+    int,
+    int,
+    ffi.Pointer<ffi.Char>,
+    int,
+    ffi.Pointer<Utf16>,
+    int,
+  ) _loadMultiByteToWideChar() {
+    final kernel32 = ffi.DynamicLibrary.open('kernel32.dll');
+    return kernel32.lookupFunction<
+      ffi.Int32 Function(
+        ffi.Uint32,
+        ffi.Uint32,
+        ffi.Pointer<ffi.Char>,
+        ffi.Int32,
+        ffi.Pointer<Utf16>,
+        ffi.Int32,
+      ),
+      int Function(
+        int,
+        int,
+        ffi.Pointer<ffi.Char>,
+        int,
+        ffi.Pointer<Utf16>,
+        int,
+      )
+    >('MultiByteToWideChar');
+  }
+
   static String _readBassAnsi(ffi.Pointer<ffi.Char> pointer) {
     if (pointer == ffi.nullptr) return '';
 
     if (Platform.isWindows) {
       try {
-        final kernel32 = ffi.DynamicLibrary.open('kernel32.dll');
-        final multiByteToWideChar = kernel32.lookupFunction<
-          ffi.Int32 Function(
-            ffi.Uint32,
-            ffi.Uint32,
-            ffi.Pointer<ffi.Char>,
-            ffi.Int32,
-            ffi.Pointer<Utf16>,
-            ffi.Int32,
-          ),
-          int Function(
-            int,
-            int,
-            ffi.Pointer<ffi.Char>,
-            int,
-            ffi.Pointer<Utf16>,
-            int,
-          )
-        >('MultiByteToWideChar');
+        final multiByteToWideChar = _multiByteToWideChar;
         final length = multiByteToWideChar(
           0, // CP_ACP: Windows 当前系统代码页（中文系统通常是 GBK）
           0,
