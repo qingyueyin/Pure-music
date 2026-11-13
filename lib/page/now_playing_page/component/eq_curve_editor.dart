@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -77,6 +78,16 @@ class EqCurveEditor extends StatefulWidget {
 
 class _EqCurveEditorState extends State<EqCurveEditor> {
   int? _draggingBand;
+  Timer? _wheelSaveTimer;
+
+  @override
+  void dispose() {
+    if (_wheelSaveTimer?.isActive ?? false) {
+      _wheelSaveTimer!.cancel();
+      widget.onGainChangeEnd();
+    }
+    super.dispose();
+  }
 
   void _selectAt(double x, Size size) {
     final band = _CurveGeometry(size).nearestBand(x);
@@ -99,7 +110,11 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
       final delta = event.scrollDelta.dy > 0 ? -0.5 : 0.5;
       widget.onSelectedBandChanged(band);
       _updateGain(band, widget.gains[band] + delta);
-      widget.onGainChangeEnd();
+      _wheelSaveTimer?.cancel();
+      _wheelSaveTimer = Timer(const Duration(milliseconds: 300), () {
+        _wheelSaveTimer = null;
+        widget.onGainChangeEnd();
+      });
     });
   }
 
