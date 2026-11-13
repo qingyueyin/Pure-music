@@ -942,8 +942,18 @@ class PlaybackService extends ChangeNotifier {
     }
   }
 
+  /// 去抖窗口内消失过的设备。快速拔插会被合并成一次通知，靠它认出
+  /// “拔掉又插回”的同一台设备。
+  final Set<String> _vanishedSinceReconcile = <String>{};
+
   void _scheduleOutputDeviceReconcile() {
     if (_closed) return;
+    final current = _sharedDeviceKeys().toSet();
+    if (current.isNotEmpty) {
+      _vanishedSinceReconcile.addAll(
+        _knownSharedDeviceKeys.where((key) => !current.contains(key)),
+      );
+    }
     _outputDeviceDebounce?.cancel();
     _outputDeviceDebounce = Timer(const Duration(milliseconds: 700), () {
       unawaited(_reconcileOutputDevices());
@@ -991,13 +1001,17 @@ class PlaybackService extends ChangeNotifier {
     _knownSharedDeviceKeys = keys;
     // 拔掉的设备移出抑制集合，重新插入时可以再次自动切换。
     _manualSwitchSuppressedKeys.retainAll(current);
+    final added = current.difference(previous).union(
+      _vanishedSinceReconcile.where(current.contains).toSet(),
+    );
+    _vanishedSinceReconcile.clear();
     if (current.length != previous.length || !current.containsAll(previous)) {
       _outputDeviceRevision.value++;
     }
     var currentKey = _player.currentSharedDeviceKey;
 
     // 新接入且保存过配置的设备优先自动切换。
-    final candidate = _autoSwitchCandidate(previous, current);
+    final candidate = _autoSwitchCandidate(added);
     if (candidate != null) {
       if (candidate == currentKey) return;
       final candidateName = _player.sharedDeviceForKey(candidate)?.name ?? '';
@@ -1092,9 +1106,8 @@ class PlaybackService extends ChangeNotifier {
     }
   }
 
-  String? _autoSwitchCandidate(Set<String> previous, Set<String> current) {
+  String? _autoSwitchCandidate(Set<String> added) {
     if (!_pref.autoSwitchOutputDevice) return null;
-    final added = current.difference(previous);
     if (added.isEmpty) return null;
     return _mostRecentProfiledDevice(
       added.where((key) => !_manualSwitchSuppressedKeys.contains(key)).toSet(),
