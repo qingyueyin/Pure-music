@@ -172,11 +172,11 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
 
 class _EqCurvePainter extends CustomPainter {
   _EqCurvePainter({
-    required this.gains,
+    required List<double> gains,
     required this.enabled,
     required this.selectedBand,
     required this.scheme,
-  });
+  }) : gains = List<double>.of(gains);
 
   final List<double> gains;
   final bool enabled;
