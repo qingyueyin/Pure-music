@@ -77,6 +77,13 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
       log.settings.warn('legacy', '枚举输出设备失败', error: error, stackTrace: trace);
       _devices = const [];
     }
+    // 旧配置可能存的是 BASS 自带的 Default 条目，等同于“系统默认设备”。
+    if (_selected.isNotEmpty) {
+      final defaultKey = _exclusive
+          ? _service.defaultWasapiDeviceKey
+          : _service.defaultSharedDeviceKey;
+      if (_selected == defaultKey) _selected = '';
+    }
   }
 
   String get _subtitle {
@@ -125,7 +132,6 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
 
   String? _deviceNote(AudioOutputDevice device) {
     final notes = <String>[];
-    if (device.isDefault) notes.add('系统默认');
     if (!_exclusive &&
         AppPreference.instance.playbackPref.deviceAudioProfiles.containsKey(
           device.key,
