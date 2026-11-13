@@ -819,7 +819,7 @@ class _EntryState extends State<Entry>
     initialLocation: widget.welcome
         ? app_paths.WELCOMING_PAGE
         : app_paths.UPDATING_DIALOG,
-    observers: [routeVisibilityObserver],
+    observers: [routeVisibilityObserver, AppPopupRouteObserver()],
     routes: [
       StatefulShellRoute(
         builder: (context, state, navigationShell) =>

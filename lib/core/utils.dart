@@ -430,6 +430,43 @@ final GlobalKey<NavigatorState> routerKey = GlobalKey();
 
 final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
+/// 当前打开的弹窗路由数量。toast 需要据此上移，避免压住弹窗底部按钮。
+final ValueNotifier<int> _openPopupRouteCount = ValueNotifier<int>(0);
+
+/// 统计弹窗路由，供 toast 定位使用。
+class AppPopupRouteObserver extends NavigatorObserver {
+  void _add(Route<dynamic>? route) {
+    if (route is PopupRoute) _openPopupRouteCount.value++;
+  }
+
+  void _remove(Route<dynamic>? route) {
+    if (route is PopupRoute && _openPopupRouteCount.value > 0) {
+      _openPopupRouteCount.value--;
+    }
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _add(route);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _remove(route);
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _remove(route);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    _remove(oldRoute);
+    _add(newRoute);
+  }
+}
+
 enum ToastVariant { info, success, error }
 
 void showTextOnSnackBar(
@@ -731,8 +768,15 @@ class _SnackToastBubble extends StatelessWidget {
       child: IgnorePointer(
         child: SafeArea(
           minimum: const EdgeInsets.all(16.0),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: Spacing.bottomNav),
+          child: ValueListenableBuilder<int>(
+            valueListenable: _openPopupRouteCount,
+            builder: (context, popupCount, child) => Padding(
+              // 弹窗操作按钮在底部，弹窗打开时把 toast 抬到按钮上方。
+              padding: EdgeInsets.only(
+                bottom: Spacing.bottomNav + (popupCount > 0 ? 120.0 : 0.0),
+              ),
+              child: child,
+            ),
             child: Align(
               alignment: Alignment.bottomCenter,
               child: ValueListenableBuilder(
