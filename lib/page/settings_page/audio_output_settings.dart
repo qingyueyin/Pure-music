@@ -78,11 +78,11 @@ class _AudioOutputSettingsPanelState extends State<AudioOutputSettingsPanel> {
       _devices = const [];
     }
     // 旧配置可能存的是 BASS 自带的 Default 条目，等同于“系统默认设备”。
-    if (_selected.isNotEmpty) {
-      final defaultKey = _exclusive
-          ? _service.defaultWasapiDeviceKey
-          : _service.defaultSharedDeviceKey;
-      if (_selected == defaultKey) _selected = '';
+    // WASAPI 列表里的默认设备是真实设备，保持原选择。
+    if (!_exclusive &&
+        _selected.isNotEmpty &&
+        _selected == _service.defaultSharedDeviceKey) {
+      _selected = '';
     }
   }
 

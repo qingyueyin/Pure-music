@@ -846,23 +846,20 @@ class PlaybackService extends ChangeNotifier {
 
   /// 当前可选的输出设备。独占模式用 WASAPI 列表，共享模式用 BASS 列表。
   List<AudioOutputDevice> listOutputDevices({bool exclusive = false}) {
-    // BASS 自带的 Default 条目和“系统默认设备”等价，选择器里只留后者。
-    final devices = exclusive
-        ? _player.listWasapiOutputDevices()
-        : _player.listSharedOutputDevices();
-    return List.unmodifiable(devices.where((device) => !device.isDefault));
+    if (exclusive) {
+      return List.unmodifiable(_player.listWasapiOutputDevices());
+    }
+    // BASS 自带的 “Default” 条目和“系统默认设备”等价，选择器里只留后者。
+    // 它映射到的真实默认设备同样带 DEFAULT 标志，不能一起过滤。
+    return List.unmodifiable(
+      _player
+          .listSharedOutputDevices()
+          .where((device) => device.name.trim().toLowerCase() != 'default'),
+    );
   }
 
   /// BASS 默认设备条目的 key，“系统默认设备”最终落在它上面。
   String get defaultSharedDeviceKey => _player.defaultSharedDeviceKey;
-
-  /// WASAPI 默认设备条目的 key，同样等同于“系统默认设备”。
-  String get defaultWasapiDeviceKey {
-    for (final device in _player.listWasapiOutputDevices()) {
-      if (device.isDefault) return device.key;
-    }
-    return '';
-  }
 
   /// 当前模式选定的输出设备 key；空字符串表示跟随系统默认设备。
   String get outputDeviceKey => _player.wasapiExclusive
