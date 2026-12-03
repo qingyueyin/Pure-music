@@ -1,7 +1,7 @@
 import 'package:pure_music/core/equalizer_action_state.dart';
 
 /// 简单模式下的三个分组旋钮。它们不是独立的第二套数据，
-/// 只是当前曲线按频段分组的加权摘要。
+/// 只是当前曲线按频段分组读写。
 enum EqMacroTone { bass, vocal, treble }
 
 const double eqMacroMinDb = -12.0;
@@ -43,19 +43,16 @@ double eqMacroStep(double value) {
   return stepped.clamp(eqMacroMinDb, eqMacroMaxDb).toDouble();
 }
 
-/// 当前曲线在该分组上的加权平均值，按 0.5 dB 取整。
+/// 旋钮读数取该组权重最大频段的增益，保证「拖动 → 写回 → 再读数」不会跳变。
 double eqMacroValue(List<double> gains, EqMacroTone tone) {
   final group = eqMacroGroups[tone]!;
-  var weighted = 0.0;
-  var total = 0.0;
-  for (var i = 0; i < group.bands.length; i++) {
-    final band = group.bands[i];
-    if (band >= gains.length) continue;
-    weighted += gains[band] * group.weights[i];
-    total += group.weights[i];
+  var anchor = 0;
+  for (var i = 1; i < group.bands.length; i++) {
+    if (group.weights[i] > group.weights[anchor]) anchor = i;
   }
-  if (total == 0.0) return 0.0;
-  return eqMacroStep(weighted / total);
+  final band = group.bands[anchor];
+  if (band >= gains.length) return 0.0;
+  return eqMacroStep(gains[band]);
 }
 
 /// 把旋钮值写回该组每个频段：频段增益 = 旋钮值 × 权重。
