@@ -1113,20 +1113,32 @@ class _SoundPageState extends State<SoundPage> {
           color: scheme.surfaceContainerHighest.withValues(alpha: 0.18),
           borderRadius: AppRadius.mdCircular,
         ),
-        child: EqCurveEditor(
-          gains: _gains,
-          enabled: interactive && !_isImporting,
-          selectedBand: _selectedBand,
-          highlightSelection: interactive,
+        child: _curveEditor(
+          playbackService,
+          interactive: interactive,
           highlightedBands: highlightedBands,
-          onSelectedBandChanged: (band) =>
-              setState(() => _selectedBand = band),
-          onGainChanged: (band, value) =>
-              _onBandGainChanged(playbackService, band, value),
-          onGainChangeEnd: playbackService.savePreference,
         ),
       ),
     );
+  }
+
+  Widget _curveEditor(
+    PlaybackService playbackService, {
+    required bool interactive,
+    required Set<int> highlightedBands,
+  }) {
+    final editor = EqCurveEditor(
+      gains: _gains,
+      enabled: interactive ? !_isImporting : true,
+      selectedBand: _selectedBand,
+      highlightSelection: interactive,
+      highlightedBands: highlightedBands,
+      onSelectedBandChanged: (band) => setState(() => _selectedBand = band),
+      onGainChanged: (band, value) =>
+          _onBandGainChanged(playbackService, band, value),
+      onGainChangeEnd: playbackService.savePreference,
+    );
+    return interactive ? editor : IgnorePointer(child: editor);
   }
 
   Widget _selectedBandRow(
