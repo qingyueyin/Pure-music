@@ -52,6 +52,8 @@ class _SoundPageState extends State<SoundPage> {
   bool _isImportingFolder = false;
   int _selectedBand = 5;
   bool _gainExpanded = false;
+  bool _curvePointerActive = false;
+  final ScrollController _scrollController = ScrollController();
   EqMacroTone? _activeMacro;
 
   @override
@@ -73,6 +75,7 @@ class _SoundPageState extends State<SoundPage> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _deviceRevision.removeListener(_reloadFromService);
     _exclusiveMode.removeListener(_onExclusiveModeChanged);
     super.dispose();
@@ -788,7 +791,12 @@ class _SoundPageState extends State<SoundPage> {
                       ? 24.0
                       : 16.0;
                   return Scrollbar(
+                    controller: _scrollController,
                     child: SingleChildScrollView(
+                      controller: _scrollController,
+                      physics: _curvePointerActive
+                          ? const NeverScrollableScrollPhysics()
+                          : null,
                       padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, 32),
                       child: Center(
                         child: ConstrainedBox(
@@ -1138,7 +1146,19 @@ class _SoundPageState extends State<SoundPage> {
           _onBandGainChanged(playbackService, band, value),
       onGainChangeEnd: playbackService.savePreference,
     );
-    return interactive ? editor : IgnorePointer(child: editor);
+    if (!interactive) return IgnorePointer(child: editor);
+    // 拖动曲线时临时关掉页面滚动，否则竖向拖拽会被滚动容器抢走。
+    return Listener(
+      onPointerDown: (_) => _setCurvePointerActive(true),
+      onPointerUp: (_) => _setCurvePointerActive(false),
+      onPointerCancel: (_) => _setCurvePointerActive(false),
+      child: editor,
+    );
+  }
+
+  void _setCurvePointerActive(bool active) {
+    if (_curvePointerActive == active) return;
+    setState(() => _curvePointerActive = active);
   }
 
   Widget _selectedBandRow(
