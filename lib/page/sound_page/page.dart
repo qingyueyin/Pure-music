@@ -689,6 +689,11 @@ class _SoundPageState extends State<SoundPage> {
     setState(() => _activeMacro = null);
   }
 
+  void _resetMacro(PlaybackService playbackService, EqMacroTone tone) {
+    _onMacroChanged(playbackService, tone, 0);
+    _onMacroChangeEnd(playbackService);
+  }
+
   void _resetEq(PlaybackService playbackService) {
     setState(() {
       _gains = List.filled(eqBandCount, 0.0);
@@ -975,10 +980,9 @@ class _SoundPageState extends State<SoundPage> {
                     value,
                   ),
                   onChangeEnd: () => _onMacroChangeEnd(playbackService),
-                  onReset: () => _onMacroChanged(
+                  onReset: () => _resetMacro(
                     playbackService,
                     EqMacroTone.values[i],
-                    0,
                   ),
                 ),
               ],
