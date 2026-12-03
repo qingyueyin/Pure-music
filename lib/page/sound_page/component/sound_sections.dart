@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:pure_music/component/motion.dart';
@@ -351,8 +352,8 @@ class PresetChipData {
   final bool selected;
 }
 
-/// 简单与专业共用的预设行。
-class SoundPresetStrip extends StatelessWidget {
+/// 简单与专业共用的预设行。横向滚动，滚轮可以直接推。
+class SoundPresetStrip extends StatefulWidget {
   const SoundPresetStrip({
     super.key,
     required this.chips,
@@ -369,6 +370,37 @@ class SoundPresetStrip extends StatelessWidget {
   final bool enabled;
 
   @override
+  State<SoundPresetStrip> createState() => _SoundPresetStripState();
+}
+
+class _SoundPresetStripState extends State<SoundPresetStrip> {
+  final ScrollController _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !_controller.hasClients) return;
+    final position = _controller.position;
+    final delta = event.scrollDelta.dy != 0
+        ? event.scrollDelta.dy
+        : event.scrollDelta.dx;
+    if (delta == 0) return;
+    if (delta > 0 && position.pixels >= position.maxScrollExtent) return;
+    if (delta < 0 && position.pixels <= position.minScrollExtent) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      final target = (position.pixels + delta).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      _controller.jumpTo(target);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Row(
@@ -376,61 +408,76 @@ class SoundPresetStrip extends StatelessWidget {
         Expanded(
           child: SizedBox(
             height: 34,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: chips.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final chip = chips[index];
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: enabled && !chip.selected
-                      ? () => onSelected(index)
-                      : null,
-                  child: AnimatedContainer(
-                    duration: MotionDuration.fast,
-                    curve: MotionCurve.standard,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: chip.selected
-                          ? scheme.primary.withValues(alpha: 0.14)
-                          : scheme.surfaceContainerHighest.withValues(
-                              alpha: 0.4,
-                            ),
-                      borderRadius: BorderRadius.circular(17),
-                      border: Border.all(
-                        color: chip.selected
-                            ? scheme.primary.withValues(alpha: 0.45)
-                            : Colors.transparent,
+            child: Listener(
+              onPointerSignal: _onPointerSignal,
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(context).copyWith(
+                  dragDevices: const {
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.mouse,
+                    PointerDeviceKind.stylus,
+                    PointerDeviceKind.invertedStylus,
+                    PointerDeviceKind.trackpad,
+                  },
+                ),
+                child: ListView.separated(
+                  controller: _controller,
+                  scrollDirection: Axis.horizontal,
+                  itemCount: widget.chips.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final chip = widget.chips[index];
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: widget.enabled && !chip.selected
+                          ? () => widget.onSelected(index)
+                          : null,
+                      child: AnimatedContainer(
+                        duration: MotionDuration.fast,
+                        curve: MotionCurve.standard,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: chip.selected
+                              ? scheme.primary.withValues(alpha: 0.14)
+                              : scheme.surfaceContainerHighest.withValues(
+                                  alpha: 0.4,
+                                ),
+                          borderRadius: BorderRadius.circular(17),
+                          border: Border.all(
+                            color: chip.selected
+                                ? scheme.primary.withValues(alpha: 0.45)
+                                : Colors.transparent,
+                          ),
+                        ),
+                        child: Text(
+                          chip.name,
+                          style: TextStyle(
+                            fontSize: AppType.caption,
+                            color: chip.selected
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                            fontWeight: chip.selected
+                                ? AppType.weightSemibold
+                                : AppType.weightRegular,
+                          ),
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      chip.name,
-                      style: TextStyle(
-                        fontSize: AppType.caption,
-                        color: chip.selected
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                        fontWeight: chip.selected
-                            ? AppType.weightSemibold
-                            : AppType.weightRegular,
-                      ),
-                    ),
-                  ),
-                );
-              },
+                    );
+                  },
+                ),
+              ),
             ),
           ),
         ),
         const SizedBox(width: 8),
         IconButton(
-          onPressed: enabled ? onSave : null,
+          onPressed: widget.enabled ? widget.onSave : null,
           tooltip: '保存为预设',
           visualDensity: VisualDensity.compact,
           icon: const Icon(Symbols.bookmark_add, size: 20),
         ),
-        ?more,
+        ?widget.more,
       ],
     );
   }
