@@ -920,22 +920,13 @@ class _SoundPageState extends State<SoundPage> {
 
   Widget _simpleBody(PlaybackService playbackService, ColorScheme scheme) {
     final choices = _presetChoices(playbackService);
-    final chips = [
-      for (var i = 0; i < choices.length; i++)
-        PresetChipData(
-          name: choices[i].name,
-          selected:
-              i == _selectedPresetIndex(choices, playbackService),
-        ),
-    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SoundPresetStrip(
-          chips: chips,
+          chips: _presetChips(choices, playbackService),
           enabled: !_isImporting,
-          onSelected: (index) =>
-              _applyChoice(choices[index], playbackService),
+          onSelected: (index) => _applyChoice(choices[index], playbackService),
           onSave: _savePreset,
           more: _moreMenuButton(playbackService),
         ),
@@ -1011,23 +1002,12 @@ class _SoundPageState extends State<SoundPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: _presetButton(
-                playbackService,
-                choices,
-                enabled: !_isImporting,
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton(
-              onPressed: _isImporting ? null : _savePreset,
-              tooltip: '保存为预设',
-              icon: const Icon(Symbols.bookmark_add, size: 20),
-            ),
-            _moreMenuButton(playbackService),
-          ],
+        SoundPresetStrip(
+          chips: _presetChips(choices, playbackService),
+          enabled: !_isImporting,
+          onSelected: (index) => _applyChoice(choices[index], playbackService),
+          onSave: _savePreset,
+          more: _moreMenuButton(playbackService),
         ),
         const SizedBox(height: 12),
         _curveCard(playbackService, interactive: true),
@@ -1045,56 +1025,15 @@ class _SoundPageState extends State<SoundPage> {
     );
   }
 
-  Widget _presetButton(
+  List<PresetChipData> _presetChips(
+    List<_PresetChoice> choices,
     PlaybackService playbackService,
-    List<_PresetChoice> choices, {
-    required bool enabled,
-  }) {
-    final index = _selectedPresetIndex(choices, playbackService);
-    return MenuAnchor(
-      menuChildren: [
-        for (var i = 0; i < choices.length; i++)
-          MenuItemButton(
-            onPressed: enabled && i != index
-                ? () => _applyChoice(choices[i], playbackService)
-                : null,
-            leadingIcon: i == index ? const Icon(Symbols.check) : null,
-            trailingIcon: choices[i].preset == null
-                ? null
-                : IconButton(
-                    onPressed: enabled
-                        ? () => _deletePreset(choices[i].preset!)
-                        : null,
-                    icon: const Icon(Symbols.close, size: 16),
-                    tooltip: '删除',
-                  ),
-            child: Text(choices[i].name),
-          ),
-      ],
-      builder: (context, controller, child) {
-        return OutlinedButton(
-          onPressed: enabled ? () => _toggleMenu(controller) : null,
-          style: OutlinedButton.styleFrom(
-            alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-          ),
-          child: Row(
-            children: [
-              const Icon(Symbols.queue_music, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  choices[index].name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const Icon(Symbols.expand_more, size: 18),
-            ],
-          ),
-        );
-      },
-    );
+  ) {
+    final selected = _selectedPresetIndex(choices, playbackService);
+    return [
+      for (var i = 0; i < choices.length; i++)
+        PresetChipData(name: choices[i].name, selected: i == selected),
+    ];
   }
 
   void _toggleMenu(MenuController controller) {
