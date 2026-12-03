@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:pure_music/core/design_tokens.dart';
@@ -63,6 +64,8 @@ class EqCurveEditor extends StatefulWidget {
     required this.onSelectedBandChanged,
     required this.onGainChanged,
     required this.onGainChangeEnd,
+    this.highlightSelection = true,
+    this.highlightedBands = const <int>{},
   });
 
   final List<double> gains;
@@ -71,6 +74,12 @@ class EqCurveEditor extends StatefulWidget {
   final ValueChanged<int> onSelectedBandChanged;
   final void Function(int band, double gain) onGainChanged;
   final VoidCallback onGainChangeEnd;
+
+  /// 关闭后不画选中节点外圈、引导线和加粗频段标签，用于只读预览。
+  final bool highlightSelection;
+
+  /// 需要轻微高亮的频段，用于宏旋钮拖动时指示影响的频段。
+  final Set<int> highlightedBands;
 
   @override
   State<EqCurveEditor> createState() => _EqCurveEditorState();
@@ -174,6 +183,8 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
                   enabled: widget.enabled,
                   selectedBand: widget.selectedBand,
                   scheme: scheme,
+                  highlightSelection: widget.highlightSelection,
+                  highlightedBands: widget.highlightedBands,
                 ),
                 child: const SizedBox.expand(),
               ),
@@ -191,12 +202,16 @@ class _EqCurvePainter extends CustomPainter {
     required this.enabled,
     required this.selectedBand,
     required this.scheme,
+    required this.highlightSelection,
+    required this.highlightedBands,
   }) : gains = List<double>.of(gains);
 
   final List<double> gains;
   final bool enabled;
   final int selectedBand;
   final ColorScheme scheme;
+  final bool highlightSelection;
+  final Set<int> highlightedBands;
 
   static const List<double> _gridGains = [12, 6, 0, -6, -12];
 
@@ -244,20 +259,30 @@ class _EqCurvePainter extends CustomPainter {
     final bandPaint = Paint()
       ..strokeWidth = 1
       ..color = scheme.onSurface.withValues(alpha: 0.05);
+    final highlightPaint = Paint()
+      ..color = scheme.primary.withValues(alpha: 0.05);
     for (var i = 0; i < eqBandFrequenciesHz.length; i++) {
       final x = geometry.xFor(eqBandFrequenciesHz[i]);
+      if (highlightedBands.contains(i)) {
+        final half = geometry.xFor(eqBandFrequenciesHz[i] * 1.14) - x;
+        canvas.drawRect(
+          Rect.fromLTRB(x - half, geometry.top, x + half, geometry.bottom),
+          highlightPaint,
+        );
+      }
       canvas.drawLine(
         Offset(x, geometry.top),
         Offset(x, geometry.bottom),
         bandPaint,
       );
+      final focused = highlightSelection && i == selectedBand;
       _paintText(
         canvas,
         eqBandLabels[i],
         Offset(x, geometry.bottom + 5),
-        i == selectedBand ? scheme.primary : scheme.onSurfaceVariant,
+        focused ? scheme.primary : scheme.onSurfaceVariant,
         centerHorizontally: true,
-        bold: i == selectedBand,
+        bold: focused,
       );
     }
   }
@@ -289,14 +314,16 @@ class _EqCurvePainter extends CustomPainter {
         ..strokeJoin = StrokeJoin.round
         ..color = color,
     );
-    final guideX = geometry.xFor(eqBandFrequenciesHz[selectedBand]);
-    canvas.drawLine(
-      Offset(guideX, geometry.top),
-      Offset(guideX, geometry.bottom),
-      Paint()
-        ..strokeWidth = 1
-        ..color = color.withValues(alpha: 0.35),
-    );
+    if (highlightSelection) {
+      final guideX = geometry.xFor(eqBandFrequenciesHz[selectedBand]);
+      canvas.drawLine(
+        Offset(guideX, geometry.top),
+        Offset(guideX, geometry.bottom),
+        Paint()
+          ..strokeWidth = 1
+          ..color = color.withValues(alpha: 0.35),
+      );
+    }
   }
 
   Path _smoothPath(List<Offset> points) {
@@ -322,7 +349,7 @@ class _EqCurvePainter extends CustomPainter {
         geometry.xFor(eqBandFrequenciesHz[i]),
         geometry.yFor(gains[i]),
       );
-      final selected = i == selectedBand;
+      final selected = highlightSelection && i == selectedBand;
       if (selected) {
         canvas.drawCircle(
           center,
@@ -420,7 +447,9 @@ class _EqCurvePainter extends CustomPainter {
   bool shouldRepaint(covariant _EqCurvePainter oldDelegate) {
     if (oldDelegate.enabled != enabled ||
         oldDelegate.selectedBand != selectedBand ||
-        oldDelegate.scheme != scheme) {
+        oldDelegate.scheme != scheme ||
+        oldDelegate.highlightSelection != highlightSelection ||
+        !setEquals(oldDelegate.highlightedBands, highlightedBands)) {
       return true;
     }
     if (oldDelegate.gains.length != gains.length) return true;
