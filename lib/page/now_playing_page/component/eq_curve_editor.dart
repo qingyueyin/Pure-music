@@ -112,6 +112,7 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
 
   void _handlePointerSignal(PointerSignalEvent event, Size size) {
     if (!widget.enabled || event is! PointerScrollEvent) return;
+    if (event.scrollDelta.dy == 0) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (event) {
       if (event is! PointerScrollEvent) return;
       final geometry = _CurveGeometry(size);
