@@ -13,12 +13,14 @@ class SoundEffectsPanel extends StatelessWidget {
     required this.effects,
     required this.onChanged,
     required this.onCommit,
+    required this.onReset,
     this.busy = false,
   });
 
   final AudioDspSettings effects;
   final ValueChanged<AudioDspSettings> onChanged;
   final VoidCallback onCommit;
+  final VoidCallback onReset;
   final bool busy;
 
   @override
@@ -68,6 +70,14 @@ class SoundEffectsPanel extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                onPressed: busy || (effects.isNeutral && !effects.enabled)
+                    ? null
+                    : onReset,
+                tooltip: '恢复默认音效',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Symbols.restart_alt, size: 18),
               ),
               Switch(
                 value: active,
@@ -126,7 +136,6 @@ class SoundEffectsPanel extends StatelessWidget {
                     _PercentSlider(
                       label: '驱动',
                       value: effects.drive,
-                      hint: '增加谐波，听感更硬',
                       enabled: !busy,
                       onChanged: (value) =>
                           onChanged(effects.copyWith(drive: value)),
@@ -135,7 +144,6 @@ class SoundEffectsPanel extends StatelessWidget {
                     _PercentSlider(
                       label: '混响',
                       value: effects.reverb,
-                      hint: '补空间感，过多会糊',
                       enabled: !busy,
                       onChanged: (value) =>
                           onChanged(effects.copyWith(reverb: value)),
@@ -144,7 +152,6 @@ class SoundEffectsPanel extends StatelessWidget {
                     _PercentSlider(
                       label: '冲量',
                       value: effects.punch,
-                      hint: '强化瞬态，鼓点更实',
                       enabled: !busy,
                       onChanged: (value) =>
                           onChanged(effects.copyWith(punch: value)),
@@ -311,7 +318,6 @@ class _PercentSlider extends StatelessWidget {
   const _PercentSlider({
     required this.label,
     required this.value,
-    required this.hint,
     required this.onChanged,
     required this.onCommit,
     this.enabled = true,
@@ -319,7 +325,6 @@ class _PercentSlider extends StatelessWidget {
 
   final String label;
   final double value;
-  final String hint;
   final ValueChanged<double> onChanged;
   final VoidCallback onCommit;
   final bool enabled;
@@ -347,28 +352,14 @@ class _PercentSlider extends StatelessWidget {
         ),
         SizedBox(
           width: 66,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '${(value * 100).round()}',
-                style: TextStyle(
-                  color: scheme.onSurface,
-                  fontSize: AppType.caption,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              Text(
-                hint,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: scheme.onSurfaceVariant,
-                  fontSize: AppType.microlabel,
-                ),
-              ),
-            ],
+          child: Text(
+            '${(value * 100).round()}%',
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: AppType.caption,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
       ],

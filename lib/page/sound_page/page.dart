@@ -907,6 +907,7 @@ class _SoundPageState extends State<SoundPage> {
           busy: _isImporting,
           onChanged: (effects) => _updateEffects(effects),
           onCommit: playbackService.savePreference,
+          onReset: () => _updateEffects(const AudioDspSettings(), save: true),
         );
       case SoundPageTab.devices:
         return _devicesBody(playbackService);
