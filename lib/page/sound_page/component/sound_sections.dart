@@ -152,13 +152,15 @@ class SoundContextBar extends StatelessWidget {
             ),
           ),
           if (effectsActive && !exclusive)
-            TextButton(
+            IconButton(
               onPressed: onOpenEffects,
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+              tooltip: '音效设置',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                Symbols.tune,
+                size: 18,
+                color: scheme.primary,
               ),
-              child: const Text('音效已开'),
             ),
           const SizedBox(width: 4),
           Text(

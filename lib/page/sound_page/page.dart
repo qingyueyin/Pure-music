@@ -988,7 +988,7 @@ class _SoundPageState extends State<SoundPage> {
       return '独占模式不套用 EQ 与音效，切回共享输出后参数继续生效。';
     }
     if (playbackService.audioEffects.hasToneShaping) {
-      return '音效处理已开启，点上方「音效已开」可查看滤波与染色设置。';
+      return '音效处理已开启，点上方音效图标查看滤波与染色设置。';
     }
     return '需要更细的调整就切到专业模式，看到的是同一份曲线。';
   }
