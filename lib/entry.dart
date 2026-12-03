@@ -17,6 +17,7 @@ import 'package:pure_music/page/folder_detail_page.dart';
 import 'package:pure_music/page/folders_page.dart';
 import 'package:pure_music/page/now_playing_page/now_playing_open_transition.dart';
 import 'package:pure_music/page/now_playing_page/page.dart';
+import 'package:pure_music/page/sound_page/page.dart';
 import 'package:pure_music/page/playlist_detail_page.dart';
 import 'package:pure_music/page/playlists_page.dart';
 import 'package:pure_music/page/remote_page.dart';
@@ -995,6 +996,24 @@ class _EntryState extends State<Entry>
               );
             },
             child: const NowPlayingPage(),
+          );
+        },
+      ),
+
+      /// sound page
+      GoRoute(
+        path: app_paths.SOUND_PAGE,
+        pageBuilder: (context, state) {
+          final tab = state.uri.queryParameters['tab'];
+          return _slidePage(
+            key: state.pageKey,
+            child: SoundPage(
+              initialTab: tab == 'devices'
+                  ? SoundPageTab.devices
+                  : tab == 'effects'
+                  ? SoundPageTab.effects
+                  : null,
+            ),
           );
         },
       ),

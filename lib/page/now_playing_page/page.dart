@@ -37,7 +37,6 @@ import 'package:pure_music/page/now_playing_page/component/concert_act_cue.dart'
 import 'package:pure_music/page/now_playing_page/component/concert_act_label.dart';
 import 'package:pure_music/services/concert_session.dart';
 import 'package:pure_music/page/now_playing_page/component/current_playlist_view.dart';
-import 'package:pure_music/page/now_playing_page/component/equalizer_dialog.dart';
 import 'package:pure_music/page/now_playing_page/component/lyric_source_view.dart';
 import 'package:pure_music/page/now_playing_page/component/sleep_timer_dialog.dart';
 import 'package:pure_music/page/now_playing_page/component/pitch_control.dart';

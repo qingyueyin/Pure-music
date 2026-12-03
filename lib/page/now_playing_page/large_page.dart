@@ -170,13 +170,8 @@ class _NowPlayingLargePage extends StatelessWidget {
         const _ExclusiveModeSwitch(),
         spacer,
         IconButton(
-          tooltip: '均衡器',
-          onPressed: () {
-            showDialog<void>(
-              context: context,
-              builder: (context) => const EqualizerDialog(),
-            );
-          },
+          tooltip: '声音',
+          onPressed: () => context.push(app_paths.SOUND_PAGE),
           icon: const Icon(Symbols.graphic_eq),
           color: playerChromeForeground(context, enabled: useMonet),
         ),

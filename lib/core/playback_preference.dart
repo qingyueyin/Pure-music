@@ -110,6 +110,9 @@ class PlaybackPreference {
   /// 已保存过配置的设备接入时是否自动切换输出。
   bool autoSwitchOutputDevice;
 
+  /// 声音页是否停在上次的专业模式。
+  bool eqAdvancedMode;
+
   PlaybackPreference(
     this.playMode,
     this.volumeDsp,
@@ -139,6 +142,7 @@ class PlaybackPreference {
     this.wasapiOutputDevice = '',
     Map<String, DeviceAudioProfile>? deviceAudioProfiles,
     this.autoSwitchOutputDevice = true,
+    this.eqAdvancedMode = false,
   }) : deviceAudioProfiles =
            deviceAudioProfiles ?? <String, DeviceAudioProfile>{};
 
@@ -173,6 +177,7 @@ class PlaybackPreference {
       (key, profile) => MapEntry(key, profile.toMap()),
     ),
     'autoSwitchOutputDevice': autoSwitchOutputDevice,
+    'eqAdvancedMode': eqAdvancedMode,
   };
 
   factory PlaybackPreference.fromMap(Object? value) {
@@ -226,6 +231,10 @@ class PlaybackPreference {
       autoSwitchOutputDevice: _normalizedBool(
         map['autoSwitchOutputDevice'],
         defaultValue: true,
+      ),
+      eqAdvancedMode: _normalizedBool(
+        map['eqAdvancedMode'],
+        defaultValue: false,
       ),
     );
   }
