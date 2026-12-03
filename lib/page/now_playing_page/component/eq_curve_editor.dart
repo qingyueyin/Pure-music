@@ -364,6 +364,7 @@ class _EqCurvePainter extends CustomPainter {
         Paint()..color = scheme.surface,
       );
     }
+    if (!highlightSelection) return;
     final value = gains[selectedBand];
     final label = '${value >= 0 ? '+' : ''}${value.toStringAsFixed(1)} dB';
     final center = Offset(
