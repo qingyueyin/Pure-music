@@ -781,6 +781,8 @@ class _SoundPageState extends State<SoundPage> {
         child: Column(
           children: [
             _header(scheme),
+            if (_isImporting)
+              const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
