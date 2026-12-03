@@ -120,7 +120,9 @@ class SoundDevicesPanel extends StatelessWidget {
                     label: const Text('应用到所有设备'),
                   ),
                   TextButton.icon(
-                    onPressed: exclusive || !hasProfile ? null : onForgetCurrent,
+                    onPressed: exclusive || !hasProfile
+                        ? null
+                        : onForgetCurrent,
                     icon: const Icon(Symbols.delete_outline, size: 18),
                     label: const Text('忘记本设备'),
                   ),

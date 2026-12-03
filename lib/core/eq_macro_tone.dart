@@ -56,23 +56,16 @@ double eqMacroValue(List<double> gains, EqMacroTone tone) {
 }
 
 /// 把旋钮值写回该组每个频段：频段增益 = 旋钮值 × 权重。
-List<double> eqMacroApply(
-  List<double> gains,
-  EqMacroTone tone,
-  double value,
-) {
+List<double> eqMacroApply(List<double> gains, EqMacroTone tone, double value) {
   final result = List<double>.from(gains);
   final group = eqMacroGroups[tone]!;
   final stepped = eqMacroStep(value);
   for (var i = 0; i < group.bands.length; i++) {
     final band = group.bands[i];
     if (band >= result.length) continue;
-    result[band] = ((stepped * group.weights[i]).clamp(
-              eqGainMinDb,
-              eqGainMaxDb,
-            ) *
-            10)
-        .round() /
+    result[band] =
+        ((stepped * group.weights[i]).clamp(eqGainMinDb, eqGainMaxDb) * 10)
+            .round() /
         10;
   }
   return result;

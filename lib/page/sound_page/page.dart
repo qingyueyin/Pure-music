@@ -797,7 +797,12 @@ class _SoundPageState extends State<SoundPage> {
                       physics: _curvePointerActive
                           ? const NeverScrollableScrollPhysics()
                           : null,
-                      padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, 32),
+                      padding: EdgeInsets.fromLTRB(
+                        horizontal,
+                        4,
+                        horizontal,
+                        32,
+                      ),
                       child: Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 1040),
@@ -807,12 +812,11 @@ class _SoundPageState extends State<SoundPage> {
                               SoundContextBar(
                                 deviceName: _deviceDisplayName(playbackService),
                                 exclusive: exclusive,
-                                hasProfile:
-                                    playbackService.currentDeviceHasAudioProfile,
+                                hasProfile: playbackService
+                                    .currentDeviceHasAudioProfile,
                                 eqEnabled: playbackService.eqEnabled,
-                                effectsActive: playbackService
-                                    .audioEffects
-                                    .hasToneShaping,
+                                effectsActive:
+                                    playbackService.audioEffects.hasToneShaping,
                                 enabled: !_isImporting,
                                 onEqEnabledChanged: (value) {
                                   playbackService.setEqEnabled(value);
@@ -1161,10 +1165,7 @@ class _SoundPageState extends State<SoundPage> {
     setState(() => _curvePointerActive = active);
   }
 
-  Widget _selectedBandRow(
-    PlaybackService playbackService,
-    ColorScheme scheme,
-  ) {
+  Widget _selectedBandRow(PlaybackService playbackService, ColorScheme scheme) {
     final band = _selectedBand.clamp(0, eqBandCount - 1).toInt();
     final gain = _gains[band];
     return Row(
@@ -1287,7 +1288,10 @@ class _SoundPageState extends State<SoundPage> {
           width: 64,
           child: Text(
             '前级',
-            style: TextStyle(color: scheme.onSurface, fontSize: AppType.caption),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: AppType.caption,
+            ),
           ),
         ),
         Expanded(
@@ -1352,16 +1356,17 @@ class _SoundPageState extends State<SoundPage> {
           width: 64,
           child: Text(
             '保护余量',
-            style: TextStyle(color: scheme.onSurface, fontSize: AppType.caption),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: AppType.caption,
+            ),
           ),
         ),
         Expanded(
           child: Slider(
             min: 0.0,
             max: 6.0,
-            value: playbackService.eqAutoHeadroomDb
-                .clamp(0.0, 6.0)
-                .toDouble(),
+            value: playbackService.eqAutoHeadroomDb.clamp(0.0, 6.0).toDouble(),
             onChanged: _isImporting
                 ? null
                 : (value) => _onHeadroomChanged(playbackService, value),

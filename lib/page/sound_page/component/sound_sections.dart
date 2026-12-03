@@ -157,11 +157,7 @@ class SoundContextBar extends StatelessWidget {
               onPressed: onOpenEffects,
               tooltip: '音效设置',
               visualDensity: VisualDensity.compact,
-              icon: Icon(
-                Symbols.tune,
-                size: 18,
-                color: scheme.primary,
-              ),
+              icon: Icon(Symbols.tune, size: 18, color: scheme.primary),
             ),
           const SizedBox(width: 4),
           Text(
@@ -218,11 +214,7 @@ class SoundNoticeBar extends StatelessWidget {
 
 /// 专业模式下的三个分段。
 class SoundTabBar extends StatelessWidget {
-  const SoundTabBar({
-    super.key,
-    required this.index,
-    required this.onChanged,
-  });
+  const SoundTabBar({super.key, required this.index, required this.onChanged});
 
   final int index;
   final ValueChanged<int> onChanged;

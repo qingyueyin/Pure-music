@@ -58,9 +58,7 @@ class SoundEffectsPanel extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      active
-                          ? '滤波、染色与峰值保护已参与输出'
-                          : '当前关闭，调整参数不会生效',
+                      active ? '滤波、染色与峰值保护已参与输出' : '当前关闭，调整参数不会生效',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -219,11 +217,7 @@ class SoundEffectsPanel extends StatelessWidget {
               const SizedBox(height: Spacing.xl),
               Row(
                 children: [
-                  Icon(
-                    Symbols.info,
-                    size: 14,
-                    color: scheme.onSurfaceVariant,
-                  ),
+                  Icon(Symbols.info, size: 14, color: scheme.onSurfaceVariant),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
@@ -283,7 +277,10 @@ class _FrequencySlider extends StatelessWidget {
           width: 40,
           child: Text(
             label,
-            style: TextStyle(color: scheme.onSurface, fontSize: AppType.caption),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: AppType.caption,
+            ),
           ),
         ),
         Expanded(
@@ -338,7 +335,10 @@ class _PercentSlider extends StatelessWidget {
           width: 40,
           child: Text(
             label,
-            style: TextStyle(color: scheme.onSurface, fontSize: AppType.caption),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: AppType.caption,
+            ),
           ),
         ),
         Expanded(
@@ -389,7 +389,10 @@ class _CeilingSlider extends StatelessWidget {
           width: 40,
           child: Text(
             '上限',
-            style: TextStyle(color: scheme.onSurface, fontSize: AppType.caption),
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: AppType.caption,
+            ),
           ),
         ),
         Expanded(
