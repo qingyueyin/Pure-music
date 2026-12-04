@@ -367,11 +367,51 @@ class SoundPresetStrip extends StatefulWidget {
 
 class _SoundPresetStripState extends State<SoundPresetStrip> {
   final ScrollController _controller = ScrollController();
+  bool _atStart = true;
+  bool _atEnd = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_syncEdges);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncEdges());
+  }
 
   @override
   void dispose() {
+    _controller.removeListener(_syncEdges);
     _controller.dispose();
     super.dispose();
+  }
+
+  /// 只有还能滚的一侧才渐隐，滚动到头恢复实色。
+  void _syncEdges() {
+    if (!mounted || !_controller.hasClients) return;
+    final position = _controller.position;
+    final atStart = position.pixels <= position.minScrollExtent + 0.5;
+    final atEnd = position.pixels >= position.maxScrollExtent - 0.5;
+    if (atStart == _atStart && atEnd == _atEnd) return;
+    setState(() {
+      _atStart = atStart;
+      _atEnd = atEnd;
+    });
+  }
+
+  Shader _edgeFade(Rect bounds) {
+    final fade = bounds.width <= 0
+        ? 0.0
+        : (24 / bounds.width).clamp(0.0, 0.5);
+    return LinearGradient(
+      begin: Alignment.centerLeft,
+      end: Alignment.centerRight,
+      colors: [
+        _atStart ? const Color(0xFFFFFFFF) : const Color(0x00FFFFFF),
+        const Color(0xFFFFFFFF),
+        const Color(0xFFFFFFFF),
+        _atEnd ? const Color(0xFFFFFFFF) : const Color(0x00FFFFFF),
+      ],
+      stops: [0, fade, 1 - fade, 1],
+    ).createShader(bounds);
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
@@ -412,51 +452,63 @@ class _SoundPresetStripState extends State<SoundPresetStrip> {
                     PointerDeviceKind.trackpad,
                   },
                 ),
-                child: ListView.separated(
-                  controller: _controller,
-                  scrollDirection: Axis.horizontal,
-                  itemCount: widget.chips.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    final chip = widget.chips[index];
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.enabled && !chip.selected
-                          ? () => widget.onSelected(index)
-                          : null,
-                      child: AnimatedContainer(
-                        duration: MotionDuration.fast,
-                        curve: MotionCurve.standard,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: chip.selected
-                              ? scheme.primary.withValues(alpha: 0.14)
-                              : scheme.surfaceContainerHighest.withValues(
-                                  alpha: 0.4,
-                                ),
-                          borderRadius: BorderRadius.circular(17),
-                          border: Border.all(
-                            color: chip.selected
-                                ? scheme.primary.withValues(alpha: 0.45)
-                                : Colors.transparent,
+                child: ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: _edgeFade,
+                  child: NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (_) {
+                      WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _syncEdges(),
+                      );
+                      return false;
+                    },
+                    child: ListView.separated(
+                      controller: _controller,
+                      scrollDirection: Axis.horizontal,
+                      itemCount: widget.chips.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, index) {
+                        final chip = widget.chips[index];
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: widget.enabled && !chip.selected
+                              ? () => widget.onSelected(index)
+                              : null,
+                          child: AnimatedContainer(
+                            duration: MotionDuration.fast,
+                            curve: MotionCurve.standard,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: chip.selected
+                                  ? scheme.primary.withValues(alpha: 0.14)
+                                  : scheme.surfaceContainerHighest.withValues(
+                                      alpha: 0.4,
+                                    ),
+                              borderRadius: BorderRadius.circular(17),
+                              border: Border.all(
+                                color: chip.selected
+                                    ? scheme.primary.withValues(alpha: 0.45)
+                                    : Colors.transparent,
+                              ),
+                            ),
+                            child: Text(
+                              chip.name,
+                              style: TextStyle(
+                                fontSize: AppType.caption,
+                                color: chip.selected
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant,
+                                fontWeight: chip.selected
+                                    ? AppType.weightSemibold
+                                    : AppType.weightRegular,
+                              ),
+                            ),
                           ),
-                        ),
-                        child: Text(
-                          chip.name,
-                          style: TextStyle(
-                            fontSize: AppType.caption,
-                            color: chip.selected
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
-                            fontWeight: chip.selected
-                                ? AppType.weightSemibold
-                                : AppType.weightRegular,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                        );
+                      },
+                    ),
+                  ),
                 ),
               ),
             ),
