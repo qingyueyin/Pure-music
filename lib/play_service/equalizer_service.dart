@@ -192,6 +192,8 @@ class EqualizerService {
           ? DateTime.now().millisecondsSinceEpoch
           : existing?.updatedAtMs ?? 0,
       autoSwitch: existing?.autoSwitch ?? true,
+      alias: existing?.alias ?? '',
+      note: existing?.note ?? '',
     );
     _appliedDeviceKey = key;
     _pruneDeviceProfiles();
@@ -270,6 +272,29 @@ class EqualizerService {
     profile.autoSwitch = value;
     return true;
   }
+
+  /// 自定义设备显示名，空字符串表示恢复系统设备名。
+  bool setDeviceAlias(String deviceKey, String alias) {
+    final profile = _pref.deviceAudioProfiles[deviceKey];
+    final next = alias.trim();
+    if (profile == null || profile.alias == next) return false;
+    profile.alias = next;
+    return true;
+  }
+
+  bool setDeviceNote(String deviceKey, String note) {
+    final profile = _pref.deviceAudioProfiles[deviceKey];
+    final next = note.trim();
+    if (profile == null || profile.note == next) return false;
+    profile.note = next;
+    return true;
+  }
+
+  String deviceAlias(String deviceKey) =>
+      _pref.deviceAudioProfiles[deviceKey]?.alias ?? '';
+
+  String deviceNote(String deviceKey) =>
+      _pref.deviceAudioProfiles[deviceKey]?.note ?? '';
 
   bool forgetDeviceProfile(String deviceKey) =>
       _pref.deviceAudioProfiles.remove(deviceKey) != null;

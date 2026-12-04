@@ -770,12 +770,23 @@ class _SoundPageState extends State<SoundPage> {
     setState(() {});
   }
 
-  String _outputDeviceSubtitle(PlaybackService playbackService) {
-    final exclusive = playbackService.wasapiExclusive.value;
-    var selected = playbackService.outputDeviceKey;
+  /// 当前选择的输出设备 key；跟随系统默认时返回空字符串。
+  String _selectedOutputDeviceKey(
+    PlaybackService playbackService,
+    bool exclusive,
+  ) {
+    final selected = playbackService.outputDeviceKey;
     if (!exclusive && selected == playbackService.defaultSharedDeviceKey) {
-      selected = '';
+      return '';
     }
+    return selected;
+  }
+
+  String _outputDeviceSystemName(
+    PlaybackService playbackService,
+    bool exclusive,
+  ) {
+    final selected = _selectedOutputDeviceKey(playbackService, exclusive);
     if (selected.isEmpty) return '系统默认设备';
     try {
       final found = playbackService
@@ -790,12 +801,65 @@ class _SoundPageState extends State<SoundPage> {
     }
   }
 
+  /// 顶部显示名：跟随系统默认时不套用别名，避免和「系统默认设备」冲突。
+  String _outputDeviceLabel(PlaybackService playbackService, bool exclusive) {
+    final systemName = _outputDeviceSystemName(playbackService, exclusive);
+    if (exclusive) return systemName;
+    if (_selectedOutputDeviceKey(playbackService, exclusive).isEmpty) {
+      return systemName;
+    }
+    final alias = playbackService.deviceAlias(
+      playbackService.activeAudioProfileKey,
+    );
+    return alias.isEmpty ? systemName : alias;
+  }
+
+  Future<void> _editDevice(
+    PlaybackService playbackService,
+    String deviceKey,
+  ) async {
+    final profile =
+        AppPreference.instance.playbackPref.deviceAudioProfiles[deviceKey];
+    if (profile == null) return;
+    final result = await showDialog<(String, String)>(
+      context: context,
+      builder: (dialogContext) => _DeviceEditDialog(
+        systemName: profile.deviceName,
+        alias: profile.alias,
+        note: profile.note,
+      ),
+    );
+    if (result == null || !mounted) return;
+    final (alias, note) = result;
+    final aliasChanged = playbackService.setDeviceAlias(deviceKey, alias);
+    final noteChanged = playbackService.setDeviceNote(deviceKey, note);
+    if (!aliasChanged && !noteChanged) return;
+    unawaited(AppPreference.instance.save());
+    showTextOnSnackBar('已更新设备名称与备注');
+    setState(() {});
+  }
+
+  /// 输出设备选择框里的标题：有自定义名称时用它，系统原名放副标题。
+  String _deviceOptionLabel(DeviceAudioProfile? profile, String name) {
+    final systemName = name.isEmpty ? '未命名设备' : name;
+    final alias = profile?.alias.trim() ?? '';
+    return alias.isEmpty ? systemName : alias;
+  }
+
+  String? _deviceOptionNote(DeviceAudioProfile? profile, bool exclusive) {
+    if (exclusive) return null;
+    final parts = <String>[
+      if (profile != null && profile.alias.isNotEmpty)
+        profile.deviceName.isEmpty ? '未命名设备' : profile.deviceName,
+      if (profile != null && profile.note.isNotEmpty) profile.note,
+      if (profile != null) '已记忆 EQ',
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
   Future<void> _pickOutputDevice(PlaybackService playbackService) async {
     final exclusive = playbackService.wasapiExclusive.value;
-    var selected = playbackService.outputDeviceKey;
-    if (!exclusive && selected == playbackService.defaultSharedDeviceKey) {
-      selected = '';
-    }
+    final selected = _selectedOutputDeviceKey(playbackService, exclusive);
     List<AudioOutputDevice> devices;
     try {
       devices = playbackService.listOutputDevices(exclusive: exclusive);
@@ -816,10 +880,8 @@ class _SoundPageState extends State<SoundPage> {
           ),
           for (final device in devices)
             _OutputDeviceOption(
-              label: device.name.isEmpty ? '未命名设备' : device.name,
-              note: !exclusive && profiles.containsKey(device.key)
-                  ? '已记忆 EQ'
-                  : null,
+              label: _deviceOptionLabel(profiles[device.key], device.name),
+              note: _deviceOptionNote(profiles[device.key], exclusive),
               selected: selected == device.key,
               onTap: () => Navigator.pop(dialogContext, device.key),
             ),
@@ -862,8 +924,7 @@ class _SoundPageState extends State<SoundPage> {
         child: Column(
           children: [
             _header(scheme),
-            if (_isImporting)
-              const LinearProgressIndicator(minHeight: 2),
+            if (_isImporting) const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
@@ -943,7 +1004,7 @@ class _SoundPageState extends State<SoundPage> {
   }
 
   String _deviceDisplayName(PlaybackService playbackService) {
-    final name = playbackService.currentOutputDeviceName;
+    final name = playbackService.currentOutputDeviceLabel;
     if (name.isEmpty || name.toLowerCase() == 'default') return '系统默认设备';
     return name;
   }
@@ -1502,10 +1563,16 @@ class _SoundPageState extends State<SoundPage> {
     final profiles = playbackService.deviceAudioProfiles;
     final activeKey = playbackService.activeAudioProfileKey;
     final currentProfile = playbackService.activeDeviceProfile;
+    final exclusive = playbackService.wasapiExclusive.value;
     return SoundDevicesPanel(
-      exclusive: playbackService.wasapiExclusive.value,
+      exclusive: exclusive,
       hasProfile: playbackService.currentDeviceHasAudioProfile,
-      outputDeviceName: _outputDeviceSubtitle(playbackService),
+      outputDeviceLabel: _outputDeviceLabel(playbackService, exclusive),
+      outputDeviceSystemName: _outputDeviceSystemName(
+        playbackService,
+        exclusive,
+      ),
+      outputDeviceNote: exclusive ? '' : playbackService.deviceNote(activeKey),
       autoSwitchOutputDevice:
           AppPreference.instance.playbackPref.autoSwitchOutputDevice,
       activeKey: activeKey,
@@ -1520,8 +1587,92 @@ class _SoundPageState extends State<SoundPage> {
           _setDeviceAutoSwitch(playbackService, activeKey, value),
       onAutoSwitchChanged: (key, value) =>
           _setDeviceAutoSwitch(playbackService, key, value),
+      onEditDevice: (key) => _editDevice(playbackService, key),
       onForget: (key) => _forgetDevice(playbackService, key),
       onClearAll: () => _clearDevices(playbackService),
+    );
+  }
+}
+
+class _DeviceEditDialog extends StatefulWidget {
+  const _DeviceEditDialog({
+    required this.systemName,
+    required this.alias,
+    required this.note,
+  });
+
+  final String systemName;
+  final String alias;
+  final String note;
+
+  @override
+  State<_DeviceEditDialog> createState() => _DeviceEditDialogState();
+}
+
+class _DeviceEditDialogState extends State<_DeviceEditDialog> {
+  late final TextEditingController _alias = TextEditingController(
+    text: widget.alias,
+  );
+  late final TextEditingController _note = TextEditingController(
+    text: widget.note,
+  );
+
+  @override
+  void dispose() {
+    _alias.dispose();
+    _note.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.pop(context, (_alias.text.trim(), _note.text.trim()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final systemName = widget.systemName.trim();
+    return AlertDialog(
+      title: const Text('名称与备注'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            systemName.isEmpty ? '未命名设备' : systemName,
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: AppType.caption,
+            ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _alias,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '显示名称',
+              hintText: '留空时使用系统设备名',
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _note,
+            decoration: const InputDecoration(
+              labelText: '备注',
+              hintText: '例如：书房耳机、听人声用',
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('保存')),
+      ],
     );
   }
 }

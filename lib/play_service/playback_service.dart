@@ -880,6 +880,18 @@ class PlaybackService extends ChangeNotifier {
     return _player.sharedDeviceForKey(key)?.name ?? '';
   }
 
+  /// 当前输出设备显示用的名字，优先用自定义名称。
+  String get currentOutputDeviceLabel {
+    if (_player.wasapiExclusive) return currentOutputDeviceName;
+    final key = _player.currentSharedDeviceKey;
+    final alias = _eq.deviceAlias(key);
+    return alias.isNotEmpty ? alias : currentOutputDeviceName;
+  }
+
+  String deviceAlias(String deviceKey) => _eq.deviceAlias(deviceKey);
+
+  String deviceNote(String deviceKey) => _eq.deviceNote(deviceKey);
+
   /// 当前共享输出设备对应的 EQ 记忆 key。
   String get activeAudioProfileKey => _eq.activeDeviceKey;
 
@@ -897,6 +909,12 @@ class PlaybackService extends ChangeNotifier {
 
   bool setDeviceAutoSwitch(String deviceKey, bool value) =>
       _eq.setDeviceAutoSwitch(deviceKey, value);
+
+  bool setDeviceAlias(String deviceKey, String alias) =>
+      _eq.setDeviceAlias(deviceKey, alias);
+
+  bool setDeviceNote(String deviceKey, String note) =>
+      _eq.setDeviceNote(deviceKey, note);
 
   bool forgetDeviceProfile(String deviceKey) =>
       _eq.forgetDeviceProfile(deviceKey);

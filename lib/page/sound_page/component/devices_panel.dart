@@ -10,7 +10,9 @@ class SoundDevicesPanel extends StatelessWidget {
     super.key,
     required this.exclusive,
     required this.hasProfile,
-    required this.outputDeviceName,
+    required this.outputDeviceLabel,
+    required this.outputDeviceSystemName,
+    required this.outputDeviceNote,
     required this.autoSwitchOutputDevice,
     required this.activeKey,
     required this.profiles,
@@ -22,13 +24,16 @@ class SoundDevicesPanel extends StatelessWidget {
     required this.onForgetCurrent,
     required this.onCurrentAutoSwitchChanged,
     required this.onAutoSwitchChanged,
+    required this.onEditDevice,
     required this.onForget,
     required this.onClearAll,
   });
 
   final bool exclusive;
   final bool hasProfile;
-  final String outputDeviceName;
+  final String outputDeviceLabel;
+  final String outputDeviceSystemName;
+  final String outputDeviceNote;
   final bool autoSwitchOutputDevice;
   final String activeKey;
   final List<MapEntry<String, DeviceAudioProfile>> profiles;
@@ -40,6 +45,7 @@ class SoundDevicesPanel extends StatelessWidget {
   final VoidCallback onForgetCurrent;
   final ValueChanged<bool> onCurrentAutoSwitchChanged;
   final void Function(String key, bool value) onAutoSwitchChanged;
+  final ValueChanged<String> onEditDevice;
   final ValueChanged<String> onForget;
   final VoidCallback onClearAll;
 
@@ -59,18 +65,49 @@ class SoundDevicesPanel extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      outputDeviceName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: scheme.onSurface,
-                        fontSize: AppType.body,
-                        fontWeight: AppType.weightMedium,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          outputDeviceLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: scheme.onSurface,
+                            fontSize: AppType.body,
+                            fontWeight: AppType.weightMedium,
+                          ),
+                        ),
+                        if (outputDeviceSystemName.isNotEmpty &&
+                            outputDeviceSystemName != outputDeviceLabel)
+                          Text(
+                            outputDeviceSystemName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: AppType.microlabel,
+                            ),
+                          ),
+                        if (outputDeviceNote.isNotEmpty)
+                          Text(
+                            outputDeviceNote,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: AppType.microlabel,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 12),
+                  if (!exclusive && hasProfile)
+                    TextButton(
+                      onPressed: () => onEditDevice(activeKey),
+                      child: const Text('编辑'),
+                    ),
                   TextButton(
                     onPressed: onPickOutputDevice,
                     child: const Text('选择'),
@@ -243,7 +280,11 @@ class SoundDevicesPanel extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        _profileDisplayName(profile.deviceName),
+                        _profileDisplayName(
+                          profile.alias.isNotEmpty
+                              ? profile.alias
+                              : profile.deviceName,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -278,7 +319,9 @@ class SoundDevicesPanel extends StatelessWidget {
                   ],
                 ),
                 Text(
-                  _formatUpdatedAt(profile.updatedAtMs),
+                  _profileSubtitle(profile),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: scheme.onSurfaceVariant,
                     fontSize: AppType.microlabel,
@@ -307,6 +350,12 @@ class SoundDevicesPanel extends StatelessWidget {
             ),
           ),
           IconButton(
+            onPressed: () => onEditDevice(entry.key),
+            tooltip: '名称与备注',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Symbols.edit, size: 18),
+          ),
+          IconButton(
             onPressed: () => onForget(entry.key),
             tooltip: '忘记',
             visualDensity: VisualDensity.compact,
@@ -323,6 +372,16 @@ class SoundDevicesPanel extends StatelessWidget {
     if (trimmed.isEmpty) return '未命名设备';
     if (trimmed.toLowerCase() == 'default') return '系统默认设备';
     return trimmed;
+  }
+
+  /// 备注和最近使用时间合成一行；有别名时把系统原名一起带上。
+  static String _profileSubtitle(DeviceAudioProfile profile) {
+    final parts = <String>[
+      if (profile.alias.isNotEmpty) _profileDisplayName(profile.deviceName),
+      if (profile.note.isNotEmpty) profile.note,
+      _formatUpdatedAt(profile.updatedAtMs),
+    ];
+    return parts.join(' · ');
   }
 
   static String _formatUpdatedAt(int ms) {
