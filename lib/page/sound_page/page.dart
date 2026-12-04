@@ -1152,6 +1152,7 @@ class _SoundPageState extends State<SoundPage> {
       selectedBand: _selectedBand,
       highlightSelection: interactive,
       highlightedBands: highlightedBands,
+      showFrequencyLabels: !interactive,
       onSelectedBandChanged: (band) => setState(() => _selectedBand = band),
       onGainChanged: (band, value) =>
           _onBandGainChanged(playbackService, band, value),

@@ -15,14 +15,16 @@ const double _curvePadTop = 14;
 const double _curvePadBottom = 22;
 
 class _CurveGeometry {
-  _CurveGeometry(this.size);
+  _CurveGeometry(this.size, {this.showFrequencyLabels = true});
 
   final Size size;
+  final bool showFrequencyLabels;
 
   double get left => _curvePadLeft;
   double get right => size.width - _curvePadRight;
   double get top => _curvePadTop;
-  double get bottom => size.height - _curvePadBottom;
+  double get bottom =>
+      size.height - (showFrequencyLabels ? _curvePadBottom : 6);
 
   double xFor(double hz) {
     final ratio =
@@ -66,6 +68,7 @@ class EqCurveEditor extends StatefulWidget {
     required this.onGainChangeEnd,
     this.highlightSelection = true,
     this.highlightedBands = const <int>{},
+    this.showFrequencyLabels = true,
   });
 
   final List<double> gains;
@@ -81,6 +84,9 @@ class EqCurveEditor extends StatefulWidget {
   /// 需要轻微高亮的频段，用于宏旋钮拖动时指示影响的频段。
   final Set<int> highlightedBands;
 
+  /// 画布内是否画频率刻度。专业模式由下方频段条代替，避免同一行频率出现两次。
+  final bool showFrequencyLabels;
+
   @override
   State<EqCurveEditor> createState() => _EqCurveEditorState();
 }
@@ -88,6 +94,15 @@ class EqCurveEditor extends StatefulWidget {
 class _EqCurveEditorState extends State<EqCurveEditor> {
   int? _draggingBand;
   Timer? _wheelSaveTimer;
+  bool _pointerActive = false;
+
+  _CurveGeometry _geometry(Size size) =>
+      _CurveGeometry(size, showFrequencyLabels: widget.showFrequencyLabels);
+
+  void _setPointerActive(bool active) {
+    if (_pointerActive == active) return;
+    setState(() => _pointerActive = active);
+  }
 
   @override
   void dispose() {
@@ -99,7 +114,7 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
   }
 
   void _selectAt(double x, Size size) {
-    final band = _CurveGeometry(size).nearestBand(x);
+    final band = _geometry(size).nearestBand(x);
     if (band != widget.selectedBand) widget.onSelectedBandChanged(band);
   }
 
@@ -115,7 +130,7 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
     if (event.scrollDelta.dy == 0) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (event) {
       if (event is! PointerScrollEvent) return;
-      final geometry = _CurveGeometry(size);
+      final geometry = _geometry(size);
       final band = geometry.nearestBand(event.localPosition.dx);
       final delta = event.scrollDelta.dy > 0 ? -0.5 : 0.5;
       widget.onSelectedBandChanged(band);
@@ -139,6 +154,9 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
               ? SystemMouseCursors.resizeUpDown
               : SystemMouseCursors.basic,
           child: Listener(
+            onPointerDown: (_) => _setPointerActive(true),
+            onPointerUp: (_) => _setPointerActive(false),
+            onPointerCancel: (_) => _setPointerActive(false),
             onPointerSignal: (event) => _handlePointerSignal(event, size),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -147,7 +165,7 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
                   : null,
               onPanStart: widget.enabled
                   ? (details) {
-                      final band = _CurveGeometry(
+                      final band = _geometry(
                         size,
                       ).nearestBand(details.localPosition.dx);
                       _draggingBand = band;
@@ -160,7 +178,7 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
                       if (band == null) return;
                       _updateGain(
                         band,
-                        _CurveGeometry(size).gainFor(details.localPosition.dy),
+                        _geometry(size).gainFor(details.localPosition.dy),
                       );
                     }
                   : null,
@@ -186,6 +204,11 @@ class _EqCurveEditorState extends State<EqCurveEditor> {
                   scheme: scheme,
                   highlightSelection: widget.highlightSelection,
                   highlightedBands: widget.highlightedBands,
+                  showFrequencyLabels: widget.showFrequencyLabels,
+                  showValueLabel:
+                      widget.enabled &&
+                      widget.highlightSelection &&
+                      _pointerActive,
                 ),
                 child: const SizedBox.expand(),
               ),
@@ -205,6 +228,8 @@ class _EqCurvePainter extends CustomPainter {
     required this.scheme,
     required this.highlightSelection,
     required this.highlightedBands,
+    required this.showFrequencyLabels,
+    required this.showValueLabel,
   }) : gains = List<double>.of(gains);
 
   final List<double> gains;
@@ -213,12 +238,17 @@ class _EqCurvePainter extends CustomPainter {
   final ColorScheme scheme;
   final bool highlightSelection;
   final Set<int> highlightedBands;
+  final bool showFrequencyLabels;
+  final bool showValueLabel;
 
   static const List<double> _gridGains = [12, 6, 0, -6, -12];
 
   @override
   void paint(Canvas canvas, Size size) {
-    final geometry = _CurveGeometry(size);
+    final geometry = _CurveGeometry(
+      size,
+      showFrequencyLabels: showFrequencyLabels,
+    );
     final rect = Rect.fromLTRB(0, 0, size.width, size.height);
     canvas.save();
     canvas.clipRRect(
@@ -277,14 +307,16 @@ class _EqCurvePainter extends CustomPainter {
         bandPaint,
       );
       final focused = highlightSelection && i == selectedBand;
-      _paintText(
-        canvas,
-        eqBandLabels[i],
-        Offset(x, geometry.bottom + 5),
-        focused ? scheme.primary : scheme.onSurfaceVariant,
-        centerHorizontally: true,
-        bold: focused,
-      );
+      if (showFrequencyLabels) {
+        _paintText(
+          canvas,
+          eqBandLabels[i],
+          Offset(x, geometry.bottom + 5),
+          focused ? scheme.primary : scheme.onSurfaceVariant,
+          centerHorizontally: true,
+          bold: focused,
+        );
+      }
     }
   }
 
@@ -365,7 +397,7 @@ class _EqCurvePainter extends CustomPainter {
         Paint()..color = scheme.surface,
       );
     }
-    if (!highlightSelection) return;
+    if (!showValueLabel) return;
     final value = gains[selectedBand];
     final label = '${value >= 0 ? '+' : ''}${value.toStringAsFixed(1)} dB';
     final center = Offset(
@@ -451,6 +483,8 @@ class _EqCurvePainter extends CustomPainter {
         oldDelegate.selectedBand != selectedBand ||
         oldDelegate.scheme != scheme ||
         oldDelegate.highlightSelection != highlightSelection ||
+        oldDelegate.showFrequencyLabels != showFrequencyLabels ||
+        oldDelegate.showValueLabel != showValueLabel ||
         !setEquals(oldDelegate.highlightedBands, highlightedBands)) {
       return true;
     }
