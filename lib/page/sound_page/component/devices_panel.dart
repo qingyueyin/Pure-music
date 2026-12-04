@@ -209,9 +209,7 @@ class SoundDevicesPanel extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        profile.deviceName.isEmpty
-                            ? '未命名设备'
-                            : profile.deviceName,
+                        _profileDisplayName(profile.deviceName),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -271,6 +269,14 @@ class SoundDevicesPanel extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// 驱动把系统默认设备命名为 Default，展示时与页头保持一致。
+  static String _profileDisplayName(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return '未命名设备';
+    if (trimmed.toLowerCase() == 'default') return '系统默认设备';
+    return trimmed;
   }
 
   static String _formatUpdatedAt(int ms) {
