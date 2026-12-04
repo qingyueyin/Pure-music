@@ -222,7 +222,7 @@ class SoundTabBar extends StatelessWidget {
   static const _items = <({IconData icon, String label})>[
     (icon: Symbols.equalizer, label: '均衡器'),
     (icon: Symbols.tune, label: '音效'),
-    (icon: Symbols.headset, label: '设备'),
+    (icon: Symbols.speaker, label: '设备'),
   ];
 
   @override

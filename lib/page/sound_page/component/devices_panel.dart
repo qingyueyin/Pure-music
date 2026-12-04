@@ -8,7 +8,6 @@ import 'package:pure_music/page/sound_page/component/sound_sections.dart';
 class SoundDevicesPanel extends StatelessWidget {
   const SoundDevicesPanel({
     super.key,
-    required this.deviceName,
     required this.exclusive,
     required this.hasProfile,
     required this.activeKey,
@@ -23,7 +22,6 @@ class SoundDevicesPanel extends StatelessWidget {
     required this.onClearAll,
   });
 
-  final String deviceName;
   final bool exclusive;
   final bool hasProfile;
   final String activeKey;
@@ -47,57 +45,30 @@ class SoundDevicesPanel extends StatelessWidget {
           title: '当前设备',
           first: true,
           trailing: SoundStatText(exclusive ? 'WASAPI 独占' : '共享输出'),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHighest.withValues(
-                        alpha: 0.5,
-                      ),
-                      borderRadius: AppRadius.smCircular,
-                    ),
-                    child: Icon(
-                      exclusive ? Symbols.headset : Symbols.speaker,
-                      size: 20,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          deviceName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: scheme.onSurface,
-                            fontSize: AppType.body,
-                            fontWeight: AppType.weightMedium,
-                          ),
-                        ),
-                        Text(
-                          exclusive
-                              ? '独占模式不套用 EQ 与音效配置'
-                              : hasProfile
-                              ? '这台设备的 EQ 与音效已记忆'
-                              : '还没有记忆，调整后自动保存',
-                          style: TextStyle(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: AppType.microlabel,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (!exclusive && hasProfile) ...[
+              FilledButton.tonalIcon(
+                onPressed: exclusive ? null : onRemember,
+                icon: const Icon(Symbols.bookmark_add, size: 18),
+                label: const Text('记住当前设置'),
+              ),
+              OutlinedButton.icon(
+                onPressed: exclusive || !hasProfile ? null : onApplyAll,
+                icon: const Icon(Symbols.sync, size: 18),
+                label: const Text('应用到所有设备'),
+              ),
+              TextButton.icon(
+                onPressed: exclusive || !hasProfile ? null : onForgetCurrent,
+                icon: const Icon(Symbols.delete_outline, size: 18),
+                label: const Text('忘记本设备'),
+              ),
+              if (!exclusive && hasProfile)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     Text(
                       '接入时自动切换',
                       style: TextStyle(
@@ -111,32 +82,7 @@ class SoundDevicesPanel extends StatelessWidget {
                       onChanged: onCurrentAutoSwitchChanged,
                     ),
                   ],
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: exclusive ? null : onRemember,
-                    icon: const Icon(Symbols.bookmark_add, size: 18),
-                    label: const Text('记住当前设置'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: exclusive || !hasProfile ? null : onApplyAll,
-                    icon: const Icon(Symbols.sync, size: 18),
-                    label: const Text('应用到所有设备'),
-                  ),
-                  TextButton.icon(
-                    onPressed: exclusive || !hasProfile
-                        ? null
-                        : onForgetCurrent,
-                    icon: const Icon(Symbols.delete_outline, size: 18),
-                    label: const Text('忘记本设备'),
-                  ),
-                ],
-              ),
+                ),
             ],
           ),
         ),

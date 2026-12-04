@@ -1408,7 +1408,6 @@ class _SoundPageState extends State<SoundPage> {
     final activeKey = playbackService.activeAudioProfileKey;
     final currentProfile = playbackService.activeDeviceProfile;
     return SoundDevicesPanel(
-      deviceName: _deviceDisplayName(playbackService),
       exclusive: playbackService.wasapiExclusive.value,
       hasProfile: playbackService.currentDeviceHasAudioProfile,
       activeKey: activeKey,
