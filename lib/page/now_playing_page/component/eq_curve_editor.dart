@@ -24,7 +24,7 @@ class _CurveGeometry {
   double get right => size.width - _curvePadRight;
   double get top => _curvePadTop;
   double get bottom =>
-      size.height - (showFrequencyLabels ? _curvePadBottom : 6);
+      size.height - (showFrequencyLabels ? _curvePadBottom : 8);
 
   double xFor(double hz) {
     final ratio =
