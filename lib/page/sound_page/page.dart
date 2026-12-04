@@ -958,35 +958,37 @@ class _SoundPageState extends State<SoundPage> {
               : eqMacroGroups[_activeMacro!]!.bands.toSet(),
         ),
         const SizedBox(height: Spacing.xl),
-        SoundSection(
-          title: '快捷调节',
-          first: true,
-          trailing: const SoundStatText('直接写入曲线'),
-          child: Column(
-            children: [
-              for (var i = 0; i < EqMacroTone.values.length; i++) ...[
-                if (i > 0)
-                  Divider(
-                    height: 1,
-                    color: scheme.onSurface.withValues(alpha: 0.05),
+        AnimatedOpacity(
+          duration: MotionDuration.fast,
+          opacity: playbackService.eqEnabled ? 1 : 0.5,
+          child: SoundSection(
+            title: '快捷调节',
+            first: true,
+            trailing: const SoundStatText('直接写入曲线'),
+            child: Column(
+              children: [
+                for (var i = 0; i < EqMacroTone.values.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      color: scheme.onSurface.withValues(alpha: 0.05),
+                    ),
+                  MacroToneRow(
+                    label: eqMacroGroups[EqMacroTone.values[i]]!.label,
+                    value: eqMacroValue(_gains, EqMacroTone.values[i]),
+                    enabled: !_isImporting,
+                    onChanged: (value) => _onMacroChanged(
+                      playbackService,
+                      EqMacroTone.values[i],
+                      value,
+                    ),
+                    onChangeEnd: () => _onMacroChangeEnd(playbackService),
+                    onReset: () =>
+                        _resetMacro(playbackService, EqMacroTone.values[i]),
                   ),
-                MacroToneRow(
-                  label: eqMacroGroups[EqMacroTone.values[i]]!.label,
-                  value: eqMacroValue(_gains, EqMacroTone.values[i]),
-                  enabled: playbackService.eqEnabled && !_isImporting,
-                  onChanged: (value) => _onMacroChanged(
-                    playbackService,
-                    EqMacroTone.values[i],
-                    value,
-                  ),
-                  onChangeEnd: () => _onMacroChangeEnd(playbackService),
-                  onReset: () => _resetMacro(
-                    playbackService,
-                    EqMacroTone.values[i],
-                  ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
         const SizedBox(height: Spacing.md),
@@ -1123,7 +1125,7 @@ class _SoundPageState extends State<SoundPage> {
     final eqActive = playbackService.eqEnabled;
     return AnimatedOpacity(
       duration: MotionDuration.fast,
-      opacity: eqActive ? 1 : 0.45,
+      opacity: eqActive ? 1 : 0.5,
       child: Container(
         height: height,
         padding: const EdgeInsets.fromLTRB(6, 10, 6, 4),
