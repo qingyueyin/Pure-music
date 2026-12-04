@@ -16,6 +16,7 @@ import 'package:pure_music/core/equalizer_action_state.dart';
 import 'package:pure_music/core/equalizer_preset_parser.dart';
 import 'package:pure_music/core/preference.dart';
 import 'package:pure_music/core/utils.dart';
+import 'package:pure_music/native/bass/bass_player.dart';
 import 'package:pure_music/page/now_playing_page/component/eq_curve_editor.dart';
 import 'package:pure_music/page/sound_page/component/devices_panel.dart';
 import 'package:pure_music/page/sound_page/component/effects_panel.dart';
@@ -769,6 +770,82 @@ class _SoundPageState extends State<SoundPage> {
     setState(() {});
   }
 
+  String _outputDeviceSubtitle(PlaybackService playbackService) {
+    final exclusive = playbackService.wasapiExclusive.value;
+    var selected = playbackService.outputDeviceKey;
+    if (!exclusive && selected == playbackService.defaultSharedDeviceKey) {
+      selected = '';
+    }
+    if (selected.isEmpty) return '系统默认设备';
+    try {
+      final found = playbackService
+          .listOutputDevices(exclusive: exclusive)
+          .where((device) => device.key == selected)
+          .firstOrNull;
+      if (found == null) return '设备不可用，将使用系统默认';
+      return found.name.isEmpty ? '未命名设备' : found.name;
+    } catch (error, trace) {
+      log.app.warn('legacy', '读取输出设备失败', error: error, stackTrace: trace);
+      return '设备不可用，将使用系统默认';
+    }
+  }
+
+  Future<void> _pickOutputDevice(PlaybackService playbackService) async {
+    final exclusive = playbackService.wasapiExclusive.value;
+    var selected = playbackService.outputDeviceKey;
+    if (!exclusive && selected == playbackService.defaultSharedDeviceKey) {
+      selected = '';
+    }
+    List<AudioOutputDevice> devices;
+    try {
+      devices = playbackService.listOutputDevices(exclusive: exclusive);
+    } catch (error, trace) {
+      log.app.warn('legacy', '枚举输出设备失败', error: error, stackTrace: trace);
+      devices = const [];
+    }
+    final profiles = AppPreference.instance.playbackPref.deviceAudioProfiles;
+    final pick = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('选择输出设备'),
+        children: [
+          _OutputDeviceOption(
+            label: '系统默认设备',
+            selected: selected.isEmpty,
+            onTap: () => Navigator.pop(dialogContext, ''),
+          ),
+          for (final device in devices)
+            _OutputDeviceOption(
+              label: device.name.isEmpty ? '未命名设备' : device.name,
+              note: !exclusive && profiles.containsKey(device.key)
+                  ? '已记忆 EQ'
+                  : null,
+              selected: selected == device.key,
+              onTap: () => Navigator.pop(dialogContext, device.key),
+            ),
+          if (devices.isEmpty)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(24, 8, 24, 16),
+              child: Text(
+                '没有读到可用设备。请确认音频驱动正常；独占模式下列表会改用 WASAPI 设备。',
+                style: TextStyle(fontSize: AppType.caption),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (pick == null || !mounted) return;
+    await playbackService.setOutputDevice(pick);
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _setOutputAutoSwitch(bool value) {
+    AppPreference.instance.playbackPref.autoSwitchOutputDevice = value;
+    unawaited(AppPreference.instance.save());
+    setState(() {});
+  }
+
   // ---------------------------------------------------------------------------
   // 构建
   // ---------------------------------------------------------------------------
@@ -1428,9 +1505,14 @@ class _SoundPageState extends State<SoundPage> {
     return SoundDevicesPanel(
       exclusive: playbackService.wasapiExclusive.value,
       hasProfile: playbackService.currentDeviceHasAudioProfile,
+      outputDeviceName: _outputDeviceSubtitle(playbackService),
+      autoSwitchOutputDevice:
+          AppPreference.instance.playbackPref.autoSwitchOutputDevice,
       activeKey: activeKey,
       profiles: profiles,
       currentAutoSwitch: currentProfile?.autoSwitch ?? true,
+      onPickOutputDevice: () => _pickOutputDevice(playbackService),
+      onAutoSwitchOutputDeviceChanged: _setOutputAutoSwitch,
       onRemember: () => _rememberDevice(playbackService),
       onApplyAll: () => _applyToAllDevices(playbackService),
       onForgetCurrent: () => _forgetCurrentDevice(playbackService),
@@ -1440,6 +1522,32 @@ class _SoundPageState extends State<SoundPage> {
           _setDeviceAutoSwitch(playbackService, key, value),
       onForget: (key) => _forgetDevice(playbackService, key),
       onClearAll: () => _clearDevices(playbackService),
+    );
+  }
+}
+
+class _OutputDeviceOption extends StatelessWidget {
+  const _OutputDeviceOption({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.note,
+  });
+
+  final String label;
+  final String? note;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      title: Text(label),
+      subtitle: note == null
+          ? null
+          : Text(note!, style: const TextStyle(fontSize: AppType.caption)),
+      trailing: selected ? const Icon(Symbols.check) : null,
+      onTap: onTap,
     );
   }
 }

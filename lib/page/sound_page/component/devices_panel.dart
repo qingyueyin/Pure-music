@@ -10,9 +10,13 @@ class SoundDevicesPanel extends StatelessWidget {
     super.key,
     required this.exclusive,
     required this.hasProfile,
+    required this.outputDeviceName,
+    required this.autoSwitchOutputDevice,
     required this.activeKey,
     required this.profiles,
     required this.currentAutoSwitch,
+    required this.onPickOutputDevice,
+    required this.onAutoSwitchOutputDeviceChanged,
     required this.onRemember,
     required this.onApplyAll,
     required this.onForgetCurrent,
@@ -24,9 +28,13 @@ class SoundDevicesPanel extends StatelessWidget {
 
   final bool exclusive;
   final bool hasProfile;
+  final String outputDeviceName;
+  final bool autoSwitchOutputDevice;
   final String activeKey;
   final List<MapEntry<String, DeviceAudioProfile>> profiles;
   final bool currentAutoSwitch;
+  final VoidCallback onPickOutputDevice;
+  final ValueChanged<bool> onAutoSwitchOutputDeviceChanged;
   final VoidCallback onRemember;
   final VoidCallback onApplyAll;
   final VoidCallback onForgetCurrent;
@@ -42,9 +50,80 @@ class SoundDevicesPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SoundSection(
-          title: '当前设备',
+          title: '输出设备',
           first: true,
           trailing: SoundStatText(exclusive ? 'WASAPI 独占' : '共享输出'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      outputDeviceName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: AppType.body,
+                        fontWeight: AppType.weightMedium,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  TextButton(
+                    onPressed: onPickOutputDevice,
+                    child: const Text('选择'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Divider(
+                height: 1,
+                color: scheme.onSurface.withValues(alpha: 0.06),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '自动切换输出设备',
+                          style: TextStyle(
+                            color: scheme.onSurface,
+                            fontSize: AppType.caption,
+                          ),
+                        ),
+                        Text(
+                          exclusive
+                              ? '独占模式下不自动切换'
+                              : autoSwitchOutputDevice
+                              ? '已记忆设备接入时自动切到它；关闭后只按当前选择输出'
+                              : '设备接入时保持当前输出',
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: AppType.microlabel,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: autoSwitchOutputDevice,
+                    onChanged: exclusive
+                        ? null
+                        : onAutoSwitchOutputDeviceChanged,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        SoundSection(
+          title: '本设备音效',
+          trailing: SoundStatText(hasProfile ? '已记忆' : '未记忆'),
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
