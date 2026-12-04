@@ -118,7 +118,6 @@ class _SoundPageState extends State<SoundPage> {
 
   List<_PresetChoice> _presetChoices(PlaybackService playbackService) {
     return [
-      const _PresetChoice.custom(),
       for (final preset in builtInAudioPresets) _PresetChoice.builtIn(preset),
       for (final preset in playbackService.eqPresets)
         _PresetChoice.user(preset),
@@ -148,10 +147,10 @@ class _SoundPageState extends State<SoundPage> {
     List<_PresetChoice> choices,
     PlaybackService playbackService,
   ) {
-    for (var i = 1; i < choices.length; i++) {
+    for (var i = 0; i < choices.length; i++) {
       if (_isChoiceSelected(choices[i], playbackService)) return i;
     }
-    return 0;
+    return -1;
   }
 
   Future<void> _applyChoice(
@@ -1428,8 +1427,6 @@ class _SoundPageState extends State<SoundPage> {
 }
 
 class _PresetChoice {
-  const _PresetChoice.custom() : builtIn = null, preset = null;
-
   const _PresetChoice.builtIn(BuiltInAudioPreset this.builtIn) : preset = null;
 
   const _PresetChoice.user(EqPreset this.preset) : builtIn = null;
@@ -1437,7 +1434,7 @@ class _PresetChoice {
   final BuiltInAudioPreset? builtIn;
   final EqPreset? preset;
 
-  String get name => builtIn?.name ?? preset?.name ?? '自定义';
+  String get name => builtIn?.name ?? preset!.name;
 }
 
 class _MenuSectionLabel extends StatelessWidget {

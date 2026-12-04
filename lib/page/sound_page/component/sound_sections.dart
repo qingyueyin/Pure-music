@@ -367,6 +367,8 @@ class SoundPresetStrip extends StatefulWidget {
 
 class _SoundPresetStripState extends State<SoundPresetStrip> {
   final ScrollController _controller = ScrollController();
+  final Map<int, GlobalKey> _chipKeys = <int, GlobalKey>{};
+  int? _revealedSelection;
   bool _atStart = true;
   bool _atEnd = true;
 
@@ -374,7 +376,17 @@ class _SoundPresetStripState extends State<SoundPresetStrip> {
   void initState() {
     super.initState();
     _controller.addListener(_syncEdges);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncEdges());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncEdges();
+      _revealSelected();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant SoundPresetStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _chipKeys.removeWhere((index, _) => index >= widget.chips.length);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _revealSelected());
   }
 
   @override
@@ -382,6 +394,41 @@ class _SoundPresetStripState extends State<SoundPresetStrip> {
     _controller.removeListener(_syncEdges);
     _controller.dispose();
     super.dispose();
+  }
+
+  /// 选中项变化时把对应芯片滚到中间，避免选中预设藏在视口外。
+  void _revealSelected() {
+    if (!mounted || !_controller.hasClients) return;
+    final index = widget.chips.indexWhere((chip) => chip.selected);
+    if (index < 0 || index == _revealedSelection) return;
+    final chipContext = _chipKeys[index]?.currentContext;
+    if (chipContext == null) return;
+    final chipBox = chipContext.findRenderObject();
+    final viewportBox = _controller.position.context.notificationContext
+        ?.findRenderObject();
+    if (chipBox is! RenderBox || viewportBox is! RenderBox) return;
+    final firstReveal = _revealedSelection == null;
+    _revealedSelection = index;
+    final position = _controller.position;
+    final chipOffset = chipBox
+        .localToGlobal(Offset.zero, ancestor: viewportBox)
+        .dx;
+    final target =
+        (position.pixels +
+                chipOffset +
+                chipBox.size.width / 2 -
+                viewportBox.size.width / 2)
+            .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (firstReveal) {
+      _controller.jumpTo(target);
+      _syncEdges();
+      return;
+    }
+    _controller.animateTo(
+      target,
+      duration: MotionDuration.base,
+      curve: MotionCurve.standard,
+    );
   }
 
   /// 只有还能滚的一侧才渐隐，滚动到头恢复实色。
@@ -432,6 +479,44 @@ class _SoundPresetStripState extends State<SoundPresetStrip> {
     });
   }
 
+  Widget _chip(ColorScheme scheme, int index) {
+    final chip = widget.chips[index];
+    return GestureDetector(
+      key: _chipKeys.putIfAbsent(index, () => GlobalKey()),
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.enabled && !chip.selected
+          ? () => widget.onSelected(index)
+          : null,
+      child: AnimatedContainer(
+        duration: MotionDuration.fast,
+        curve: MotionCurve.standard,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: chip.selected
+              ? scheme.primary.withValues(alpha: 0.14)
+              : scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+          borderRadius: BorderRadius.circular(17),
+          border: Border.all(
+            color: chip.selected
+                ? scheme.primary.withValues(alpha: 0.45)
+                : Colors.transparent,
+          ),
+        ),
+        child: Text(
+          chip.name,
+          style: TextStyle(
+            fontSize: AppType.caption,
+            color: chip.selected ? scheme.primary : scheme.onSurfaceVariant,
+            fontWeight: chip.selected
+                ? AppType.weightSemibold
+                : AppType.weightRegular,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -462,51 +547,22 @@ class _SoundPresetStripState extends State<SoundPresetStrip> {
                       );
                       return false;
                     },
-                    child: ListView.separated(
+                    child: SingleChildScrollView(
                       controller: _controller,
                       scrollDirection: Axis.horizontal,
-                      itemCount: widget.chips.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, index) {
-                        final chip = widget.chips[index];
-                        return GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: widget.enabled && !chip.selected
-                              ? () => widget.onSelected(index)
-                              : null,
-                          child: AnimatedContainer(
-                            duration: MotionDuration.fast,
-                            curve: MotionCurve.standard,
-                            padding: const EdgeInsets.symmetric(horizontal: 14),
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: chip.selected
-                                  ? scheme.primary.withValues(alpha: 0.14)
-                                  : scheme.surfaceContainerHighest.withValues(
-                                      alpha: 0.4,
-                                    ),
-                              borderRadius: BorderRadius.circular(17),
-                              border: Border.all(
-                                color: chip.selected
-                                    ? scheme.primary.withValues(alpha: 0.45)
-                                    : Colors.transparent,
-                              ),
-                            ),
-                            child: Text(
-                              chip.name,
-                              style: TextStyle(
-                                fontSize: AppType.caption,
-                                color: chip.selected
-                                    ? scheme.primary
-                                    : scheme.onSurfaceVariant,
-                                fontWeight: chip.selected
-                                    ? AppType.weightSemibold
-                                    : AppType.weightRegular,
-                              ),
-                            ),
-                          ),
-                        );
-                      },
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (
+                            var index = 0;
+                            index < widget.chips.length;
+                            index++
+                          ) ...[
+                            if (index > 0) const SizedBox(width: 8),
+                            _chip(scheme, index),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
