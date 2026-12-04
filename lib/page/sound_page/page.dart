@@ -1228,8 +1228,8 @@ class _SoundPageState extends State<SoundPage> {
 
   Widget _gainSection(PlaybackService playbackService, ColorScheme scheme) {
     final autoGain = playbackService.eqAutoGainEnabled
-        ? '防削波 ${playbackService.eqAutoGainDb.toStringAsFixed(1)} dB'
-        : '防削波关';
+        ? '自动前级 ${playbackService.eqAutoGainDb.toStringAsFixed(1)} dB'
+        : '自动前级已关闭';
     return Container(
       decoration: BoxDecoration(
         border: Border(
@@ -1332,26 +1332,44 @@ class _SoundPageState extends State<SoundPage> {
   }
 
   Widget _autoGainRow(PlaybackService playbackService, ColorScheme scheme) {
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '自动防削波',
-          style: TextStyle(color: scheme.onSurface, fontSize: AppType.caption),
+        Row(
+          children: [
+            Text(
+              '自动前级',
+              style: TextStyle(
+                color: scheme.onSurface,
+                fontSize: AppType.caption,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              '${playbackService.eqAutoGainDb.toStringAsFixed(1)} dB',
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: AppType.microlabel,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            Switch(
+              value: playbackService.eqAutoGainEnabled,
+              onChanged: _isImporting
+                  ? null
+                  : (value) => _onAutoGainChanged(playbackService, value),
+            ),
+          ],
         ),
-        const Spacer(),
-        Text(
-          '${playbackService.eqAutoGainDb.toStringAsFixed(1)} dB',
-          style: TextStyle(
-            color: scheme.onSurfaceVariant,
-            fontSize: AppType.microlabel,
-            fontFeatures: const [FontFeature.tabularFigures()],
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            '按曲线最大增益自动衰减前级，避免输出削波。',
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: AppType.microlabel,
+            ),
           ),
-        ),
-        Switch(
-          value: playbackService.eqAutoGainEnabled,
-          onChanged: _isImporting
-              ? null
-              : (value) => _onAutoGainChanged(playbackService, value),
         ),
       ],
     );

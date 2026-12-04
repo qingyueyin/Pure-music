@@ -58,7 +58,7 @@ class SoundEffectsPanel extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      active ? '滤波、染色与峰值保护已参与输出' : '当前关闭，调整参数不会生效',
+                      active ? '滤波、染色与峰值限制已参与输出' : '当前关闭，调整参数不会生效',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -173,7 +173,7 @@ class SoundEffectsPanel extends StatelessWidget {
                     Row(
                       children: [
                         Text(
-                          '峰值保护',
+                          '峰值限制器',
                           style: TextStyle(
                             color: scheme.onSurface,
                             fontSize: AppType.caption,
@@ -202,6 +202,16 @@ class SoundEffectsPanel extends StatelessWidget {
                         ),
                       ],
                     ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        '限制输出峰值不超过上限，避免削波失真。',
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: AppType.microlabel,
+                        ),
+                      ),
+                    ),
                     if (effects.limiterEnabled)
                       _CeilingSlider(
                         value: effects.limiterCeilingDb,
@@ -221,7 +231,7 @@ class SoundEffectsPanel extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '处理顺序：EQ → 滤波 → 染色 → 压缩 → 输出 → 峰值保护',
+                      '处理顺序：EQ → 滤波 → 染色 → 压缩 → 输出 → 峰值限制器',
                       style: TextStyle(
                         color: scheme.onSurfaceVariant,
                         fontSize: AppType.microlabel,
