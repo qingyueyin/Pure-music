@@ -97,11 +97,20 @@ class SoundDevicesPanel extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (!exclusive && hasProfile)
+                  if (!exclusive && hasProfile) ...[
+                    Text(
+                      '接入时自动切换',
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: AppType.microlabel,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
                     Switch(
                       value: currentAutoSwitch,
                       onChanged: onCurrentAutoSwitchChanged,
                     ),
+                  ],
                 ],
               ),
               const SizedBox(height: 12),
@@ -255,9 +264,21 @@ class SoundDevicesPanel extends StatelessWidget {
           ),
           Tooltip(
             message: '接入时自动切换',
-            child: Switch(
-              value: profile.autoSwitch,
-              onChanged: (value) => onAutoSwitchChanged(entry.key, value),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '自动切换',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: AppType.microlabel,
+                  ),
+                ),
+                Switch(
+                  value: profile.autoSwitch,
+                  onChanged: (value) => onAutoSwitchChanged(entry.key, value),
+                ),
+              ],
             ),
           ),
           IconButton(
