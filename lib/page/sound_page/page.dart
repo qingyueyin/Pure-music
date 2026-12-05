@@ -1052,7 +1052,7 @@ class _SoundPageState extends State<SoundPage> {
         : 260.0;
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
+        constraints: const BoxConstraints(maxWidth: 560),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1296,7 +1296,7 @@ class _SoundPageState extends State<SoundPage> {
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: Text(
-            '按曲线最大增益自动衰减前级，避免输出削波。',
+            '按频段最大增益自动衰减前级，避免输出削波。',
             style: TextStyle(
               color: scheme.onSurfaceVariant,
               fontSize: AppType.microlabel,

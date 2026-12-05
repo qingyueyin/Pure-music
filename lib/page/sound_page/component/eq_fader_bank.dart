@@ -33,7 +33,7 @@ class EqFaderBank extends StatelessWidget {
     final trackHeight = height - _valueSlot - _valueGap - _freqGap - _freqSlot;
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
+        constraints: const BoxConstraints(maxWidth: 560),
         child: SizedBox(
           height: height,
           child: LayoutBuilder(
