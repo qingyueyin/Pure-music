@@ -11,15 +11,15 @@ import 'package:pure_music/component/motion.dart';
 import 'package:pure_music/component/title_bar.dart';
 import 'package:pure_music/core/audio_dsp_settings.dart';
 import 'package:pure_music/core/design_tokens.dart';
-import 'package:pure_music/core/eq_macro_tone.dart';
 import 'package:pure_music/core/equalizer_action_state.dart';
 import 'package:pure_music/core/equalizer_preset_parser.dart';
 import 'package:pure_music/core/preference.dart';
 import 'package:pure_music/core/utils.dart';
 import 'package:pure_music/native/bass/bass_player.dart';
-import 'package:pure_music/page/now_playing_page/component/eq_curve_editor.dart';
 import 'package:pure_music/page/sound_page/component/devices_panel.dart';
 import 'package:pure_music/page/sound_page/component/effects_panel.dart';
+import 'package:pure_music/page/sound_page/component/eq_fader_bank.dart';
+import 'package:pure_music/page/sound_page/component/sound_preset_menu.dart';
 import 'package:pure_music/page/sound_page/component/sound_sections.dart';
 import 'package:pure_music/play_service/play_service.dart';
 import 'package:window_manager/window_manager.dart';
@@ -51,11 +51,8 @@ class _SoundPageState extends State<SoundPage> {
   late SoundPageTab _tab;
   bool _isImportingWaveletEq = false;
   bool _isImportingFolder = false;
-  int _selectedBand = 5;
   bool _gainExpanded = false;
-  bool _curvePointerActive = false;
   final ScrollController _scrollController = ScrollController();
-  EqMacroTone? _activeMacro;
 
   @override
   void initState() {
@@ -668,32 +665,6 @@ class _SoundPageState extends State<SoundPage> {
     playbackService.savePreference();
   }
 
-  void _onMacroChanged(
-    PlaybackService playbackService,
-    EqMacroTone tone,
-    double value,
-  ) {
-    final gains = eqMacroApply(_gains, tone, value);
-    setState(() {
-      _gains = gains;
-      _activeMacro = tone;
-    });
-    for (final band in eqMacroGroups[tone]!.bands) {
-      playbackService.setEQ(band, gains[band]);
-    }
-  }
-
-  void _onMacroChangeEnd(PlaybackService playbackService) {
-    playbackService.savePreference();
-    if (_activeMacro == null) return;
-    setState(() => _activeMacro = null);
-  }
-
-  void _resetMacro(PlaybackService playbackService, EqMacroTone tone) {
-    _onMacroChanged(playbackService, tone, 0);
-    _onMacroChangeEnd(playbackService);
-  }
-
   void _resetEq(PlaybackService playbackService) {
     setState(() {
       _gains = List.filled(eqBandCount, 0.0);
@@ -938,9 +909,6 @@ class _SoundPageState extends State<SoundPage> {
                     controller: _scrollController,
                     child: SingleChildScrollView(
                       controller: _scrollController,
-                      physics: _curvePointerActive
-                          ? const NeverScrollableScrollPhysics()
-                          : null,
                       padding: EdgeInsets.fromLTRB(
                         horizontal,
                         4,
@@ -1052,7 +1020,7 @@ class _SoundPageState extends State<SoundPage> {
 
   Widget _body(PlaybackService playbackService, ColorScheme scheme) {
     if (!_advanced) {
-      return _simpleBody(playbackService, scheme);
+      return _equalizerBody(playbackService, scheme);
     }
     switch (_tab) {
       case SoundPageTab.equalizer:
@@ -1071,113 +1039,50 @@ class _SoundPageState extends State<SoundPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // 简单模式
-  // ---------------------------------------------------------------------------
-
-  Widget _simpleBody(PlaybackService playbackService, ColorScheme scheme) {
-    final choices = _presetChoices(playbackService);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SoundPresetStrip(
-          chips: _presetChips(choices, playbackService),
-          enabled: !_isImporting,
-          onSelected: (index) => _applyChoice(choices[index], playbackService),
-          onSave: _savePreset,
-          more: _moreMenuButton(playbackService),
-        ),
-        const SizedBox(height: Spacing.lg),
-        _curveCard(
-          playbackService,
-          interactive: false,
-          highlightedBands: _activeMacro == null
-              ? const <int>{}
-              : eqMacroGroups[_activeMacro!]!.bands.toSet(),
-        ),
-        const SizedBox(height: Spacing.xl),
-        AnimatedOpacity(
-          duration: MotionDuration.fast,
-          opacity: playbackService.eqEnabled ? 1 : 0.5,
-          child: SoundSection(
-            title: '快捷调节',
-            first: true,
-            trailing: const SoundStatText('直接写入曲线'),
-            child: Column(
-              children: [
-                for (var i = 0; i < EqMacroTone.values.length; i++) ...[
-                  if (i > 0)
-                    Divider(
-                      height: 1,
-                      color: scheme.onSurface.withValues(alpha: 0.05),
-                    ),
-                  MacroToneRow(
-                    label: eqMacroGroups[EqMacroTone.values[i]]!.label,
-                    value: eqMacroValue(_gains, EqMacroTone.values[i]),
-                    enabled: !_isImporting,
-                    onChanged: (value) => _onMacroChanged(
-                      playbackService,
-                      EqMacroTone.values[i],
-                      value,
-                    ),
-                    onChangeEnd: () => _onMacroChangeEnd(playbackService),
-                    onReset: () =>
-                        _resetMacro(playbackService, EqMacroTone.values[i]),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: Spacing.md),
-        Text(
-          _effectsHint(playbackService),
-          style: TextStyle(
-            color: scheme.onSurfaceVariant,
-            fontSize: AppType.microlabel,
-          ),
-        ),
-      ],
-    );
-  }
-
-  String _effectsHint(PlaybackService playbackService) {
-    if (playbackService.wasapiExclusive.value) {
-      return '独占模式不套用 EQ 与音效，切回共享输出后参数继续生效。';
-    }
-    if (playbackService.audioEffects.hasToneShaping) {
-      return '音效处理已开启，点上方音效图标查看滤波与染色设置。';
-    }
-    return '需要更细的调整就切到专业模式，看到的是同一份曲线。';
-  }
-
-  // ---------------------------------------------------------------------------
-  // 专业模式 - 均衡器
+  // 均衡器
   // ---------------------------------------------------------------------------
 
   Widget _equalizerBody(PlaybackService playbackService, ColorScheme scheme) {
     final choices = _presetChoices(playbackService);
+    final width = MediaQuery.sizeOf(context).width;
+    final faderHeight = width >= 900
+        ? 320.0
+        : width >= 600
+        ? 300.0
+        : 260.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SoundPresetStrip(
-          chips: _presetChips(choices, playbackService),
-          enabled: !_isImporting,
-          onSelected: (index) => _applyChoice(choices[index], playbackService),
-          onSave: _savePreset,
-          more: _moreMenuButton(playbackService),
+        Row(
+          children: [
+            SoundPresetMenu(
+              presets: _presetChips(choices, playbackService),
+              enabled: !_isImporting,
+              onSelected: (index) =>
+                  _applyChoice(choices[index], playbackService),
+              onSave: _savePreset,
+            ),
+            const Spacer(),
+            _moreMenuButton(playbackService),
+          ],
         ),
-        const SizedBox(height: 12),
-        _curveCard(playbackService, interactive: true),
-        const SizedBox(height: 8),
-        BandStrip(
-          gains: _gains,
-          selected: _selectedBand,
-          onSelected: (band) => setState(() => _selectedBand = band),
+        const SizedBox(height: Spacing.lg),
+        AnimatedOpacity(
+          duration: MotionDuration.fast,
+          opacity: playbackService.eqEnabled ? 1 : 0.5,
+          child: EqFaderBank(
+            gains: _gains,
+            height: faderHeight,
+            enabled: !_isImporting,
+            onChanged: (band, value) =>
+                _onBandGainChanged(playbackService, band, value),
+            onChangeEnd: playbackService.savePreference,
+          ),
         ),
-        const SizedBox(height: 8),
-        _selectedBandRow(playbackService, scheme),
-        const SizedBox(height: 12),
-        _gainSection(playbackService, scheme),
+        if (_advanced) ...[
+          const SizedBox(height: Spacing.lg),
+          _gainSection(playbackService, scheme),
+        ],
       ],
     );
   }
@@ -1241,126 +1146,10 @@ class _SoundPageState extends State<SoundPage> {
         return IconButton(
           onPressed: () => _toggleMenu(controller),
           tooltip: '更多',
+          visualDensity: VisualDensity.compact,
           icon: const Icon(Symbols.more_horiz, size: 20),
         );
       },
-    );
-  }
-
-  Widget _curveCard(
-    PlaybackService playbackService, {
-    required bool interactive,
-    Set<int> highlightedBands = const <int>{},
-  }) {
-    final width = MediaQuery.sizeOf(context).width;
-    final height = width >= 900
-        ? (interactive ? 320.0 : 260.0)
-        : width >= 560
-        ? (interactive ? 260.0 : 220.0)
-        : (interactive ? 200.0 : 170.0);
-    final scheme = Theme.of(context).colorScheme;
-    final eqActive = playbackService.eqEnabled;
-    return AnimatedOpacity(
-      duration: MotionDuration.fast,
-      opacity: eqActive ? 1 : 0.5,
-      child: Container(
-        height: height,
-        padding: const EdgeInsets.fromLTRB(6, 10, 6, 4),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest.withValues(alpha: 0.18),
-          borderRadius: AppRadius.mdCircular,
-        ),
-        child: _curveEditor(
-          playbackService,
-          interactive: interactive,
-          highlightedBands: highlightedBands,
-        ),
-      ),
-    );
-  }
-
-  Widget _curveEditor(
-    PlaybackService playbackService, {
-    required bool interactive,
-    required Set<int> highlightedBands,
-  }) {
-    final editor = EqCurveEditor(
-      gains: _gains,
-      enabled: interactive ? !_isImporting : true,
-      selectedBand: _selectedBand,
-      highlightSelection: interactive,
-      highlightedBands: highlightedBands,
-      showFrequencyLabels: !interactive,
-      onSelectedBandChanged: (band) => setState(() => _selectedBand = band),
-      onGainChanged: (band, value) =>
-          _onBandGainChanged(playbackService, band, value),
-      onGainChangeEnd: playbackService.savePreference,
-    );
-    if (!interactive) return IgnorePointer(child: editor);
-    // 拖动曲线时临时关掉页面滚动，否则竖向拖拽会被滚动容器抢走。
-    return Listener(
-      onPointerDown: (_) => _setCurvePointerActive(true),
-      onPointerUp: (_) => _setCurvePointerActive(false),
-      onPointerCancel: (_) => _setCurvePointerActive(false),
-      child: editor,
-    );
-  }
-
-  void _setCurvePointerActive(bool active) {
-    if (_curvePointerActive == active) return;
-    setState(() => _curvePointerActive = active);
-  }
-
-  Widget _selectedBandRow(PlaybackService playbackService, ColorScheme scheme) {
-    final band = _selectedBand.clamp(0, eqBandCount - 1).toInt();
-    final gain = _gains[band];
-    return Row(
-      children: [
-        SizedBox(
-          width: 64,
-          child: Text(
-            formatEqFrequency(eqBandFrequenciesHz[band]),
-            style: TextStyle(
-              color: scheme.onSurface,
-              fontSize: AppType.caption,
-              fontWeight: AppType.weightSemibold,
-            ),
-          ),
-        ),
-        Expanded(
-          child: Slider(
-            min: eqGainMinDb,
-            max: eqGainMaxDb,
-            value: gain.clamp(eqGainMinDb, eqGainMaxDb).toDouble(),
-            onChanged: _isImporting
-                ? null
-                : (value) => _onBandGainChanged(playbackService, band, value),
-            onChangeEnd: _isImporting
-                ? null
-                : (_) => playbackService.savePreference(),
-          ),
-        ),
-        SizedBox(
-          width: 64,
-          child: Text(
-            formatEqGain(gain),
-            textAlign: TextAlign.end,
-            style: TextStyle(
-              color: scheme.onSurface,
-              fontSize: AppType.caption,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ),
-        IconButton(
-          onPressed: _isImporting || gain.abs() < 0.05
-              ? null
-              : () => _onBandGainChanged(playbackService, band, 0),
-          tooltip: '本段归零',
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Symbols.restart_alt, size: 18),
-        ),
-      ],
     );
   }
 
