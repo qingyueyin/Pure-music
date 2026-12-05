@@ -1504,6 +1504,14 @@ List<String> buildOnlineLyricSearchQueries(Audio audio) {
     if (untaggedParts.length > 1) {
       queries.add(untaggedParts.join(' '));
     }
+    // 标题恰好等于文件名时歌手仍可能是有效标签，带上它提高命中率
+    final taggedArtist = _cleanArtistsForSearch(audio);
+    if (taggedArtist.isNotEmpty && taggedArtist != 'UNKNOWN') {
+      for (final part in untaggedParts) {
+        if (part == taggedArtist) continue;
+        queries.add('$part $taggedArtist');
+      }
+    }
     return queries.toSet().take(5).toList();
   }
 
