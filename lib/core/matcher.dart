@@ -255,7 +255,7 @@ void _classifyPreferredResults(
     if (manualFallbacks.length < _preferredCandidateAttemptLimit) {
       manualFallbacks.add(result);
     }
-    final quality = _titleMatchQuality(audio.title, result.title);
+    final quality = _matchTitleQuality(audio, result.title);
     if (quality == 2 && _isCompatibleAggregateMatch(audio, result)) {
       exactCandidates.add(result);
     } else if (quality == 1 && _isCompatibleAggregateMatch(audio, result)) {
@@ -1014,6 +1014,36 @@ int _artistMatchQuality(String audioArtist, String resultArtists) {
   return 0;
 }
 
+/// 无标签文件用文件名拆出的片段做匹配依据；有可用标题时返回 null 走标签匹配
+List<String>? _untaggedFileNameParts(Audio audio) {
+  final rawTitle = audio.title.trim();
+  if (rawTitle.isNotEmpty && rawTitle != 'UNKNOWN') return null;
+  final fileName = audio.path
+      .split(RegExp(r'[/\\]'))
+      .last
+      .replaceAll(RegExp(r'\.[^.]+$'), '');
+  final parts = fileName
+      .split(RegExp(r'\s*[-–—_|]\s*'))
+      .map(_cleanForSearch)
+      .where((part) => part.isNotEmpty && !RegExp(r'^[0-9 ]+$').hasMatch(part))
+      .toList(growable: false);
+  return parts.isEmpty ? null : parts;
+}
+
+int _matchTitleQuality(Audio audio, String resultTitle) {
+  final parts = _untaggedFileNameParts(audio);
+  if (parts == null) return _titleMatchQuality(audio.title, resultTitle);
+  return parts.map((part) => _titleMatchQuality(part, resultTitle)).reduce(max);
+}
+
+int _matchArtistQuality(Audio audio, String resultArtists) {
+  final parts = _untaggedFileNameParts(audio);
+  if (parts == null) return _artistMatchQuality(audio.artist, resultArtists);
+  return parts
+      .map((part) => _artistMatchQuality(part, resultArtists))
+      .reduce(max);
+}
+
 bool _isVersionDurationCompatible(Audio audio, SongSearchResult result) {
   final resultDuration = result.duration;
   if (audio.duration <= 0 || resultDuration == null || resultDuration <= 0) {
@@ -1025,6 +1055,18 @@ bool _isVersionDurationCompatible(Audio audio, SongSearchResult result) {
 }
 
 bool _isCompatibleAggregateMatch(Audio audio, SongSearchResult result) {
+  final untaggedParts = _untaggedFileNameParts(audio);
+  if (untaggedParts != null) {
+    final titleQuality = _matchTitleQuality(audio, result.title);
+    if (titleQuality == 0) return false;
+    final artistQuality = _matchArtistQuality(audio, result.artists);
+    if (titleQuality == 2 && artistQuality == 2) return true;
+    if (artistQuality != 2) {
+      return titleQuality == 2 && _durationMatchQuality(audio, result) >= 3;
+    }
+    return _isVersionDurationCompatible(audio, result);
+  }
+
   final titleQuality = _titleMatchQuality(audio.title, result.title);
   if (_normalizeExactMatchText(audio.title).isEmpty || titleQuality == 0) {
     return false;
@@ -1057,16 +1099,16 @@ int _compareMatchCandidates(
   SongSearchResult a,
   SongSearchResult b,
 ) {
-  final titleQualityComparison = _titleMatchQuality(
-    audio.title,
+  final titleQualityComparison = _matchTitleQuality(
+    audio,
     b.title,
-  ).compareTo(_titleMatchQuality(audio.title, a.title));
+  ).compareTo(_matchTitleQuality(audio, a.title));
   if (titleQualityComparison != 0) return titleQualityComparison;
 
-  final artistQualityComparison = _artistMatchQuality(
-    audio.artist,
+  final artistQualityComparison = _matchArtistQuality(
+    audio,
     b.artists,
-  ).compareTo(_artistMatchQuality(audio.artist, a.artists));
+  ).compareTo(_matchArtistQuality(audio, a.artists));
   if (artistQualityComparison != 0) return artistQualityComparison;
 
   final durationQualityComparison = _durationMatchQuality(
@@ -1096,7 +1138,28 @@ double _computeScore(
   String album, {
   int? duration,
 }) {
-  if (title.trim().isEmpty || audio.title.trim().isEmpty) return -1.0;
+  if (title.trim().isEmpty) return -1.0;
+  final untaggedParts = _untaggedFileNameParts(audio);
+  if (untaggedParts != null) {
+    // 无标签：文件名片段轮流当歌名和歌手算一遍，取最高分
+    var best = -1.0;
+    for (final titlePart in untaggedParts) {
+      for (final artistPart in untaggedParts) {
+        final score = scoreLyricMatch(
+          title: titlePart,
+          artist: artistPart == titlePart ? '' : artistPart,
+          album: audio.album,
+          candidateTitle: title,
+          candidateArtist: artists,
+          candidateAlbum: album,
+          audioDurationSeconds: audio.duration,
+          candidateDurationSeconds: duration,
+        ).score;
+        if (score > best) best = score;
+      }
+    }
+    return best;
+  }
   return scoreLyricMatch(
     title: audio.title,
     artist: audio.artist,
