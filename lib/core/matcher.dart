@@ -1014,15 +1014,21 @@ int _artistMatchQuality(String audioArtist, String resultArtists) {
   return 0;
 }
 
-/// 无标签文件用文件名拆出的片段做匹配依据；有可用标题时返回 null 走标签匹配
+/// 无标签文件用文件名拆出的片段做匹配依据；标签可用时返回 null 走标签匹配
+///
+/// 未写标签时 Rust 端把文件名（含扩展名）当标题、歌手填 UNKNOWN，
+/// 所以标题等于文件名或等于去扩展名的文件名也算无标签。
 List<String>? _untaggedFileNameParts(Audio audio) {
+  final fileName = audio.path.split(RegExp(r'[/\\]')).last;
+  final stem = fileName.replaceAll(RegExp(r'\.[^.]+$'), '');
   final rawTitle = audio.title.trim();
-  if (rawTitle.isNotEmpty && rawTitle != 'UNKNOWN') return null;
-  final fileName = audio.path
-      .split(RegExp(r'[/\\]'))
-      .last
-      .replaceAll(RegExp(r'\.[^.]+$'), '');
-  final parts = fileName
+  final looksUntagged =
+      rawTitle.isEmpty ||
+      rawTitle.toUpperCase() == 'UNKNOWN' ||
+      rawTitle == fileName ||
+      rawTitle == stem;
+  if (!looksUntagged) return null;
+  final parts = stem
       .split(RegExp(r'\s*[-–—_|]\s*'))
       .map(_cleanForSearch)
       .where((part) => part.isNotEmpty && !RegExp(r'^[0-9 ]+$').hasMatch(part))
@@ -1030,18 +1036,28 @@ List<String>? _untaggedFileNameParts(Audio audio) {
   return parts.isEmpty ? null : parts;
 }
 
-int _matchTitleQuality(Audio audio, String resultTitle) {
+List<String> _matchTitleParts(Audio audio) {
+  return _untaggedFileNameParts(audio) ?? [audio.title];
+}
+
+List<String> _matchArtistParts(Audio audio) {
   final parts = _untaggedFileNameParts(audio);
-  if (parts == null) return _titleMatchQuality(audio.title, resultTitle);
-  return parts.map((part) => _titleMatchQuality(part, resultTitle)).reduce(max);
+  if (parts == null) return [audio.artist];
+  final tagged = audio.artist.trim();
+  if (tagged.isEmpty || tagged.toUpperCase() == 'UNKNOWN') return parts;
+  return [...parts, tagged];
+}
+
+int _matchTitleQuality(Audio audio, String resultTitle) {
+  return _matchTitleParts(
+    audio,
+  ).map((part) => _titleMatchQuality(part, resultTitle)).reduce(max);
 }
 
 int _matchArtistQuality(Audio audio, String resultArtists) {
-  final parts = _untaggedFileNameParts(audio);
-  if (parts == null) return _artistMatchQuality(audio.artist, resultArtists);
-  return parts
-      .map((part) => _artistMatchQuality(part, resultArtists))
-      .reduce(max);
+  return _matchArtistParts(
+    audio,
+  ).map((part) => _artistMatchQuality(part, resultArtists)).reduce(max);
 }
 
 bool _isVersionDurationCompatible(Audio audio, SongSearchResult result) {
@@ -1139,12 +1155,13 @@ double _computeScore(
   int? duration,
 }) {
   if (title.trim().isEmpty) return -1.0;
-  final untaggedParts = _untaggedFileNameParts(audio);
-  if (untaggedParts != null) {
+  if (_untaggedFileNameParts(audio) != null) {
     // 无标签：文件名片段轮流当歌名和歌手算一遍，取最高分
+    final titleParts = _matchTitleParts(audio);
+    final artistParts = _matchArtistParts(audio);
     var best = -1.0;
-    for (final titlePart in untaggedParts) {
-      for (final artistPart in untaggedParts) {
+    for (final titlePart in titleParts) {
+      for (final artistPart in artistParts) {
         final score = scoreLyricMatch(
           title: titlePart,
           artist: artistPart == titlePart ? '' : artistPart,
@@ -1480,16 +1497,14 @@ List<String> buildOnlineLyricSearchQueries(Audio audio) {
 
   final rawTitle = audio.title.trim();
 
-  if (rawTitle.isEmpty || rawTitle == 'UNKNOWN') {
-    // 从文件路径提取文件名作为后备
-    final fileName = audio.path
-        .split(RegExp(r'[/\\]'))
-        .last
-        .replaceAll(RegExp(r'\.[^.]+$'), '');
-    if (fileName.isNotEmpty) {
-      queries.add(_cleanForSearch(fileName));
+  final untaggedParts = _untaggedFileNameParts(audio);
+  if (untaggedParts != null) {
+    // 无标签：文件名片段既可能是歌名也可能是歌手，都搜一遍
+    queries.addAll(untaggedParts);
+    if (untaggedParts.length > 1) {
+      queries.add(untaggedParts.join(' '));
     }
-    return queries;
+    return queries.toSet().take(5).toList();
   }
 
   final cleanTitles = <String>{
