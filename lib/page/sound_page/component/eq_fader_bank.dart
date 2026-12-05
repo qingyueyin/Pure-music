@@ -109,8 +109,13 @@ class _DbScale extends StatelessWidget {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     const labelHeight = 14.0;
-    Widget label(String text, double fraction) {
-      final top = (trackHeight * fraction - labelHeight / 2).clamp(
+    Widget label(String text, double db) {
+      final center =
+          (eqGainMaxDb - db) /
+              (eqGainMaxDb - eqGainMinDb) *
+              (trackHeight - _thumbHeight) +
+          _thumbHeight / 2;
+      final top = (center - labelHeight / 2).clamp(
         0.0,
         trackHeight - labelHeight,
       );
@@ -131,13 +136,13 @@ class _DbScale extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        label('+15', 0),
-        label('+10', 1 / 6),
-        label('+5', 1 / 3),
-        label('0', 0.5),
-        label('-5', 2 / 3),
-        label('-10', 5 / 6),
-        label('-15', 1),
+        label('+15', 15),
+        label('+10', 10),
+        label('+5', 5),
+        label('0', 0),
+        label('-5', -5),
+        label('-10', -10),
+        label('-15', -15),
       ],
     );
   }
