@@ -100,6 +100,18 @@ fn eapi_response_decrypt(data: &[u8]) -> Result<Vec<u8>, String> {
     aes_decrypt(data, EAPI_KEY)
 }
 
+/// eapi 响应可能是明文 JSON（当前线上）或 AES 加密（旧版），两种都兼容
+fn eapi_response_json(data: &[u8]) -> Result<serde_json::Value, String> {
+    if data.is_empty() {
+        return Err("empty response".to_string());
+    }
+    if let Ok(json) = serde_json::from_slice(data) {
+        return Ok(json);
+    }
+    let decrypted = eapi_response_decrypt(data)?;
+    serde_json::from_slice(&decrypted).map_err(|e| format!("invalid response JSON: {}", e))
+}
+
 fn get_cache_key(data: &str) -> String {
     let encrypted = aes_encrypt(data.as_bytes(), CACHE_KEY);
     BASE64.encode(encrypted)
@@ -263,12 +275,13 @@ impl NetEaseCloud {
             .ok_or_else(|| "HTTP client init failed".to_string())
     }
 
-    /// Headers: User-Agent, Referer, Cookie (only 3)
+    /// Headers: User-Agent, Referer, Content-Type, Cookie
     fn get_request_header(&self) -> Result<Vec<(String, String)>, String> {
         let cookies = self.cookies.lock().map_err(|e| e.to_string())?;
         let mut headers = vec![
             ("User-Agent".to_string(), "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.3.203419".to_string()),
             ("Referer".to_string(), "https://music.163.com/".to_string()),
+            ("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()),
         ];
         let cookie_str: String = cookies
             .iter()
@@ -292,112 +305,104 @@ impl NetEaseCloud {
         }
         drop(expire);
 
-        ne_log!("I", "init: starting anonymous login");
-
-        let device_id = generate_device_id();
-        let username = get_anonymous_username(&device_id);
-        let osver = format!(
-            "Microsoft-Windows-10--build-{}00-64bit",
-            rand::rng().random_range(200..300)
-        );
-
-        let modes = [
-            "MS-iCraft B760M WIFI",
-            "ASUS ROG STRIX Z790",
-            "MSI MAG B550 TOMAHAWK",
-            "ASRock X670E Taichi",
-        ];
-        let mode = modes
-            .choose(&mut rand::rng())
-            .unwrap_or(&"MS-iCraft B760M WIFI");
-
-        let client_sign = generate_device_id();
-
-        let pre_cookies: HashMap<String, String> = [
-            ("os".to_string(), "pc".to_string()),
-            ("deviceId".to_string(), device_id.clone()),
-            ("osver".to_string(), osver.clone()),
-            ("clientSign".to_string(), client_sign.clone()),
-            ("channel".to_string(), "netease".to_string()),
-            ("mode".to_string(), mode.to_string()),
-            ("appver".to_string(), "3.1.3.203419".to_string()),
-        ]
-        .iter()
-        .cloned()
-        .collect();
-
-        let params = serde_json::json!({
-            "username": username,
-        });
-
-        let params_str = params.to_string();
-        // path.replace("/eapi/", "/api/") => /eapi/register/anonimous -> /api/register/anonimous
-        let encrypt_path = "/api/register/anonimous";
-        // body is "params=HEXSTRING" with Content-Type already set by eapi_params_encrypt
-        let body = eapi_params_encrypt(encrypt_path, &params_str);
-
         let url = "https://interface.music.163.com/eapi/register/anonimous";
-        ne_log!("D", "init: POST {}", url);
-        let headers = self.get_request_header()?;
-
         let client = self.client()?;
-        let mut request = client.post(url);
-        for (k, v) in headers {
-            request = request.header(&k, &v);
-        }
-        request = request.body(body);
 
-        let response = request.send().map_err(|e| {
-            ne_log!("E", "init: request failed: {}", e);
-            e.to_string()
-        })?;
+        // 匿名注册接口会偶发返回 code=400，换一套设备标识重试几次
+        let mut attempt = 0;
+        let (json, cookie_headers, pre_cookies) = loop {
+            attempt += 1;
+            ne_log!("I", "init: anonymous login attempt {}", attempt);
 
-        let status = response.status();
-        ne_log!("D", "init: status={}", status);
+            let device_id = generate_device_id();
+            let osver = format!(
+                "Microsoft-Windows-10--build-{}00-64bit",
+                rand::rng().random_range(200..300)
+            );
 
-        let cookie_headers: Vec<String> = response
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .filter_map(|value| value.to_str().ok().map(str::to_string))
+            let modes = [
+                "MS-iCraft B760M WIFI",
+                "ASUS ROG STRIX Z790",
+                "MSI MAG B550 TOMAHAWK",
+                "ASRock X670E Taichi",
+            ];
+            let mode = modes
+                .choose(&mut rand::rng())
+                .unwrap_or(&"MS-iCraft B760M WIFI");
+
+            let pre_cookies: HashMap<String, String> = [
+                ("os".to_string(), "pc".to_string()),
+                ("deviceId".to_string(), device_id.clone()),
+                ("osver".to_string(), osver),
+                ("clientSign".to_string(), generate_device_id()),
+                ("channel".to_string(), "netease".to_string()),
+                ("mode".to_string(), mode.to_string()),
+                ("appver".to_string(), "3.1.3.203419".to_string()),
+            ]
+            .into_iter()
             .collect();
 
-        let response_bytes = response.bytes().map_err(|e| {
-            ne_log!("E", "init: failed to read response body: {}", e);
-            e.to_string()
-        })?;
-        ne_log!(
-            "D",
-            "init: response body size={} bytes",
-            response_bytes.len()
-        );
+            let params = serde_json::json!({
+                "username": get_anonymous_username(&device_id),
+            });
 
-        let data = eapi_response_decrypt(response_bytes.as_ref()).map_err(|e| {
-            ne_log!("E", "init: decrypt failed: {}", e);
-            format!("decrypt failed: {}", e)
-        })?;
+            // path.replace("/eapi/", "/api/") => /eapi/register/anonimous -> /api/register/anonimous
+            let body = eapi_params_encrypt("/api/register/anonimous", &params.to_string());
 
-        let json_str = String::from_utf8(data).map_err(|e| {
-            ne_log!("E", "init: UTF8 decode failed: {}", e);
-            e.to_string()
-        })?;
+            ne_log!("D", "init: POST {}", url);
+            let headers = self.get_request_header()?;
+            let mut request = client.post(url);
+            for (k, v) in headers {
+                request = request.header(&k, &v);
+            }
+            request = request.body(body);
 
-        let json: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
-            ne_log!("E", "init: JSON parse failed: {}", e);
-            e.to_string()
-        })?;
+            let response = request.send().map_err(|e| {
+                ne_log!("E", "init: request failed: {}", e);
+                e.to_string()
+            })?;
 
-        if json["code"].as_i64().unwrap_or(-1) != 200 {
+            let status = response.status();
+            ne_log!("D", "init: status={}", status);
+
+            let cookie_headers: Vec<String> = response
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .filter_map(|value| value.to_str().ok().map(str::to_string))
+                .collect();
+
+            let response_bytes = response.bytes().map_err(|e| {
+                ne_log!("E", "init: failed to read response body: {}", e);
+                e.to_string()
+            })?;
             ne_log!(
-                "E",
-                "init: login failed, code={}",
-                json["code"].as_i64().unwrap_or(-1)
+                "D",
+                "init: response body size={} bytes",
+                response_bytes.len()
             );
-            return Err(format!(
-                "Anon login failed: code={}",
-                json["code"].as_i64().unwrap_or(-1)
-            ));
-        }
+
+            let json = eapi_response_json(response_bytes.as_ref()).map_err(|e| {
+                ne_log!("E", "init: response decode failed: {}", e);
+                format!("response decode failed: {}", e)
+            })?;
+
+            let code = json["code"].as_i64().unwrap_or(-1);
+            if code == 200 {
+                break (json, cookie_headers, pre_cookies);
+            }
+
+            ne_log!(
+                "W",
+                "init: anonymous login failed, code={}, attempt={}",
+                code,
+                attempt
+            );
+            if attempt >= 3 {
+                return Err(format!("Anon login failed: code={}", code));
+            }
+            std::thread::sleep(Duration::from_millis(500 * attempt as u64));
+        };
 
         ne_log!(
             "I",
@@ -486,19 +491,9 @@ impl NetEaseCloud {
             response_bytes.len()
         );
 
-        let data = eapi_response_decrypt(response_bytes.as_ref()).map_err(|e| {
-            ne_log!("E", "get_lyric: decrypt failed: {}", e);
-            format!("decrypt failed: {}", e)
-        })?;
-
-        let json_str = String::from_utf8(data).map_err(|e| {
-            ne_log!("E", "get_lyric: UTF8 decode failed: {}", e);
-            e.to_string()
-        })?;
-
-        serde_json::from_str(&json_str).map_err(|e| {
-            ne_log!("E", "get_lyric: JSON parse failed: {}", e);
-            e.to_string()
+        eapi_response_json(response_bytes.as_ref()).map_err(|e| {
+            ne_log!("E", "get_lyric: response decode failed: {}", e);
+            format!("response decode failed: {}", e)
         })
     }
 
@@ -577,24 +572,9 @@ impl NetEaseCloud {
             response_bytes.len()
         );
 
-        if response_bytes.is_empty() {
-            ne_log!("E", "search: empty response from NetEase");
-            return Err("empty response from NetEase".to_string());
-        }
-
-        let data = eapi_response_decrypt(response_bytes.as_ref()).map_err(|e| {
-            ne_log!("E", "search: decrypt failed: {}", e);
-            format!("decrypt failed: {}", e)
-        })?;
-
-        let json_str = String::from_utf8(data).map_err(|e| {
-            ne_log!("E", "search: UTF8 decode failed: {}", e);
-            e.to_string()
-        })?;
-
-        let json: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
-            ne_log!("E", "search: JSON parse failed: {}", e);
-            e.to_string()
+        let json = eapi_response_json(response_bytes.as_ref()).map_err(|e| {
+            ne_log!("E", "search: response decode failed: {}", e);
+            format!("response decode failed: {}", e)
         })?;
 
         let code = json["code"].as_i64().unwrap_or(-1);
