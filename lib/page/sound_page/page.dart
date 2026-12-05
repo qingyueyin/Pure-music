@@ -1050,40 +1050,45 @@ class _SoundPageState extends State<SoundPage> {
         : width >= 600
         ? 300.0
         : 260.0;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SoundPresetMenu(
-              presets: _presetChips(choices, playbackService),
-              enabled: !_isImporting,
-              onSelected: (index) =>
-                  _applyChoice(choices[index], playbackService),
-              onSave: _savePreset,
+            Row(
+              children: [
+                SoundPresetMenu(
+                  presets: _presetChips(choices, playbackService),
+                  enabled: !_isImporting,
+                  onSelected: (index) =>
+                      _applyChoice(choices[index], playbackService),
+                  onSave: _savePreset,
+                ),
+                const Spacer(),
+                _moreMenuButton(playbackService),
+              ],
             ),
-            const Spacer(),
-            _moreMenuButton(playbackService),
+            const SizedBox(height: Spacing.lg),
+            AnimatedOpacity(
+              duration: MotionDuration.fast,
+              opacity: playbackService.eqEnabled ? 1 : 0.5,
+              child: EqFaderBank(
+                gains: _gains,
+                height: faderHeight,
+                enabled: !_isImporting,
+                onChanged: (band, value) =>
+                    _onBandGainChanged(playbackService, band, value),
+                onChangeEnd: playbackService.savePreference,
+              ),
+            ),
+            if (_advanced) ...[
+              const SizedBox(height: Spacing.lg),
+              _gainSection(playbackService, scheme),
+            ],
           ],
         ),
-        const SizedBox(height: Spacing.lg),
-        AnimatedOpacity(
-          duration: MotionDuration.fast,
-          opacity: playbackService.eqEnabled ? 1 : 0.5,
-          child: EqFaderBank(
-            gains: _gains,
-            height: faderHeight,
-            enabled: !_isImporting,
-            onChanged: (band, value) =>
-                _onBandGainChanged(playbackService, band, value),
-            onChangeEnd: playbackService.savePreference,
-          ),
-        ),
-        if (_advanced) ...[
-          const SizedBox(height: Spacing.lg),
-          _gainSection(playbackService, scheme),
-        ],
-      ],
+      ),
     );
   }
 
