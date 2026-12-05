@@ -53,11 +53,14 @@ class _NetworkRequestScope {
   }
 
   void close() {
+    if (_closed) return;
     _closed = true;
-    for (final client in _clients) {
+    // force close 会让在途请求同步进入 finally 并从 _clients 移除，先摘下来再关闭
+    final clients = List<HttpClient>.of(_clients);
+    _clients.clear();
+    for (final client in clients) {
       client.close(force: true);
     }
-    _clients.clear();
   }
 }
 
