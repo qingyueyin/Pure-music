@@ -179,30 +179,6 @@ double lyricScrollOffsetToAlignLine({
   return topPadding + lineTop + lineHeight * a - viewportHeight * a;
 }
 
-/// 跟唱只按缓存行高往前加。切句时去问当前布局，行高还在变，整列就会先被拽下去。
-double lyricFollowScrollOffset({
-  required double currentOffset,
-  required int fromIndex,
-  required int toIndex,
-  required List<double> offsets,
-  required List<double> heights,
-  required double alignment,
-}) {
-  if (fromIndex == toIndex) return currentOffset;
-  if (fromIndex < 0 ||
-      toIndex < 0 ||
-      fromIndex >= offsets.length ||
-      toIndex >= offsets.length ||
-      fromIndex >= heights.length ||
-      toIndex >= heights.length) {
-    return currentOffset;
-  }
-  final a = alignment.clamp(0.0, 1.0);
-  final fromPoint = offsets[fromIndex] + heights[fromIndex] * a;
-  final toPoint = offsets[toIndex] + heights[toIndex] * a;
-  return currentOffset + (toPoint - fromPoint);
-}
-
 /// 往下一句时，滚动位置不能比出发时更小，否则整列会先被拽下去。
 double lyricScrollOffsetWithoutRetreat({
   required double from,
@@ -212,30 +188,6 @@ double lyricScrollOffsetWithoutRetreat({
   if (advancing && candidate < from) return from;
   if (!advancing && candidate > from) return from;
   return candidate;
-}
-
-/// 弹簧切行只按缓存行距跳，避开切句时行高还在变把补偿拉大。
-double lyricStaggerScrollTarget({
-  required double currentOffset,
-  required int fromIndex,
-  required int toIndex,
-  required List<double> offsets,
-  required List<double> heights,
-  required double alignment,
-}) {
-  return lyricClampScrollForLineAdvance(
-    from: currentOffset,
-    to: lyricFollowScrollOffset(
-      currentOffset: currentOffset,
-      fromIndex: fromIndex,
-      toIndex: toIndex,
-      offsets: offsets,
-      heights: heights,
-      alignment: alignment,
-    ),
-    fromIndex: fromIndex,
-    toIndex: toIndex,
-  );
 }
 
 const lyricScrollSettlePx = 2.0;
@@ -682,6 +634,8 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   Timer? _ensureVisibleTimer;
   Timer? _userScrollHoldTimer;
   Timer? _sizeChangeTimer;
+  /// 窗口宽高变化后等布局稳定再回锚当前句；拖动改窗口时逐帧回锚会抖。
+  bool _viewportAnchorPending = false;
   Timer? _idleCleanupTimer;
   bool _didIdleCleanup = false;
   LyricScrollState _scrollState = LyricScrollState.idle;
@@ -761,6 +715,8 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   List<double>? _cachedHeights;
   List<double>? _cachedBackgroundVocalHeights;
   double _cachedMaxWidth = 0.0;
+  /// 当前 [_cachedOffsets] 是按多宽量出来的；窗口变宽后要和 [_cachedMaxWidth] 对上才敢回锚。
+  double _offsetsComputedWidth = 0.0;
   double _cachedViewportHeight = 0.0;
   String? _cachedLyricFontFamily;
   LyricRenderConfig? _cachedRenderConfig;
@@ -1227,10 +1183,10 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     _lastTickElapsed = elapsed;
     _scrollTransition.update(delta);
     if (scrollController.hasClients) {
+      // 动画期间按连续值走：每帧再取整到设备像素，120Hz 下一段 12px 的滚动会有
+      // 四十多帧原地不动、然后一帧跳一格，整列看着就是抖。落位在停下的那一帧再取整。
       _runProgrammaticScroll(
-        () => scrollController.jumpTo(
-          _snappedScrollOffset(_scrollTransition.value),
-        ),
+        () => scrollController.jumpTo(_scrollTransition.value),
       );
     }
     if (!_scrollTransition.isActive) {
@@ -1404,6 +1360,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       _cachedHeights = cached.heights;
       _cachedBackgroundVocalHeights = cached.backgroundVocalHeights;
       _cachedLyricFontFamily = fontFamily;
+      _offsetsComputedWidth = maxWidth;
       _markOffsetsComputed();
       return;
     }
@@ -1820,6 +1777,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     }
     LyricsLinePainter.recycleTextPainter(painter);
 
+    _offsetsComputedWidth = maxWidth;
     _markOffsetsComputed();
   }
 
@@ -1827,6 +1785,19 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     _pendingScrollRetries = 0;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_disposed || !mounted) return;
+      // 宽度变化后的回锚要等新行高量完再跳，否则用的还是旧偏移。
+      if (_viewportAnchorPending) {
+        if (_offsetsComputedWidth != _cachedMaxWidth) {
+          // 这次量的是上一版宽度，等下一次量完再收尾。
+          return;
+        }
+        _viewportAnchorPending = false;
+        _sizeChangeTimer?.cancel();
+        _sizeChangeTimer = null;
+        if (_scrollState == LyricScrollState.userDragging) return;
+        _syncToPlaybackPosition(duration: Duration.zero, forceScroll: true);
+        return;
+      }
       final forceScroll = shouldForceLyricScrollAfterOffsetsComputed(
         needsInitialScroll: _needsInitialScroll,
         isUserDragging: _scrollState == LyricScrollState.userDragging,
@@ -1916,11 +1887,13 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       _scrollState = LyricScrollState.idle;
       _sizeChangeTimer?.cancel();
       _sizeChangeTimer = null;
+      _viewportAnchorPending = false;
 
       _cachedMaxWidth = 0.0;
       _cachedOffsets = null;
       _cachedHeights = null;
       _cachedBackgroundVocalHeights = null;
+      _offsetsComputedWidth = 0.0;
       _cachedViewportHeight = 0.0;
       _cachedLyricFontFamily = null;
       _cachedRenderConfig = null;
@@ -1974,6 +1947,40 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     });
   }
 
+  /// 窗口宽高变化会改折行、行高和上下留白，当前句的滚动目标也跟着变。
+  /// 等尺寸稳定后再回锚一次，拖动窗口时逐帧跳会抖。
+  void _scheduleViewportAnchor() {
+    _viewportAnchorPending = true;
+    _sizeChangeTimer?.cancel();
+    _sizeChangeTimer = Timer(const Duration(milliseconds: 160), () {
+      _sizeChangeTimer = null;
+      _anchorCurrentLineAfterViewportChange();
+    });
+  }
+
+  void _anchorCurrentLineAfterViewportChange() {
+    if (_disposed || !mounted || !_viewportAnchorPending) return;
+    // 窗口被折叠到 0 宽时不回锚，也不无限重试。
+    if (_cachedMaxWidth <= 0) {
+      _viewportAnchorPending = false;
+      return;
+    }
+    // 宽度变了但行高还没按新宽度量完，先用旧偏移跳会落错位置；
+    // 等 _markOffsetsComputed 收尾，或者再等一轮。
+    if (_cachedOffsets == null || _offsetsComputedWidth != _cachedMaxWidth) {
+      _sizeChangeTimer?.cancel();
+      _sizeChangeTimer = Timer(const Duration(milliseconds: 160), () {
+        _sizeChangeTimer = null;
+        _anchorCurrentLineAfterViewportChange();
+      });
+      return;
+    }
+    _viewportAnchorPending = false;
+    // 用户正在手动滚歌词时不抢位置，松手后的释放定时器会自己回到当前句。
+    if (_scrollState == LyricScrollState.userDragging) return;
+    _syncToPlaybackPosition(duration: Duration.zero, forceScroll: true);
+  }
+
   int _firstVisibleLineIndex() {
     if (!scrollController.hasClients) return _viewportRange.start;
     final viewportContext =
@@ -2016,14 +2023,15 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
         toIndex >= heights.length) {
       return null;
     }
+    final target = _targetScrollOffsetFor(toIndex);
+    if (target == null) return null;
+    // 按缓存表算绝对位置：相对差值会把间奏行收缩时的补偿一直留在滚动位置里，越播越偏。
     return _snappedScrollOffset(
-      lyricStaggerScrollTarget(
-        currentOffset: scrollController.offset,
+      lyricClampScrollForLineAdvance(
+        from: scrollController.offset,
+        to: target,
         fromIndex: fromIndex,
         toIndex: toIndex,
-        offsets: offsets,
-        heights: heights,
-        alignment: widget.currentLineAlignment,
       ),
     );
   }
@@ -2215,7 +2223,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
         _beginUserScrolling();
       case LyricUserScrollPhase.updated:
         _markActivity();
-        _userScrollHoldTimer?.cancel();
+        _scheduleUserScrollRelease();
       case LyricUserScrollPhase.ended:
         _scheduleUserScrollRelease();
     }
@@ -2223,7 +2231,6 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
 
   void _beginUserScrolling() {
     _markActivity();
-    _userScrollHoldTimer?.cancel();
     if (_scrollState != LyricScrollState.userDragging) {
       _stopScrollTicker();
       _discardDepartingBackgroundVocal();
@@ -2235,6 +2242,8 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
         _jumpTriggerId++;
       });
     }
+    // 手动滚动一开始就挂上兜底释放：漏掉一次结束通知也会自动解锁。
+    _scheduleUserScrollRelease();
   }
 
   void _scheduleUserScrollRelease() {
@@ -2250,7 +2259,14 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
         : viewportStrategy.userScrollHoldDuration;
     _userScrollHoldTimer?.cancel();
     _userScrollHoldTimer = Timer(holdDuration, () {
-      if (!mounted || _userScrollTracker.isActive) return;
+      if (!mounted) return;
+      _userScrollHoldTimer = null;
+      // 滚动结束通知可能被漏掉，这里强制收尾，避免一直停在手动滚动、跟随再也不恢复。
+      _userScrollTracker.end();
+      if (_scrollState != LyricScrollState.userDragging) {
+        _postDragSkipPending = false;
+        return;
+      }
       setState(() {
         _scrollState = LyricScrollState.idle;
         _pendingStaggerScroll = false;
@@ -2303,6 +2319,13 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   void _scrollToLine(_LyricScrollRequest request) {
     if (_disposed || request.updateGeneration != _lyricLineUpdateGeneration) {
       return;
+    }
+    // 手动滚动状态只在不缺释放定时器时才算数，避免一次漏通知把跟随永久锁死。
+    if (_scrollState == LyricScrollState.userDragging &&
+        !_userScrollTracker.isActive &&
+        _userScrollHoldTimer == null) {
+      _scrollState = LyricScrollState.idle;
+      _postDragSkipPending = false;
     }
     if (shouldIgnoreLyricFollowWhileUserScrolling(
       isUserDragging: _scrollState == LyricScrollState.userDragging,
@@ -3028,6 +3051,11 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
             if (_disposed || !mounted) return;
             _computeOffsets(constraints.maxWidth);
           });
+          // 宽度变化会重算折行和行高，当前句的偏移跟着变；等尺寸稳定后回锚。
+          // 第一次布局（offsets 还是 null）交给初始滚动，不在这里抢。
+          if (_cachedOffsets != null) {
+            _scheduleViewportAnchor();
+          }
         }
 
         final viewportHeight = constraints.maxHeight;
@@ -3037,6 +3065,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
             (viewportHeight - _cachedViewportHeight).abs() > 0.5;
         if (viewportHeightChanged) {
           _cachedViewportHeight = viewportHeight;
+          _scheduleViewportAnchor();
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (_disposed || !mounted) return;
             _syncToPlaybackPosition(
