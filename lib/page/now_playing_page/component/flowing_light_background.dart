@@ -41,6 +41,10 @@ const _kLightOffset = Offset(-0.25, 0.15);
 const _kPrimaryScaleMul = 1.0;
 const _kSecondaryScaleMul = 0.50;
 const _kLightScaleMul = 0.50;
+
+/// 柔性层的裁切窗口，边长取屏幕短边的倍数。
+/// 窗口内才显示图层，旋转时边界会扫过画面，层与层之间才分得出来。
+const _kLayerWindowScale = 1.4;
 const _kSecondaryOrbit = 0.48;
 
 Size _flowingLightCropSize(Size viewport, double devicePixelRatio) {
@@ -1391,6 +1395,7 @@ class _FlowingLightPainter extends CustomPainter {
             maximumIncrease: audioReactiveFlowSecondaryLayerMaxIncrease,
           ),
       padding: textures.padding,
+      windowScale: _kLayerWindowScale,
     );
     _drawCoverLayer(
       canvas,
@@ -1417,6 +1422,7 @@ class _FlowingLightPainter extends CustomPainter {
           ),
       padding: textures.padding,
       phase: pi,
+      windowScale: _kLayerWindowScale,
     );
     canvas.restore();
     if (style.washPrimary.a > 0) {
@@ -1439,6 +1445,7 @@ class _FlowingLightPainter extends CustomPainter {
     required double scaleMul,
     required int padding,
     double phase = 0.0,
+    double? windowScale,
   }) {
     final cycle = time / period * 2 * pi;
     final imageW = image.width.toDouble();
@@ -1457,6 +1464,12 @@ class _FlowingLightPainter extends CustomPainter {
     canvas.save();
     canvas.translate(center.dx, center.dy);
     canvas.rotate(cycle + phase);
+    if (windowScale != null) {
+      final side = min(size.width, size.height) * windowScale;
+      canvas.clipRect(
+        Rect.fromCenter(center: Offset.zero, width: side, height: side),
+      );
+    }
     canvas.scale(coverScale);
     canvas.drawImage(image, Offset(-imageW / 2, -imageH / 2), _coverPaint);
     canvas.restore();
