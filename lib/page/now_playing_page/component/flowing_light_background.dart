@@ -41,6 +41,9 @@ const _kLightOffset = Offset(-0.25, 0.15);
 const _kPrimaryScaleMul = 1.0;
 const _kSecondaryScaleMul = 0.50;
 const _kLightScaleMul = 0.50;
+
+/// 柔性层比主层略暗，叠起来才有前后关系。只乘亮度，不加绘制通道。
+const _kSoftLayerBrightness = 0.90;
 const _kSecondaryOrbit = 0.48;
 
 Size _flowingLightCropSize(Size viewport, double devicePixelRatio) {
@@ -1164,12 +1167,13 @@ ui.ColorFilter _flowingLightColorFilter(
   double saturation,
   double blackScrim, [
   double contrast = 1.0,
+  double brightness = 1.0,
 ]) {
   const redLuminance = 0.2126;
   const greenLuminance = 0.7152;
   const blueLuminance = 0.0722;
   final inverse = 1.0 - saturation;
-  final scale = (1.0 - blackScrim) * contrast;
+  final scale = (1.0 - blackScrim) * contrast * brightness;
   final offset = 127.5 * (1.0 - contrast);
   return ui.ColorFilter.matrix(<double>[
     scale * (inverse * redLuminance + saturation),
@@ -1217,6 +1221,8 @@ class _FlowingLightPainter extends CustomPainter {
   static const _artworkCurve = Cubic(0, 0, 0.3, 1);
   late final ui.Paint _coverPaint = ui.Paint()
     ..filterQuality = FilterQuality.medium;
+  late final ui.Paint _softCoverPaint = ui.Paint()
+    ..filterQuality = FilterQuality.medium;
   late final ui.Paint _compositePaint = ui.Paint()
     ..filterQuality = FilterQuality.low;
   ui.Paint? _scrimPaint;
@@ -1226,6 +1232,10 @@ class _FlowingLightPainter extends CustomPainter {
   double? _cachedSaturation;
   double? _cachedBlackScrim;
   double? _cachedContrast;
+  ui.ColorFilter? _cachedSoftColorFilter;
+  double? _cachedSoftSaturation;
+  double? _cachedSoftBlackScrim;
+  double? _cachedSoftContrast;
 
   // 参数没变就复用上一帧的矩阵，颜色和上一帧相同。
   ui.ColorFilter _colorFilterFor(
@@ -1250,6 +1260,30 @@ class _FlowingLightPainter extends CustomPainter {
     );
   }
 
+  // 柔性层单独压暗一档，和主层拉开明暗差。
+  ui.ColorFilter _softColorFilterFor(
+    double saturation,
+    double blackScrim,
+    double contrast,
+  ) {
+    final cached = _cachedSoftColorFilter;
+    if (cached != null &&
+        _cachedSoftSaturation == saturation &&
+        _cachedSoftBlackScrim == blackScrim &&
+        _cachedSoftContrast == contrast) {
+      return cached;
+    }
+    _cachedSoftSaturation = saturation;
+    _cachedSoftBlackScrim = blackScrim;
+    _cachedSoftContrast = contrast;
+    return _cachedSoftColorFilter = _flowingLightColorFilter(
+      saturation,
+      blackScrim,
+      contrast,
+      _kSoftLayerBrightness,
+    );
+  }
+
   double get _motionTime => motion.time;
 
   double get _transitionProgress {
@@ -1263,15 +1297,25 @@ class _FlowingLightPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final slowHigh = audioReactiveFlow ? audio.slowHigh : 0.0;
+    final saturation =
+        style.artworkSaturation +
+        (audioReactiveFlow
+            ? audioReactiveFlowSaturationBoost(
+                slowHigh * .6 + audio.fastHigh * .4,
+              )
+            : 0.0);
+    final contrast = audioReactiveFlow
+        ? audioReactiveFlowContrast(audio.slowLow)
+        : 1.0;
     _coverPaint.colorFilter = _colorFilterFor(
-      style.artworkSaturation +
-          (audioReactiveFlow
-              ? audioReactiveFlowSaturationBoost(
-                  slowHigh * .6 + audio.fastHigh * .4,
-                )
-              : 0.0),
+      saturation,
       style.blackScrim,
-      audioReactiveFlow ? audioReactiveFlowContrast(audio.slowLow) : 1.0,
+      contrast,
+    );
+    _softCoverPaint.colorFilter = _softColorFilterFor(
+      saturation,
+      style.blackScrim,
+      contrast,
     );
     final previous = previousCover;
     if (previous != null) {
@@ -1375,6 +1419,7 @@ class _FlowingLightPainter extends CustomPainter {
       alpha: _kPrimaryLayerAlpha,
       scaleMul: _kPrimaryScaleMul * primaryBeatScale,
       padding: textures.padding,
+      paint: _coverPaint,
     );
     _drawCoverLayer(
       canvas,
@@ -1391,6 +1436,7 @@ class _FlowingLightPainter extends CustomPainter {
             maximumIncrease: audioReactiveFlowSecondaryLayerMaxIncrease,
           ),
       padding: textures.padding,
+      paint: _softCoverPaint,
     );
     _drawCoverLayer(
       canvas,
@@ -1416,6 +1462,7 @@ class _FlowingLightPainter extends CustomPainter {
             maximumIncrease: audioReactiveFlowLightLayerMaxIncrease,
           ),
       padding: textures.padding,
+      paint: _softCoverPaint,
       phase: pi,
     );
     canvas.restore();
@@ -1438,6 +1485,7 @@ class _FlowingLightPainter extends CustomPainter {
     required int alpha,
     required double scaleMul,
     required int padding,
+    required ui.Paint paint,
     double phase = 0.0,
   }) {
     final cycle = time / period * 2 * pi;
@@ -1453,12 +1501,12 @@ class _FlowingLightPainter extends CustomPainter {
       size.width * 0.5 + size.width * offset.dx,
       size.height * 0.5 + size.height * offset.dy,
     );
-    _coverPaint.color = Color.fromARGB(alpha, 255, 255, 255);
+    paint.color = Color.fromARGB(alpha, 255, 255, 255);
     canvas.save();
     canvas.translate(center.dx, center.dy);
     canvas.rotate(cycle + phase);
     canvas.scale(coverScale);
-    canvas.drawImage(image, Offset(-imageW / 2, -imageH / 2), _coverPaint);
+    canvas.drawImage(image, Offset(-imageW / 2, -imageH / 2), paint);
     canvas.restore();
   }
 
