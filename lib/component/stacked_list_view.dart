@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/physics.dart' show FrictionSimulation, Tolerance;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/widgets.dart';
-import 'package:pure_music/component/motion.dart' show SidebarMotionScope, StackedEffectScope;
+import 'package:pure_music/component/motion.dart' show StackedEffectScope;
 import 'package:pure_music/core/settings.dart' show AppSettings;
 
 bool _usesSmoothScrollPhysics(ScrollPhysics physics) {
@@ -414,30 +414,33 @@ class StackedGridView extends StatelessWidget {
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final physics = reduceMotion ? null : const SmoothScrollPhysics();
-    final metrics = _gridMetrics(context);
-    return StackedEffectScope(
-      child: ScrollConfiguration(
-        behavior: ScrollConfiguration.of(context).copyWith(physics: physics),
-        child: GridView.builder(
-          controller: controller,
-          padding: padding,
-          gridDelegate: gridDelegate,
-          itemCount: itemCount,
-          itemBuilder: (context, index) =>
-              _itemAt(context, index, metrics, reduceMotion),
-        ),
-      ),
+    // 列数必须和 GridView 实际布局用的列数一致，否则行号算偏后，
+    // 视口内的行会被当成已滚出视口而整行隐藏。用实际约束宽度算。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final metrics = _gridMetrics(constraints.maxWidth);
+        return StackedEffectScope(
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context).copyWith(physics: physics),
+            child: GridView.builder(
+              controller: controller,
+              padding: padding,
+              gridDelegate: gridDelegate,
+              itemCount: itemCount,
+              itemBuilder: (context, index) =>
+                  _itemAt(context, index, metrics, reduceMotion),
+            ),
+          ),
+        );
+      },
     );
   }
 
   ({int crossAxisCount, double mainAxisStep}) _gridMetrics(
-    BuildContext context,
+    double viewportWidth,
   ) {
     final pad = padding?.horizontal ?? 0;
-    final columnExtent = math.max(
-      0.0,
-      SidebarMotionScope.columnLayoutWidthOf(context) - pad,
-    );
+    final columnExtent = math.max(0.0, viewportWidth - pad);
     final crossAxisCount = maxExtentGridCrossAxisCount(
       crossAxisExtent: columnExtent,
       maxCrossAxisExtent: gridDelegate.maxCrossAxisExtent,
