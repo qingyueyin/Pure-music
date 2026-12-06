@@ -224,7 +224,7 @@ class _AppBackgroundState extends State<_AppBackground> {
             opacity: settings.appBackgroundImageOpacity,
             child: blur > 0 && windowVisible
                 ? _blurredBackground(context, imagePath, blur)
-                : _backgroundImage(imagePath),
+                : _backgroundImage(context, imagePath),
           ),
           AnimatedContainer(
             duration: MotionDuration.fast,
@@ -247,28 +247,40 @@ class _AppBackgroundState extends State<_AppBackground> {
         : blur >= 8
         ? 2
         : 1;
-    final viewportWidth = MediaQuery.sizeOf(context).width;
-    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     return ImageFiltered(
       imageFilter: _downsampledBlurFilter(blur),
-      child: Image.file(
-        File(imagePath),
-        fit: BoxFit.cover,
-        filterQuality: FilterQuality.medium,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-        cacheWidth: (viewportWidth * devicePixelRatio / downsample).round(),
-      ),
+      child: _backgroundImage(context, imagePath, downsample: downsample),
     );
   }
 
-  Widget _backgroundImage(String imagePath) => Image.file(
-    File(imagePath),
-    fit: BoxFit.cover,
-    filterQuality: FilterQuality.medium,
-    gaplessPlayback: true,
-    errorBuilder: (_, _, _) => const SizedBox.shrink(),
-  );
+  /// 背景图解码宽度上限：2016 是原图 4032 的一半，解码约 9.7MB。
+  /// 不限宽时 4032×2415 解出 37MB，比 imageCache 的 24MB 预算还大，
+  /// 每次重建都要重解，还会把之前缓存的封面全部挤掉。
+  static const int _maxBackgroundDecodeWidth = 2016;
+
+  Widget _backgroundImage(
+    BuildContext context,
+    String imagePath, {
+    int downsample = 1,
+  }) {
+    final viewportWidth = MediaQuery.sizeOf(context).width;
+    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
+    final decodedWidth = (viewportWidth * devicePixelRatio / downsample)
+        .round()
+        .clamp(1, _maxBackgroundDecodeWidth)
+        .toInt();
+    return Image(
+      image: ResizeImage(
+        FileImage(File(imagePath)),
+        width: decodedWidth,
+        allowUpscaling: false,
+      ),
+      fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
+      gaplessPlayback: true,
+      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+    );
+  }
 }
 
 class _AppShell_Small extends StatefulWidget {
