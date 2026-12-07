@@ -3825,6 +3825,7 @@ void syncDesktopLyricConfig(BuildContext context) {
         ? settings.desktopLyricTranslationPosition
         : 1,
     showNowPlayingInfo: settings.desktopShowNowPlayingInfo,
+    autoHideSongInfo: settings.desktopAutoHideSongInfo,
     hideOnPause: settings.desktopHideOnPause,
     lyricTextAlign: showDoubleLine && settings.desktopLyricTextAlign == 3
         ? 3
@@ -4624,6 +4625,20 @@ class _DesktopBasicGroupState extends State<_DesktopBasicGroup>
             ),
           ),
         ),
+        if (settings.desktopShowNowPlayingInfo) ...[
+          const SizedBox(height: 16),
+          SettingsTile(
+            description: '歌曲信息自动隐藏',
+            subtitle: '换歌时显示 5 秒后淡出',
+            action: Switch(
+              value: settings.desktopAutoHideSongInfo,
+              onChanged: (v) => updateDesktopLyricConfig(
+                () => settings.desktopAutoHideSongInfo = v,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
       ],
     );
   }

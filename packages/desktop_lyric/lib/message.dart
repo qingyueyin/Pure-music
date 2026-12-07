@@ -398,6 +398,7 @@ class DesktopLyricConfigMessage extends Message {
   final int? romanPosition;
   final int? translationPosition;
   final bool? showNowPlayingInfo;
+  final bool? autoHideSongInfo;
   final bool? hideOnPause;
   final int? lyricTextAlign;
   final int? lyricAnimation;
@@ -429,6 +430,7 @@ class DesktopLyricConfigMessage extends Message {
     this.romanPosition,
     this.translationPosition,
     this.showNowPlayingInfo,
+    this.autoHideSongInfo,
     this.hideOnPause,
     this.lyricTextAlign,
     this.lyricAnimation,
@@ -462,6 +464,7 @@ class DesktopLyricConfigMessage extends Message {
       romanPosition: (json['romanPosition'] as num?)?.toInt(),
       translationPosition: (json['translationPosition'] as num?)?.toInt(),
       showNowPlayingInfo: json['showNowPlayingInfo'] as bool?,
+      autoHideSongInfo: json['autoHideSongInfo'] as bool?,
       hideOnPause: json['hideOnPause'] as bool?,
       lyricTextAlign: (json['lyricTextAlign'] as num?)?.toInt(),
       lyricAnimation: (json['lyricAnimation'] as num?)?.toInt(),
@@ -500,6 +503,7 @@ class DesktopLyricConfigMessage extends Message {
           'translationPosition': translationPosition,
         if (showNowPlayingInfo != null)
           'showNowPlayingInfo': showNowPlayingInfo,
+        if (autoHideSongInfo != null) 'autoHideSongInfo': autoHideSongInfo,
         if (hideOnPause != null) 'hideOnPause': hideOnPause,
         if (lyricTextAlign != null) 'lyricTextAlign': lyricTextAlign,
         if (lyricAnimation != null) 'lyricAnimation': lyricAnimation,

@@ -256,6 +256,7 @@ class AppSettings {
   bool desktopShowTranslation = true;
   int desktopLyricTranslationPosition = 1;
   bool desktopShowNowPlayingInfo = true;
+  bool desktopAutoHideSongInfo = false;
   bool desktopHideOnPause = false;
   bool desktopHoverHide = false;
   bool desktopHoverUnlock = true;
@@ -992,6 +993,14 @@ class AppSettings {
         defaultValue: true,
       );
     }
+
+    final dash = settingsMap['DesktopAutoHideSongInfo'];
+    if (dash != null) {
+      _instance.desktopAutoHideSongInfo = normalizedBoolSetting(
+        dash,
+        defaultValue: false,
+      );
+    }
   }
 
   static void _readDesktopLyricBehaviorSettings(
@@ -1290,6 +1299,7 @@ class AppSettings {
     'DesktopShowTranslation': desktopShowTranslation,
     'DesktopLyricTranslationPosition': desktopLyricTranslationPosition,
     'DesktopShowNowPlayingInfo': desktopShowNowPlayingInfo,
+    'DesktopAutoHideSongInfo': desktopAutoHideSongInfo,
     'DesktopHideOnPause': desktopHideOnPause,
     'DesktopHoverHide': desktopHoverHide,
     'DesktopHoverUnlock': desktopHoverUnlock,
