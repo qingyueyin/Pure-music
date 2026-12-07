@@ -1,4 +1,5 @@
 import 'dart:math' show cos, exp, max, pi, sin, sqrt;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart'
     show Listenable, ValueListenable, visibleForTesting;
@@ -653,6 +654,25 @@ class _GlyphEntry {
   _GlyphEntry(this.char, this.style, this.painter);
 }
 
+/// 放大中的字：先按高倍栅格化，再整体缩放绘制。
+/// 直接 canvas.scale 画字时 Skia 每帧按新尺寸重新栅格化，边缘会以 0.3–0.9px
+/// 的台阶跳（32px 字、600ms 动画实测 24 次），看起来就是抖。
+class _ScaledGlyphEntry {
+  final String char;
+  final TextStyle style;
+  final ui.Image image;
+  final double logicalWidth;
+  final double logicalHeight;
+
+  _ScaledGlyphEntry(
+    this.char,
+    this.style,
+    this.image,
+    this.logicalWidth,
+    this.logicalHeight,
+  );
+}
+
 /// 与播放进度无关的字位排版结果
 class _LineCharLayout {
   final List<_CharInfo> chars;
@@ -1208,6 +1228,15 @@ class LyricsLinePainter extends CustomPainter {
   // 逐字字形缓存：段落排版一次，之后每帧只 paint
   static final _glyphCache = <int, _GlyphEntry>{};
   static const _maxGlyphCacheSize = 128;
+  // 放大字的位图缓存：栅格化一次，缩放时只采样
+  static final _scaledGlyphCache = <int, _ScaledGlyphEntry>{};
+  static const _maxScaledGlyphCacheSize = 96;
+  static const _scaledGlyphRaster = 2.5;
+  static final _scaledGlyphPaint = Paint()
+    ..filterQuality = FilterQuality.medium;
+  // 缩放轴心用的真实基线（段落顶部到基线），按字体/字号/行高缓存
+  static final _baselineCache = <int, double>{};
+  static const _maxBaselineCacheSize = 16;
   static int _glyphLayoutCount = 0;
   static int _glyphHitCount = 0;
   // 同一 TextStyle 对象在一帧内被所有字复用，签名只算一次
@@ -1240,10 +1269,10 @@ class LyricsLinePainter extends CustomPainter {
            params.liftDecayListenable,
            params.liftGateListenable,
            params.blurSigmaListenable,
-          params.opacityListenable,
-          params.opacityAnimatingListenable,
-          params.translationRevealListenable,
-          params.romanRevealListenable,
+           params.opacityListenable,
+           params.opacityAnimatingListenable,
+           params.translationRevealListenable,
+           params.romanRevealListenable,
          ]),
        );
 
@@ -1418,6 +1447,11 @@ class LyricsLinePainter extends CustomPainter {
       entry.painter.dispose();
     }
     _glyphCache.clear();
+    for (final entry in _scaledGlyphCache.values) {
+      entry.image.dispose();
+    }
+    _scaledGlyphCache.clear();
+    _baselineCache.clear();
     _layoutCache.clear();
     _layoutBuildCount = 0;
   }
@@ -1437,6 +1471,9 @@ class LyricsLinePainter extends CustomPainter {
     }
     while (_glyphCache.length > 32) {
       _glyphCache.remove(_glyphCache.keys.first)!.painter.dispose();
+    }
+    while (_scaledGlyphCache.length > 24) {
+      _scaledGlyphCache.remove(_scaledGlyphCache.keys.first)!.image.dispose();
     }
     while (_layoutCache.length > 4) {
       _layoutCache.remove(_layoutCache.keys.first);
@@ -1543,6 +1580,98 @@ class LyricsLinePainter extends CustomPainter {
         removed.painter.dispose();
       }
     }
+  }
+
+  /// 段落顶部到基线的距离。缩放轴心必须用它，不能用 lineHeight：
+  /// 行高 1.2 时基线在 0.94em 左右，用 lineHeight 当轴心会让字放大时
+  /// 额外上浮约 2px（32px 字），回缩时再落回来，观感就是浮/抖。
+  double _glyphBaseline(TextStyle style) {
+    final key = Object.hash(
+      style.fontFamily,
+      style.fontSize,
+      style.fontWeight,
+      style.height,
+      style.fontVariations?.length,
+    );
+    final cached = _baselineCache[key];
+    if (cached != null) return cached;
+    final tp = TextPainter(
+      text: TextSpan(text: '国', style: style),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final baseline = tp.computeDistanceToActualBaseline(
+      TextBaseline.alphabetic,
+    );
+    tp.dispose();
+    if (_baselineCache.length >= _maxBaselineCacheSize) {
+      _baselineCache.remove(_baselineCache.keys.first);
+    }
+    _baselineCache[key] = baseline;
+    return baseline;
+  }
+
+  /// 放大中的字走位图：栅格化一次，之后每帧只做连续采样。
+  /// 比 canvas.scale 直接画字的边缘抖动小一个量级（0.4px → 0.11px）。
+  void _paintScaledGlyph({
+    required Canvas canvas,
+    required String char,
+    required TextStyle style,
+    required Offset offset,
+  }) {
+    final key = Object.hash(char, _styleSignature(style));
+    var entry = _scaledGlyphCache[key];
+    if (entry == null || entry.char != char || entry.style != style) {
+      final painter = TextPainter(
+        text: TextSpan(text: char, style: style),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      final image = _rasterizeGlyph(painter);
+      painter.dispose();
+      entry = _ScaledGlyphEntry(
+        char,
+        style,
+        image,
+        image.width / _scaledGlyphRaster,
+        image.height / _scaledGlyphRaster,
+      );
+      _scaledGlyphCache[key] = entry;
+      while (_scaledGlyphCache.length > _maxScaledGlyphCacheSize) {
+        _scaledGlyphCache
+            .remove(_scaledGlyphCache.keys.first)!
+            .image
+            .dispose();
+      }
+    }
+    canvas.drawImageRect(
+      entry.image,
+      Rect.fromLTWH(
+        0,
+        0,
+        entry.image.width.toDouble(),
+        entry.image.height.toDouble(),
+      ),
+      Rect.fromLTWH(
+        offset.dx,
+        offset.dy,
+        entry.logicalWidth,
+        entry.logicalHeight,
+      ),
+      _scaledGlyphPaint,
+    );
+  }
+
+  static ui.Image _rasterizeGlyph(TextPainter painter) {
+    final width = (painter.width * _scaledGlyphRaster).ceil() + 2;
+    final height = (painter.height * _scaledGlyphRaster).ceil() + 2;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(_scaledGlyphRaster);
+    painter.paint(canvas, Offset.zero);
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(width, height);
+    picture.dispose();
+    return image;
   }
 
   static MaskFilter _blurFilter(double sigma) {
@@ -1991,6 +2120,7 @@ class LyricsLinePainter extends CustomPainter {
               foreground: farGlowPaint,
               shadows: null,
             );
+      final glyphBaseline = _glyphBaseline(style);
       for (final info in wc) {
         if (charFilter != null && !charFilter(info)) continue;
         final paintOffset = Offset(info.x, info.y + info.yLift);
@@ -2007,7 +2137,7 @@ class LyricsLinePainter extends CustomPainter {
         if (needsScale) {
           canvas.save();
           final centerX = paintOffset.dx + info.width / 2;
-          final baselineY = paintOffset.dy + lineHeight;
+          final baselineY = paintOffset.dy + glyphBaseline;
           canvas.translate(centerX, baselineY);
           canvas.scale(scale);
           canvas.translate(-centerX, -baselineY);
@@ -2040,13 +2170,23 @@ class LyricsLinePainter extends CustomPainter {
           }
         }
         if (paintText) {
-          _paintStableGlyph(
-            canvas: canvas,
-            tp: tp,
-            char: info.char,
-            style: style,
-            offset: paintOffset,
-          );
+          if (needsScale && !opacityAnimating && _glyphStyleCacheable(style)) {
+            // 缩放中的字走位图，避免 Skia 每帧按新尺寸重栅格化字形
+            _paintScaledGlyph(
+              canvas: canvas,
+              char: info.char,
+              style: style,
+              offset: paintOffset,
+            );
+          } else {
+            _paintStableGlyph(
+              canvas: canvas,
+              tp: tp,
+              char: info.char,
+              style: style,
+              offset: paintOffset,
+            );
+          }
         }
         if (needsScale) {
           canvas.restore();
@@ -2073,7 +2213,8 @@ class LyricsLinePainter extends CustomPainter {
       }
 
       if (!isHighlightActive) {
-        final fadeEffects = PerfLayers.glow && config.enableGlow && exitMix > 0.01;
+        final fadeEffects =
+            PerfLayers.glow && config.enableGlow && exitMix > 0.01;
         for (final wc in words) {
           if (!fadeEffects) {
             paintWord(wc, dimStyle, wc.hasLift);
@@ -2312,7 +2453,6 @@ class LyricsLinePainter extends CustomPainter {
     debugLyricCharYLifts = [for (final info in charInfos) info.yLift];
     if (isMainVocalActive) {
       _captureCharLifts(charInfos);
-      liftCache?.restoreCursorFromPlayback = false;
     }
 
     // ── Post-original sub-tracks ─────────────────────────────────────────────
