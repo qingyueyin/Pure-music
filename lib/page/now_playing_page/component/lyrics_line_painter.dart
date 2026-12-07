@@ -99,6 +99,9 @@ List<double> debugLyricCharYLifts = const [];
 @visibleForTesting
 double? debugLyricTranslationY;
 
+@visibleForTesting
+double? debugLyricSweepPx;
+
 double lyricExitLift(double lastLift, double floatProgress) {
   if (lastLift == 0) return 0;
   final t = floatProgress.clamp(0.0, 1.0);
@@ -1289,26 +1292,6 @@ class LyricsLinePainter extends CustomPainter {
     return (maxDurationMs / 25.0).clamp(8.0, 42.0);
   }
 
-  // 每一视觉行单独追上自己的唱标。折行后的字横坐标又从左边开始，不能共用上一行的唱标。
-  double _followLiftCursor(
-    double target,
-    double fontSize, {
-    required double originX,
-    required int row,
-  }) {
-    final cache = liftCache;
-    if (cache == null) return target;
-    final prev = cache.rowCursors[row] ?? originX;
-    final next = lyricFollowLiftCursor(
-      target: target,
-      previous: prev,
-      fontSize: fontSize,
-      restoreFromPlayback: cache.restoreCursorFromPlayback,
-    );
-    cache.rowCursors[row] = next;
-    return next;
-  }
-
   double get _opacityFactor => opacity.clamp(0.0, 1.0).toDouble();
 
   Color _applyOpacity(Color color) {
@@ -1921,13 +1904,7 @@ class LyricsLinePainter extends CustomPainter {
             textAlign: blockTextAlign,
           );
           tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-          tp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              preCursorY,
-            ),
-          );
+          tp.paint(canvas, Offset(padding.left, preCursorY));
           preCursorY += tp.height;
           recycleTextPainter(tp);
         } else if (track == LyricLineTrack.romanization &&
@@ -1943,13 +1920,7 @@ class LyricsLinePainter extends CustomPainter {
             textAlign: blockTextAlign,
           );
           tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-          tp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              preCursorY,
-            ),
-          );
+          tp.paint(canvas, Offset(padding.left, preCursorY));
           preCursorY += tp.height;
           recycleTextPainter(tp);
         }
@@ -2220,7 +2191,6 @@ class LyricsLinePainter extends CustomPainter {
         bottom = bottom > wy + lineHeight ? bottom : wy + lineHeight;
       }
 
-      const gapUnits = 0.45;
       double wordReveal(_WordPaintInfo wc) {
         return lyricWrappedWordReveal(
           wordProgress: wc.wordProgress,
@@ -2238,59 +2208,23 @@ class LyricsLinePainter extends CustomPainter {
         }
       }
 
+      // 唱标位置按词内时间比例推进：一个词的推进区间从上一个词的右沿算起，
+      // 词与词之间的空白并入这一段一起走完。原先每进一个词就瞬间吃掉 0.45 个字宽，
+      // 一帧之内唱标跳一格，抬升也跟着抖一下。
+      var highlightR = words.first.first.x;
       double? prevR;
-      double reveal = 0.0;
-      for (int wi = 0; wi < words.length; wi++) {
-        final wc = words[wi];
-        final wp = wc.first.wordProgress.clamp(0.0, 1.0);
-        if (wp <= 0.0) break;
+      for (final wc in words) {
+        if (wc.first.wordProgress <= 0.0) break;
         final wR = wc.last.x + wc.last.width;
-        if (wi > 0 && prevR != null) {
-          reveal += gapUnits;
-        }
-        reveal += wordReveal(wc);
+        final progress = wc.length <= 0
+            ? 1.0
+            : (wordReveal(wc) / wc.length).clamp(0.0, 1.0);
+        final from = prevR ?? wc.first.x;
+        highlightR = from + (wR - from) * progress;
+        if (progress < 1.0) break;
         prevR = wR;
       }
-      if (reveal <= 0.0) {
-        for (final wc in words) {
-          paintWord(wc, dimStyle, wc.hasLift);
-        }
-        continue;
-      }
-
-      double highlightR = words.first.first.x;
-      var rem = reveal;
-      prevR = null;
-      for (int wi = 0; wi < words.length; wi++) {
-        final wc = words[wi];
-        final wp = wc.first.wordProgress.clamp(0.0, 1.0);
-        if (wp <= 0.0) break;
-        final wL = wc.first.x;
-        final wR = wc.last.x + wc.last.width;
-        if (wi > 0 && prevR != null) {
-          if (rem >= gapUnits) {
-            highlightR = wL;
-            rem -= gapUnits;
-          } else {
-            final lp = (rem / gapUnits).clamp(0.0, 1.0);
-            highlightR = prevR + (wL - prevR) * lp;
-            break;
-          }
-        }
-        for (final info in wc.chars) {
-          if (rem >= 1.0) {
-            highlightR = info.x + info.width;
-            rem -= 1.0;
-          } else {
-            final lp = rem.clamp(0.0, 1.0);
-            highlightR = info.x + info.width * lp;
-            rem = 0.0;
-            break;
-          }
-        }
-        if (rem <= 0.0) break;
-        prevR = wR;
-      }
+      if (groupIndex == 0) debugLyricSweepPx = highlightR;
       if (highlightR <= left) {
         for (final wc in words) {
           paintWord(wc, dimStyle, wc.hasLift);
@@ -2332,18 +2266,15 @@ class LyricsLinePainter extends CustomPainter {
         gradientPaint,
       );
 
-      if (isMainVocalActive) {
+      if (isMainVocalActive && config.liftStyle == LyricLiftStyle.cosine) {
         final lineEndX = identical(group, lineGroups.last)
             ? right
             : right + 3.0 * fontSize;
         // 这一视觉行只跟自己的唱标。还没唱到的折行保持原高度。
+        // 唱标位置直接取这一帧的唱标，不做逐帧限速：限速会让抬升依赖帧率，
+        // 掉帧时抬升落后、补帧时追一段，看着就是抖。还没唱到的折行从行首算起。
         final liftGate = liftGateListenable?.value ?? 1.0;
-        final cursorX = _followLiftCursor(
-          clippedHighlightR,
-          fontSize,
-          originX: left,
-          row: groupIndex,
-        );
+        final cursorX = clippedHighlightR;
         for (final wc in words) {
           for (final info in wc.chars) {
             info.yLift = lyricGatedLiftPx(
@@ -2353,7 +2284,6 @@ class LyricsLinePainter extends CustomPainter {
                 lineEndX: lineEndX,
                 fontSize: fontSize,
                 liftPeak: config.liftPeak,
-                lineLeft: left,
               ),
               liftGate,
             );
@@ -2459,13 +2389,7 @@ class LyricsLinePainter extends CustomPainter {
           );
           tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
           debugLyricTranslationY = cursorY;
-          tp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              cursorY,
-            ),
-          );
+          tp.paint(canvas, Offset(padding.left, cursorY));
           cursorY += tp.height;
           recycleTextPainter(tp);
         } else if (track == LyricLineTrack.romanization &&
@@ -2481,13 +2405,7 @@ class LyricsLinePainter extends CustomPainter {
             textAlign: blockTextAlign,
           );
           tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-          tp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              cursorY,
-            ),
-          );
+          tp.paint(canvas, Offset(padding.left, cursorY));
           cursorY += tp.height;
           recycleTextPainter(tp);
         }
@@ -2872,13 +2790,7 @@ class LyricsLinePainter extends CustomPainter {
             textAlign: blockTextAlign,
           );
           tTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-          tTp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              lrcPreY,
-            ),
-          );
+          tTp.paint(canvas, Offset(padding.left, lrcPreY));
           lrcPreY += tTp.height;
           recycleTextPainter(tTp);
         }
@@ -2895,13 +2807,7 @@ class LyricsLinePainter extends CustomPainter {
           textAlign: blockTextAlign,
         );
         rTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-        rTp.paint(
-          canvas,
-          Offset(
-            padding.left,
-            lrcPreY,
-          ),
-        );
+        rTp.paint(canvas, Offset(padding.left, lrcPreY));
         lrcPreY += rTp.height;
         recycleTextPainter(rTp);
       }
@@ -2941,13 +2847,7 @@ class LyricsLinePainter extends CustomPainter {
               textAlign: blockTextAlign,
             );
             tTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-            tTp.paint(
-              canvas,
-              Offset(
-                padding.left,
-                cursorY,
-              ),
-            );
+            tTp.paint(canvas, Offset(padding.left, cursorY));
             cursorY += tTp.height;
             recycleTextPainter(tTp);
             if (transTexts.length > 1) {
@@ -2970,13 +2870,7 @@ class LyricsLinePainter extends CustomPainter {
             textAlign: blockTextAlign,
           );
           rTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-          rTp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              cursorY,
-            ),
-          );
+          rTp.paint(canvas, Offset(padding.left, cursorY));
           cursorY += rTp.height;
           recycleTextPainter(rTp);
         }
@@ -3079,13 +2973,7 @@ class LyricsLinePainter extends CustomPainter {
           textAlign: blockTextAlign,
         );
         tTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-        tTp.paint(
-          canvas,
-          Offset(
-            padding.left,
-            preY,
-          ),
-        );
+        tTp.paint(canvas, Offset(padding.left, preY));
         preY += tTp.height;
         recycleTextPainter(tTp);
       } else if (track == LyricLineTrack.romanization && hasRoman) {
@@ -3100,13 +2988,7 @@ class LyricsLinePainter extends CustomPainter {
           textAlign: blockTextAlign,
         );
         rTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-        rTp.paint(
-          canvas,
-          Offset(
-            padding.left,
-            preY,
-          ),
-        );
+        rTp.paint(canvas, Offset(padding.left, preY));
         preY += rTp.height;
         recycleTextPainter(rTp);
       }
@@ -3142,13 +3024,7 @@ class LyricsLinePainter extends CustomPainter {
             textAlign: blockTextAlign,
           );
           tTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-          tTp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              cursorY,
-            ),
-          );
+          tTp.paint(canvas, Offset(padding.left, cursorY));
           cursorY += tTp.height;
           recycleTextPainter(tTp);
         } else if (track == LyricLineTrack.romanization && hasRoman) {
@@ -3163,13 +3039,7 @@ class LyricsLinePainter extends CustomPainter {
             textAlign: blockTextAlign,
           );
           rTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
-          rTp.paint(
-            canvas,
-            Offset(
-              padding.left,
-              cursorY,
-            ),
-          );
+          rTp.paint(canvas, Offset(padding.left, cursorY));
           cursorY += rTp.height;
           recycleTextPainter(rTp);
         }
