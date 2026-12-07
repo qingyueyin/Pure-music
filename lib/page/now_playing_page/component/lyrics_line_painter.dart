@@ -888,12 +888,10 @@ bool _isKanjiChar(String char) {
 }
 
 /// 标点后断行更自然
-bool _isBreakAfterPunct(String char) =>
-    '、。，．！？；：…‥,;:!?'.contains(char);
+bool _isBreakAfterPunct(String char) => '、。，．！？；：…‥,;:!?'.contains(char);
 
 /// 中文里必须跟后面的词连在一起的虚词，断在其后会拆开词
-const _cjkLeadingChars =
-    '很太更最不没别被把让给在从向对和与跟为就才都也还又再只正刚已将会能要想敢肯是有';
+const _cjkLeadingChars = '很太更最不没别被把让给在从向对和与跟为就才都也还又再只正刚已将会能要想敢肯是有';
 
 /// 中文里必须跟前面的词连在一起的虚词，断在其前会拆开词
 const _cjkTrailingChars = '的了着过们么吗呢吧啊呀哦';
@@ -1090,8 +1088,7 @@ Set<int>? balancedLyricBreaks({
   for (var u = 0; u < n; u++) {
     if (lineWidth > 0) {
       final visual = lineWidth - unitTrail[u - 1];
-      final wordFits =
-          !unitWordStart[u] || visual + unitWordWidth[u] <= limit;
+      final wordFits = !unitWordStart[u] || visual + unitWordWidth[u] <= limit;
       final unitFits =
           visual + unitWidths[u] - (u == n - 1 ? unitTrail[u] : 0.0) <= limit;
       if (!wordFits || !unitFits) {
@@ -1113,10 +1110,7 @@ Set<int>? balancedLyricBreaks({
     lineCount + 1,
     (_) => List<double>.filled(n + 1, inf),
   );
-  final from = List.generate(
-    lineCount + 1,
-    (_) => List<int>.filled(n + 1, -1),
-  );
+  final from = List.generate(lineCount + 1, (_) => List<int>.filled(n + 1, -1));
   cost[0][0] = 0.0;
   for (var line = 1; line <= lineCount; line++) {
     for (var end = line; end <= n; end++) {
@@ -1159,8 +1153,7 @@ class LyricsLinePainter extends CustomPainter {
       params.currentTimeListenable;
   ValueListenable<double>? get backgroundVocalVisibilityListenable =>
       params.backgroundVocalVisibilityListenable;
-  double get blurSigma =>
-      PerfLayers.blur
+  double get blurSigma => PerfLayers.blur
       ? (params.blurSigmaListenable?.value ?? params.blurSigma)
       : 0;
   LyricRenderConfig get config => params.config;
@@ -1226,6 +1219,7 @@ class LyricsLinePainter extends CustomPainter {
     _glyphLayoutCount = 0;
     _glyphHitCount = 0;
   }
+
   // 字位排版缓存：与进度无关，切歌/换宽度/换配置时才重建
   static final _layoutCache = <_LineLayoutKey, _LineCharLayout>{};
   static const _maxLayoutCacheSize = 16;
@@ -1711,8 +1705,7 @@ class LyricsLinePainter extends CustomPainter {
           return hasTranslation &&
               (config.showTranslation || _translationRevealFactor > 0.001);
         case LyricLineTrack.romanization:
-          return hasRoman &&
-              (config.showRoman || _romanRevealFactor > 0.001);
+          return hasRoman && (config.showRoman || _romanRevealFactor > 0.001);
       }
     }).toList();
   }
@@ -2742,8 +2735,7 @@ class LyricsLinePainter extends CustomPainter {
 
     // ── 收集所有翻译文本（含 ┃ 分隔的额外翻译）───────────────────────────
     final transTexts = <String>[];
-    if (lrcLine.translation != null &&
-        lrcLine.translation!.trim().isNotEmpty) {
+    if (lrcLine.translation != null && lrcLine.translation!.trim().isNotEmpty) {
       transTexts.add(lrcLine.translation!);
     }
     for (var i = 1; i < splited.length; i++) {

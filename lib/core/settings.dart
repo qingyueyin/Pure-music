@@ -240,9 +240,7 @@ class AppSettings {
   List<LyricSourceType> onlineLyricSourceOrder = List.of(
     _onlineLyricSourceTypes,
   );
-  Set<LyricSourceType> enabledOnlineLyricSources = {
-    ..._onlineLyricSourceTypes,
-  };
+  Set<LyricSourceType> enabledOnlineLyricSources = {..._onlineLyricSourceTypes};
 
   List<LyricSourceType> get enabledOnlineLyricSourcesInOrder => [
     for (final source in onlineLyricSourceOrder)

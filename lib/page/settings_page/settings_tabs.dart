@@ -3415,9 +3415,7 @@ class _DefaultLyricSourceControlState extends State<DefaultLyricSourceControl> {
   }
 
   Future<void> _setSourceEnabled(LyricSourceType source, bool enabled) async {
-    final sources = Set<LyricSourceType>.of(
-      settings.enabledOnlineLyricSources,
-    );
+    final sources = Set<LyricSourceType>.of(settings.enabledOnlineLyricSources);
     if (enabled) {
       sources.add(source);
     } else {
@@ -3702,7 +3700,11 @@ const _settingsGroups = <String, _SettingsGroupDesc>{
     '播放页背景与配色',
     _AppearancePlayerGroup(),
   ),
-  'lyric-source': _SettingsGroupDesc('歌词来源', '本地与在线歌词的查找顺序', _LyricSourceGroup()),
+  'lyric-source': _SettingsGroupDesc(
+    '歌词来源',
+    '本地与在线歌词的查找顺序',
+    _LyricSourceGroup(),
+  ),
   'lyric-content': _SettingsGroupDesc(
     '歌词内容',
     '歌曲信息、文字转换与换行',
