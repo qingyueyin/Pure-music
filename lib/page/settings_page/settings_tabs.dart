@@ -946,6 +946,41 @@ class _CirclePlaybackCoverSwitchState
   }
 }
 
+class _PauseCoverScaleSwitch extends StatefulWidget {
+  const _PauseCoverScaleSwitch();
+
+  @override
+  State<_PauseCoverScaleSwitch> createState() =>
+      _PauseCoverScaleSwitchState();
+}
+
+class _PauseCoverScaleSwitchState extends State<_PauseCoverScaleSwitch> {
+  final settings = AppSettings.instance;
+
+  Future<void> _setEnabled(bool value) async {
+    setState(() => settings.pauseCoverScale = value);
+    AppSettings.rebuildNotifier.rebuild();
+    final saved = await settings.saveSettings();
+    if (!saved && mounted) {
+      setState(() => settings.pauseCoverScale = !value);
+      AppSettings.rebuildNotifier.rebuild();
+      showTextOnSnackBar('暂停缩放设置保存失败', variant: ToastVariant.error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsTile(
+      description: '暂停时缩放封面',
+      subtitle: settings.pauseCoverScale ? '播放时恢复大小，暂停时缩小封面' : '暂停时封面保持原大小',
+      action: Switch(
+        value: settings.pauseCoverScale,
+        onChanged: _setEnabled,
+      ),
+    );
+  }
+}
+
 class _SpectrumBarMonetSwitch extends StatefulWidget {
   const _SpectrumBarMonetSwitch();
 
@@ -4126,6 +4161,8 @@ class _AppearancePlayerGroup extends StatelessWidget {
         _NowPlayingBackgroundSettings(),
         SizedBox(height: 16.0),
         _CirclePlaybackCoverSwitch(),
+        SizedBox(height: 16.0),
+        _PauseCoverScaleSwitch(),
         SizedBox(height: 16.0),
         _WavyProgressBarSwitch(),
         SizedBox(height: 16.0),

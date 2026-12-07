@@ -300,6 +300,7 @@ class AppSettings {
   bool showSpectrumBar = false;
   bool useMaterialYouForSpectrumBar = false;
   bool circlePlaybackCover = false;
+  bool pauseCoverScale = true;
   TopBarLyricAnimation topBarLyricAnimation = TopBarLyricAnimation.slideUp;
   bool enableCoverColorExtraction = true;
   ThemeColorSource themeColorSource = ThemeColorSource.cover;
@@ -515,6 +516,10 @@ class AppSettings {
     _instance.circlePlaybackCover = normalizedBoolSetting(
       settingsMap['CirclePlaybackCover'],
       defaultValue: false,
+    );
+    _instance.pauseCoverScale = normalizedBoolSetting(
+      settingsMap['PauseCoverScale'],
+      defaultValue: true,
     );
     _instance.globalHotkeysEnabled = normalizedBoolSetting(
       settingsMap['GlobalHotkeysEnabled'],
@@ -1242,6 +1247,7 @@ class AppSettings {
     'AlwaysShowNowPlayingControls': alwaysShowNowPlayingControls,
     'AlwaysShowNowPlayingTransport': alwaysShowNowPlayingTransport,
     'CirclePlaybackCover': circlePlaybackCover,
+    'PauseCoverScale': pauseCoverScale,
     ...encodeHotkeySettings(
       globalEnabled: globalHotkeysEnabled,
       inApp: inAppHotkeys,

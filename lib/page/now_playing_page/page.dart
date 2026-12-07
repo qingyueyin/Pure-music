@@ -2925,8 +2925,10 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
     final active =
         _playerState == PlayerState.playing ||
         _playerState == PlayerState.stalled;
+    // 暂停时缩小封面（圆形/方形都适用），设置里可关闭。
+    final scaleOnPause = AppSettings.instance.pauseCoverScale;
     return SpringProgress(
-      target: active ? 1.0 : _pausedCoverScale,
+      target: !scaleOnPause || active ? 1.0 : _pausedCoverScale,
       spring: MotionSpring.layout,
       child: widget.child,
       builder: (context, scale, child) => AnimatedBuilder(
