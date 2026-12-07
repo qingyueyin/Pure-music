@@ -54,6 +54,7 @@ class _SpectrumBarState extends State<SpectrumBar>
   bool _reduceMotion = false;
   bool _windowFramesEnabled = true;
   bool _backgroundIdle = false;
+  bool _tickerModeEnabled = true;
 
   @override
   void initState() {
@@ -100,7 +101,9 @@ class _SpectrumBarState extends State<SpectrumBar>
     final shouldListen =
         _windowFramesEnabled &&
         !_backgroundIdle &&
-        !_reduceMotion;
+        !_reduceMotion &&
+        _tickerModeEnabled &&
+        PerfLayers.spectrum;
     if (shouldListen) {
       _subscription ??= _playback.spectrumDisplayStream.listen(_onData);
       return;
@@ -112,6 +115,17 @@ class _SpectrumBarState extends State<SpectrumBar>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final tickerModeEnabled = TickerMode.valuesOf(context).enabled;
+    if (tickerModeEnabled != _tickerModeEnabled) {
+      _tickerModeEnabled = tickerModeEnabled;
+      if (!tickerModeEnabled) {
+        _ticker?.stop();
+        _lastTick = Duration.zero;
+        _lastPaint = null;
+        _clearFrameToBaseline();
+      }
+      _syncSpectrumSubscription();
+    }
     final reduce = MediaQuery.disableAnimationsOf(context);
     if (reduce != _reduceMotion) {
       _reduceMotion = reduce;
@@ -141,7 +155,8 @@ class _SpectrumBarState extends State<SpectrumBar>
   }
 
   void _onData(Float32List data) {
-    if (!mounted || !_windowFramesEnabled || data.isEmpty) return;
+    if (!mounted || !_windowFramesEnabled || !_tickerModeEnabled) return;
+    if (data.isEmpty) return;
     if (_frame.values.length != data.length) {
       _frame.values = Float32List(data.length);
       _from = Float32List(data.length);
@@ -197,6 +212,7 @@ class _SpectrumBarState extends State<SpectrumBar>
   }
 
   void _ensureTicker() {
+    if (!_tickerModeEnabled) return;
     final ticker = _ticker ??= createTicker(_onTick);
     if (!ticker.isActive) {
       _lastTick = Duration.zero;
