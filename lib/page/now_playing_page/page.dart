@@ -2690,35 +2690,50 @@ class _ProgressSliderPainter extends CustomPainter {
 
 const _playbackCoverRotationPeriod = Duration(seconds: 24);
 
+/// 圆形封面的角度记忆。
+/// 角度由 ticker 按帧累加，窗口被挡住、调整尺寸时 ticker 会停且不补时间，
+/// 所以它和播放进度本来就不严格同步。组件重建（进/出沉浸模式、页面重开）
+/// 一律接着上一帧的实时角度转；按播放进度重算的话，两种情况一对不上，
+/// 封面就会跳一下。
 class _PlaybackCoverRotationMemory {
   static String? _path;
-  static double _offsetTurns = 0.0;
+  static double _lastTurns = 0.0;
   static int _generation = 0;
+  static bool _initialized = false;
 
   static double initialTurns({
     required String? path,
     required double position,
   }) {
-    final baseTurns = _positionTurns(position);
-    if (_path != path) {
+    if (!_initialized) {
+      // 进程内第一次挂载：角度跟播放位置走，起点随便定，看不出差别
+      _initialized = true;
       _path = path;
-      _offsetTurns = 0.0;
+      _generation++;
+      _lastTurns = _wrapTurns(_positionTurns(position));
+      return _lastTurns;
+    }
+    if (_path != path) {
+      // 切歌：从上一个封面当前角度接着转，不跳回 0
+      _path = path;
       _generation++;
     }
-    return _wrapTurns(baseTurns + _offsetTurns);
+    return _lastTurns;
   }
 
   static int get generation => _generation;
 
-  static void remember({
-    required String path,
-    required double position,
-    required double turns,
-    required int generation,
-  }) {
-    if (_path != path || _generation != generation) return;
+  /// 记录当前角度，供组件重建、切歌时接续
+  static void track({required double turns, required int generation}) {
+    if (generation != _generation) return;
+    _lastTurns = _wrapTurns(turns);
+  }
+
+  /// 同一组件换了曲目时接续当前角度
+  static void adopt({required String? path, required double turns}) {
     _path = path;
-    _offsetTurns = _wrapTurns(turns - _positionTurns(position));
+    _lastTurns = _wrapTurns(turns);
+    _generation++;
   }
 
   static double _positionTurns(double position) {
@@ -2755,6 +2770,8 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   static const _pauseSettleTurns = 0.018;
   // 旋转是慢速装饰动画，30fps 推进即可，不必按屏幕刷新率跑
   static const _rotationTickInterval = Duration(milliseconds: 33);
+  // 窗口调整、后台超过 30 秒会停掉 ticker；恢复后不把停掉的时间一次补进来
+  static const _rotationMaxStep = Duration(milliseconds: 200);
 
   final playback = PlayService.instance.playbackService;
   late final AnimationController _rotationController;
@@ -2770,6 +2787,13 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
       (_playerState == PlayerState.stalled &&
           playback.nowPlayingChangedRecently);
 
+  void _onRotationValueChanged() {
+    _PlaybackCoverRotationMemory.track(
+      turns: _rotationController.value,
+      generation: _rotationMemoryGeneration,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2783,6 +2807,7 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
       duration: _playbackCoverRotationPeriod,
       value: initialTurns,
     );
+    _rotationController.addListener(_onRotationValueChanged);
     _playerState = playback.playerStateNotifier.value;
     playback.playerStateNotifier.addListener(_onPlayerStateChanged);
     _syncRotation(immediate: true);
@@ -2856,9 +2881,10 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   void _onRotationTick(Duration elapsed) {
     final last = _lastRotationTick;
     if (last != null && elapsed - last < _rotationTickInterval) return;
-    final delta = last == null ? Duration.zero : elapsed - last;
+    var delta = last == null ? Duration.zero : elapsed - last;
     _lastRotationTick = elapsed;
     if (delta <= Duration.zero) return;
+    if (delta > _rotationMaxStep) delta = _rotationTickInterval;
     final step =
         delta.inMicroseconds / _playbackCoverRotationPeriod.inMicroseconds;
     _rotationController.value = (_rotationController.value + step) % 1.0;
@@ -2871,28 +2897,23 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
       _syncRotation(immediate: !widget.rotate);
     }
     if (oldWidget.identity != widget.identity) {
-      _stopRotationTicker();
-      _rotationController.stop(canceled: false);
-      _rotationController.value = _PlaybackCoverRotationMemory.initialTurns(
+      // 保留当前角度，新曲目从同一角度继续转，不跳回 0
+      _PlaybackCoverRotationMemory.adopt(
         path: widget.identity,
-        position: playback.position,
+        turns: _rotationController.value,
       );
       _rotationMemoryGeneration = _PlaybackCoverRotationMemory.generation;
+      // 还在播就沿用同一个 ticker：停掉再起会空一帧，切歌看着就是顿一下
+      if (!_rotationCanContinue) {
+        _stopRotationTicker();
+        _rotationController.stop(canceled: false);
+      }
       _syncRotation(immediate: true);
     }
   }
 
   @override
   void dispose() {
-    final nowPlaying = playback.nowPlaying;
-    if (widget.identity != null && nowPlaying?.path == widget.identity) {
-      _PlaybackCoverRotationMemory.remember(
-        path: widget.identity!,
-        position: playback.position,
-        turns: _rotationController.value,
-        generation: _rotationMemoryGeneration,
-      );
-    }
     playback.playerStateNotifier.removeListener(_onPlayerStateChanged);
     _rotationTicker?.dispose();
     _rotationController.dispose();
