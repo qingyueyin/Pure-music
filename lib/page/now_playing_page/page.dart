@@ -3255,40 +3255,46 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
   ) {
     final coverSize = _coverSizeFor(constraints);
     final textWidth = _textWidthFor(constraints, coverSize);
-    return AnimatedSwitcher(
-      duration: _coverSwitchDuration,
-      switchInCurve: Curves.easeOutQuart,
-      switchOutCurve: Curves.easeInQuart,
-      transitionBuilder: _coverTransition,
-      child: Container(
-        key: ValueKey(nowPlayingPath ?? 'now_playing_none'),
-        alignment: Alignment.center,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            _coverBox(scheme, nowPlayingPath, coverSize, heroEnabled),
-            const SizedBox(height: 24.0),
-            const ConcertActLabel(),
-            _infoText(
-              nowPlaying == null ? 'Pure Music' : nowPlaying.title,
-              scheme.onSurface,
-              24,
-              FontWeight.bold,
-              textWidth,
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        // 封面不进切歌的淡入滑动层：那一层会整块重建，旋转体跟着从头起步，看起来就是卡一下
+        _coverBox(scheme, nowPlayingPath, coverSize, heroEnabled),
+        const SizedBox(height: 24.0),
+        AnimatedSwitcher(
+          duration: _coverSwitchDuration,
+          switchInCurve: Curves.easeOutQuart,
+          switchOutCurve: Curves.easeInQuart,
+          transitionBuilder: _coverTransition,
+          child: Container(
+            key: ValueKey(nowPlayingPath ?? 'now_playing_none'),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const ConcertActLabel(),
+                _infoText(
+                  nowPlaying == null ? 'Pure Music' : nowPlaying.title,
+                  scheme.onSurface,
+                  24,
+                  FontWeight.bold,
+                  textWidth,
+                ),
+                const SizedBox(height: 8),
+                _infoText(
+                  nowPlaying == null ? 'Enjoy Music' : nowPlaying.artist,
+                  scheme.onSurface.withValues(alpha: 0.7),
+                  16,
+                  FontWeight.normal,
+                  textWidth,
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            _infoText(
-              nowPlaying == null ? 'Enjoy Music' : nowPlaying.artist,
-              scheme.onSurface.withValues(alpha: 0.7),
-              16,
-              FontWeight.normal,
-              textWidth,
-            ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 
@@ -3322,19 +3328,22 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
     return SizedBox(
       width: coverSize,
       height: coverSize,
-      child: heroEnabled && nowPlayingPath != null
-          ? Hero(
-              tag: nowPlayingPath,
-              curve: AppSettings.instance.enableNowPlayingOpenMotion
-                  ? nowPlayingOpenCurve
-                  : Curves.fastOutSlowIn,
-              reverseCurve: AppSettings.instance.enableNowPlayingOpenMotion
-                  ? nowPlayingCloseCurve
-                  : Curves.fastOutSlowIn.flipped,
-              flightShuttleBuilder: _coverHeroFlight,
-              child: motion,
-            )
-          : motion,
+      // Hero 常驻、用 HeroMode 开关飞行：切歌后 220ms 标志位会翻，
+      // 若那时才插入 Hero，旋转组件会被整棵重建，封面会顿一拍。
+      child: HeroMode(
+        enabled: heroEnabled && nowPlayingPath != null,
+        child: Hero(
+          tag: nowPlayingPath ?? 'now_playing_none',
+          curve: AppSettings.instance.enableNowPlayingOpenMotion
+              ? nowPlayingOpenCurve
+              : Curves.fastOutSlowIn,
+          reverseCurve: AppSettings.instance.enableNowPlayingOpenMotion
+              ? nowPlayingCloseCurve
+              : Curves.fastOutSlowIn.flipped,
+          flightShuttleBuilder: _coverHeroFlight,
+          child: motion,
+        ),
+      ),
     );
   }
 
@@ -3394,23 +3403,68 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
             _immediateCoverPath == nowPlayingPath
         ? _cachedImmediateCoverImage
         : null;
-    final image = currentCover == null && fallbackCover == null
-        ? ColoredBox(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.28),
-            child: Center(child: placeholder),
-          )
-        : Image(
-            image: currentCover ?? fallbackCover!,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            filterQuality: _routeReady
-                ? FilterQuality.high
-                : FilterQuality.medium,
-            errorBuilder: (_, _, _) =>
-                FittedBox(fit: BoxFit.contain, child: placeholder),
-          );
+    final Widget image;
+    if (currentCover != null) {
+      image = _coverBitmap(
+        key: ValueKey('cover_hi_${nowPlayingPath ?? ''}'),
+        provider: currentCover,
+        placeholder: placeholder,
+        quality: _routeReady ? FilterQuality.high : FilterQuality.medium,
+      );
+    } else if (fallbackCover != null) {
+      // 48px 缩略图只是过渡：先顶着，高清图到了淡入盖住它。
+      image = _coverBitmap(
+        key: ValueKey('cover_lo_${nowPlayingPath ?? ''}'),
+        provider: fallbackCover,
+        placeholder: placeholder,
+        quality: FilterQuality.medium,
+      );
+    } else {
+      image = ColoredBox(
+        key: ValueKey('cover_empty_${nowPlayingPath ?? ''}'),
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.28),
+        child: Center(child: placeholder),
+      );
+    }
     if (!framed) return image;
-    return _PlaybackCoverFrame(scheme: scheme, child: image);
+    // 旧的图留在下面保持不透明，只让新的图淡入：低清换高清是「慢慢变清楚」，
+    // 不是「啪」一下换图；切歌时也不会中途整体发灰。
+    return _PlaybackCoverFrame(
+      scheme: scheme,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        // 默认的 Stack 给子项松约束，低清缩略图会按 48×48 的原始尺寸画在中间
+        // （看着就是「一张小图」），高清图再来才撑满。这里强制每层都撑满。
+        layoutBuilder: (currentChild, previousChildren) => Stack(
+          fit: StackFit.expand,
+          children: [...previousChildren, ?currentChild],
+        ),
+        transitionBuilder: (child, animation) =>
+            animation.status == AnimationStatus.reverse
+            ? child
+            : FadeTransition(opacity: animation, child: child),
+        child: image,
+      ),
+    );
+  }
+
+  Widget _coverBitmap({
+    required Key key,
+    required ImageProvider<Object> provider,
+    required Widget placeholder,
+    required FilterQuality quality,
+  }) {
+    return Image(
+      key: key,
+      image: provider,
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+      filterQuality: quality,
+      errorBuilder: (_, _, _) =>
+          FittedBox(fit: BoxFit.contain, child: placeholder),
+    );
   }
 
   Widget _infoText(
