@@ -3826,6 +3826,7 @@ void syncDesktopLyricConfig(BuildContext context) {
         : 1,
     showNowPlayingInfo: settings.desktopShowNowPlayingInfo,
     autoHideSongInfo: settings.desktopAutoHideSongInfo,
+    showNextSongPreview: settings.desktopShowNextSongPreview,
     hideOnPause: settings.desktopHideOnPause,
     lyricTextAlign: showDoubleLine && settings.desktopLyricTextAlign == 3
         ? 3
@@ -4638,6 +4639,16 @@ class _DesktopBasicGroupState extends State<_DesktopBasicGroup>
             ),
           ),
           const SizedBox(height: 16),
+          SettingsTile(
+            description: '下一首预告',
+            subtitle: '唱完前 5 秒显示下一首',
+            action: Switch(
+              value: settings.desktopShowNextSongPreview,
+              onChanged: (v) => updateDesktopLyricConfig(
+                () => settings.desktopShowNextSongPreview = v,
+              ),
+            ),
+          ),
         ],
       ],
     );

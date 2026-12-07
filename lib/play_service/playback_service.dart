@@ -718,6 +718,15 @@ class PlaybackService extends ChangeNotifier {
   ValueNotifier<Audio?> get nowPlayingNotifier => _nowPlaying;
   Audio? get nowPlaying => _nowPlaying.value;
 
+  /// 按当前播放模式将要播放的下一首（与自动切歌、gapless 用同一套索引）。
+  Audio? get upcomingAudio {
+    final index = _automaticNextIndex();
+    if (index == null) return null;
+    final items = _playlist.value;
+    if (items.isEmpty) return null;
+    return items[index];
+  }
+
   int? _playlistIndex;
   int get playlistIndex => _playlistIndex ?? 0;
 
