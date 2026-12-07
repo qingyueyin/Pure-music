@@ -348,24 +348,28 @@ final class SmartTransitionCoordinator {
     );
     _lastNativeSnapshot = snapshot;
     final state = snapshot['state'] as String? ?? 'missing';
-    if (_hasStarted(state)) {
+    if (state == 'completed') {
+      _complete(pending, snapshot, prepareNext: false);
+      return pending.committed;
+    }
+    if (_hasStarted(state) || _nativeStarted(snapshot)) {
       _commitStarted(pending, snapshot);
+      if (!pending.committed) {
+        _player.forceAdoptSmartTransition(pending.transitionId);
+      }
+      _player.completeSmartTransition(pending.transitionId);
     } else {
       _player.discardSmartTransition(
         pending.transitionId,
         incomingReleasedByNative: true,
       );
     }
-    if (state == 'completed') {
-      _complete(pending, snapshot, prepareNext: false);
-    } else {
-      native.acknowledgeNativeSmartTransition(
-        transitionId: BigInt.from(pending.transitionId),
-      );
-      pending.terminal = true;
-      _pending = null;
-      _state = state;
-    }
+    native.acknowledgeNativeSmartTransition(
+      transitionId: BigInt.from(pending.transitionId),
+    );
+    pending.terminal = true;
+    _pending = null;
+    _state = state;
     return pending.committed;
   }
 
@@ -736,6 +740,11 @@ final class SmartTransitionCoordinator {
         'snapshot': jsonEncode(snapshot),
       },
     );
+    _player.releaseLateSmartTransition(
+      transitionId,
+      nativeStarted: _nativeStarted(snapshot),
+      incomingReleasedByNative: true,
+    );
     native.acknowledgeNativeSmartTransition(
       transitionId: BigInt.from(transitionId),
     );
@@ -763,9 +772,19 @@ final class SmartTransitionCoordinator {
     if (state == 'completed') {
       _complete(pending, snapshot, prepareNext: true);
     } else if (state == 'failed' || state == 'cancelled') {
+      final nativeStarted = _nativeStarted(snapshot);
+      if (nativeStarted) {
+        if (!pending.committed) {
+          _commitStarted(pending, snapshot);
+          if (!pending.committed) {
+            _player.forceAdoptSmartTransition(pending.transitionId);
+          }
+        }
+        _player.completeSmartTransition(pending.transitionId);
+      }
       _player.discardSmartTransition(
         pending.transitionId,
-        incomingReleasedByNative: true,
+        incomingReleasedByNative: !nativeStarted,
       );
       native.acknowledgeNativeSmartTransition(
         transitionId: BigInt.from(pending.transitionId),
@@ -835,7 +854,12 @@ final class SmartTransitionCoordinator {
         'committed': pending.committed,
       },
     );
-    if (!pending.committed) _commitStarted(pending, snapshot);
+    if (!pending.committed) {
+      _commitStarted(pending, snapshot);
+      if (!pending.committed) {
+        _player.forceAdoptSmartTransition(pending.transitionId);
+      }
+    }
     _player.completeSmartTransition(pending.transitionId);
     native.acknowledgeNativeSmartTransition(
       transitionId: BigInt.from(pending.transitionId),
@@ -973,8 +997,7 @@ final class SmartTransitionCoordinator {
     );
     _lastNativeSnapshot = snapshot;
     final state = snapshot['state'] as String? ?? 'missing';
-    if (_hasStarted(state)) {
-      _commitStarted(pending, snapshot);
+    if (_hasStarted(state) || _nativeStarted(snapshot)) {
       _complete(pending, snapshot, prepareNext: false);
       return true;
     }
@@ -1005,6 +1028,9 @@ final class SmartTransitionCoordinator {
 
   bool _hasStarted(String state) =>
       state == 'started' || state == 'completing' || state == 'completed';
+
+  bool _nativeStarted(Map<String, Object?> snapshot) =>
+      snapshot['outgoingDetached'] == true || snapshot['adopted'] == true;
 
   Map<String, Object?> _decodeMap(String value) {
     final decoded = jsonDecode(value);

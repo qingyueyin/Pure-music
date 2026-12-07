@@ -2841,7 +2841,10 @@ class BassPlayer {
     // 重新预备前先还掉上一份源，否则每次预备都漏一条解码流。
     final previousPreparation = _smartPreparation;
     if (previousPreparation != null &&
-        previousPreparation.transitionId != transitionId) {
+        previousPreparation.transitionId == transitionId) {
+      return previousPreparation;
+    }
+    if (previousPreparation != null) {
       if (!_smartIncomingNativeOwned) {
         _bass.BASS_StreamFree(previousPreparation.incomingHandle);
       }
@@ -2896,13 +2899,34 @@ class BassPlayer {
     if (preparation == null || preparation.transitionId != transitionId) {
       return null;
     }
+    _takeOverSmartPreparation(preparation);
+    return GaplessTransition(
+      id: transitionId,
+      path: preparation.path,
+      replayGainDb: preparation.replayGainDb,
+    );
+  }
+
+  /// native 已开始过渡、但 Dart 侧还没接管时，强制接管 incoming。
+  /// 取消/失败路径必须接管，否则没有句柄释放已经脱离混音器的旧流。
+  bool forceAdoptSmartTransition(int transitionId) {
+    if (_activeSmartTransitionId == transitionId) return true;
+    final preparation = _smartPreparation;
+    if (preparation == null || preparation.transitionId != transitionId) {
+      return false;
+    }
+    _takeOverSmartPreparation(preparation);
+    return true;
+  }
+
+  void _takeOverSmartPreparation(SmartTransitionPreparation preparation) {
     _smartOutgoingPath = _fPath;
     _fstream = preparation.incomingHandle;
     _fPath = preparation.path;
     _cachedLengthSeconds = preparation.lengthSeconds;
     _replayGainDb = preparation.replayGainDb;
     _smartOutgoingStream = preparation.outgoingHandle;
-    _activeSmartTransitionId = transitionId;
+    _activeSmartTransitionId = preparation.transitionId;
     _activeGaplessTransitionId = null;
     _smartPreparation = null;
     _smartIncomingNativeOwned = false;
@@ -2910,11 +2934,6 @@ class BassPlayer {
     _resetSpectrumSmoothing();
     _emitPositionSnapshot();
     _publishAudioFiles();
-    return GaplessTransition(
-      id: transitionId,
-      path: preparation.path,
-      replayGainDb: preparation.replayGainDb,
-    );
   }
 
   void completeSmartTransition(int transitionId) {
@@ -2923,11 +2942,34 @@ class BassPlayer {
     _smartOutgoingStream = null;
     _activeSmartTransitionId = null;
     if (outgoing != null && outgoing != _fstream) {
+      _bassMix?.channelRemove(outgoing);
       _bass.BASS_ChannelStop(outgoing);
       _bass.BASS_StreamFree(outgoing);
     }
     _smartOutgoingPath = null;
     _publishAudioFiles();
+  }
+
+  /// 处理 Dart 侧已错过事件的终止通知；只释放仍然属于该过渡的句柄。
+  void releaseLateSmartTransition(
+    int transitionId, {
+    required bool nativeStarted,
+    required bool incomingReleasedByNative,
+  }) {
+    if (_activeSmartTransitionId == transitionId) {
+      completeSmartTransition(transitionId);
+      return;
+    }
+    if (_smartPreparation?.transitionId != transitionId) return;
+    if (nativeStarted) {
+      forceAdoptSmartTransition(transitionId);
+      completeSmartTransition(transitionId);
+      return;
+    }
+    discardSmartTransition(
+      transitionId,
+      incomingReleasedByNative: incomingReleasedByNative,
+    );
   }
 
   ({int mixer, List<int> sources})? _detachGaplessMixer() {
@@ -2960,6 +3002,11 @@ class BassPlayer {
     _queuedTransitionId = null;
     _queuedTransitionMode = null;
     _activeGaplessTransitionId = null;
+    _smartPreparation = null;
+    _smartIncomingNativeOwned = false;
+    _activeSmartTransitionId = null;
+    _smartOutgoingStream = null;
+    _smartOutgoingPath = null;
     _fstream = null;
     _eqChannel = null;
     _bfxEqHandle = 0;
