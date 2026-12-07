@@ -202,7 +202,7 @@ bool lyricLineEffectsNeedFrame({
         nowMs: nowMs,
         wordStartMs: start,
         wordDurationSec: durationMs / 1000.0,
-        syllableCount: lyricSungUnitCount(word.content).clamp(1, 64),
+        syllableCount: max(1, lyricSungUnitCount(word.content)),
         softLift: lyricUsesSoftLift(word.content),
         liftPeak: liftPeak,
       )) {
@@ -250,26 +250,21 @@ bool lyricUsesSoftLift(String text) {
   return false;
 }
 
-double lyricDurationLiftSpring(double tSec, double wordDurationSec) {
+/// 参考 Flamingo 歌词引擎的软弹簧：m=0.9 / k=90 / c=15（ζ≈0.833）。
+/// 0.15s 过半、0.31s 到 90%、0.40s 到 98%，峰值速度约 8px/s（2px 幅度）；
+/// 原来的 120–280ms 临界阻尼快 4 倍，看起来像抽一下。
+double lyricLiftSpring(double tSec) {
   if (tSec <= 0) return 0;
-  final d = wordDurationSec < 0.001
-      ? 0.001
-      : (wordDurationSec > 3.0 ? 3.0 : wordDurationSec);
-  final w = 2 * pi / d;
-  final value = 1 - (1 + w * tSec) * exp(-w * tSec);
-  return value >= 1 - lyricLiftSettleEpsilon ? 1.0 : value;
-}
-
-double lyricSoftLiftSpring(double tSec) {
-  if (tSec <= 0) return 0;
-  const stiffness = 14.0;
-  const damping = 7.0;
-  final omega0 = sqrt(stiffness);
-  final zeta = damping / (2 * omega0);
-  final wd = omega0 * sqrt(1 - zeta * zeta);
+  const mass = 0.9;
+  const stiffness = 90.0;
+  const damping = 15.0;
+  final omega0 = sqrt(stiffness / mass);
+  final zeta = damping / (2 * sqrt(stiffness * mass));
+  final omegaD = omega0 * sqrt(1 - zeta * zeta);
   final decay = exp(-zeta * omega0 * tSec);
-  final b = -zeta * omega0 / wd;
-  final value = 1 + decay * (-cos(wd * tSec) + b * sin(wd * tSec));
+  final cosPart = cos(omegaD * tSec);
+  final sinPart = sin(omegaD * tSec);
+  final value = 1 - decay * (cosPart + zeta * omega0 / omegaD * sinPart);
   return value >= 1 - lyricLiftSettleEpsilon ? 1.0 : value;
 }
 
@@ -286,10 +281,9 @@ double lyricVerticalCharLiftPx({
   final n = syllableCount < 1 ? 1 : syllableCount;
   final d = wordDurationSec <= 0 ? 0.001 : wordDurationSec;
   final step = d / n * (softLift ? 0.8 : 0.4);
-  final tSec = (nowMs - wordStartMs) / 1000.0 - (syllableIndex + 1) * step;
-  final spring = softLift
-      ? lyricSoftLiftSpring(tSec)
-      : lyricDurationLiftSpring(tSec, d);
+  // 每个单位从自己那一拍开始升，不再等上一拍走完。
+  final tSec = (nowMs - wordStartMs) / 1000.0 - syllableIndex * step;
+  final spring = lyricLiftSpring(tSec);
   return -spring * liftPeak;
 }
 
@@ -301,14 +295,13 @@ double lyricCosineLiftPx({
   required double lineEndX,
   required double fontSize,
   required double liftPeak,
-  double? lineLeft,
 }) {
   final windowPx = lyricLiftWindowFonts * fontSize;
   final lead = windowPx / 2;
-  // 行首没有窗口前的那段距离。不把起点夹到行左边，第一个字会从曲线最陡处弹起。
-  final rampStart = lineLeft == null
-      ? charCenter - lead
-      : (lineLeft > charCenter - lead ? lineLeft : charCenter - lead);
+  // 每个字按自己的窗口走。原先把 ramp 起点夹到行左边，行首前 1.5 个字
+  // 会被夹成同一相位，第一个字和后面的字一起抬，看着不像余弦；行首的
+  // 首个字在自己的窗口里从 0 起，最多多抬半幅。
+  final rampStart = charCenter - lead;
   final u = 1 - (cursorX - rampStart) / windowPx;
   final remaining = lineEndX - cursorX;
   final q = remaining < windowPx / 2
@@ -324,29 +317,9 @@ double lyricCosineLiftPx({
   return -(factor * maxLift);
 }
 
-@visibleForTesting
-double lyricFollowLiftCursor({
-  required double target,
-  required double previous,
-  required double fontSize,
-  required bool restoreFromPlayback,
-}) {
-  if (restoreFromPlayback) return target;
-  final limit = fontSize * 0.45;
-  return previous + (target - previous).clamp(-limit, limit);
-}
-
 class LyricCharLiftCache {
   List<double> values = const [];
   List<double> effectProgress = const [];
-  double? cursor;
-  final Map<int, double> rowCursors = {};
-  bool restoreCursorFromPlayback = false;
-
-  void resetCursor() {
-    cursor = null;
-    rowCursors.clear();
-  }
 }
 
 double lyricHighlightTimeMs({
@@ -3559,6 +3532,9 @@ class LyricsLinePainter extends CustomPainter {
       _effectiveCurrentTimeMs,
     );
     final realTimeMs = _effectiveCurrentTimeMs;
+    final verticalLift =
+        isMainVocalActive && config.liftStyle == LyricLiftStyle.vertical;
+    final liftGate = liftGateListenable?.value ?? 1.0;
     var i = 0;
     while (i < charInfos.length) {
       final wordIndex = charInfos[i].wordIndex;
@@ -3582,6 +3558,14 @@ class LyricsLinePainter extends CustomPainter {
       );
       final wordEffect = effectFor(wordIndex, wordDurationSec);
       final totalChars = layout.wordTotalChars[wordIndex];
+      // 上抬按“演唱单位”算：汉字/假名/谚文各一个，连续拉丁字母合成一个。
+      // 按字符数算的话，英文一个词里的每个字母都会各自起一根弹簧，
+      // 字母之间只差几十毫秒，整行看起来一直在抖。
+      final syllableCount = max(1, lyricSungUnitCount(word.content));
+      final softLift = lyricUsesSoftLift(word.content);
+      double? prevNonPunctLift;
+      var liftUnit = -1;
+      var inLatinRun = false;
       double? prevNonPunctProgress;
       double? prevNonPunctEffect;
       for (var k = i; k < end; k++) {
@@ -3623,7 +3607,43 @@ class LyricsLinePainter extends CustomPainter {
         info.charProgress = charProgress;
         info.wordProgress = wordProgress;
         info.effectProgress = effectProgress;
-        info.yLift = 0.0;
+        if (verticalLift) {
+          if (!isPunctuation) {
+            if (_isCjkSungSyllable(info.char)) {
+              inLatinRun = false;
+              liftUnit++;
+            } else if (_isLatinLetter(info.char)) {
+              if (!inLatinRun) liftUnit++;
+              inLatinRun = true;
+            } else if (inLatinRun && _continuesLatinWord(info.char)) {
+              // 拉丁词里的连字符，留在同一个演唱单位里
+            } else {
+              inLatinRun = false;
+            }
+          }
+          if (isPunctuation && prevNonPunctLift != null) {
+            info.yLift = prevNonPunctLift;
+          } else {
+            final unit = liftUnit < 0 ? 0 : liftUnit;
+            info.yLift = lyricGatedLiftPx(
+              lyricVerticalCharLiftPx(
+                nowMs: currentTimeMs,
+                wordStartMs: wordStartMs,
+                wordDurationSec: wordDurationSec,
+                syllableIndex: unit,
+                syllableCount: syllableCount,
+                softLift: softLift,
+                liftPeak: config.liftPeak,
+              ),
+              liftGate,
+            );
+            if (!isPunctuation) {
+              prevNonPunctLift = info.yLift;
+            }
+          }
+        } else {
+          info.yLift = 0.0;
+        }
       }
       i = end;
     }

@@ -373,7 +373,6 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
         )
         ? 1.0
         : 0.0;
-    _liftCache.restoreCursorFromPlayback = widget.distance == 0;
     _liftGateController = AnimationController.unbounded(vsync: this);
     _liftGateController.value = 1.0;
     _opacityTarget = _targetOpacity();
@@ -972,12 +971,10 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
         // 门保持开着，上抬从行首跟上唱标，不要等放大结束再整段弹上去。
         _liftGateController.stop();
         _liftGateController.value = 1;
-        _liftCache.resetCursor();
         if (!widget.usesAuthoredTiming || authoredFloatAfterScale) {
           _animateFloat(ignoreStaggerDelay: true);
         }
       } else {
-        _liftCache.resetCursor();
         if (!widget.usesAuthoredTiming) _animateFloat();
       }
       _cachedPainter = null;
@@ -1003,7 +1000,6 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
       _cachedPainter = null;
       _liftCache.values = const [];
       _liftCache.effectProgress = const [];
-      _liftCache.resetCursor();
       _clearHeightCache();
       _frozenHeight = null;
       _pendingSeekMs = null;
