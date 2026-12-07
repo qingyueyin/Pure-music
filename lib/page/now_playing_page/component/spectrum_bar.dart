@@ -292,6 +292,18 @@ class _SpectrumBarsPainter extends CustomPainter {
   static const _maxAlpha = 0.68;
 
   final Paint _barPaint = Paint()..isAntiAlias = true;
+  // 每帧 64 根柱的高度和透明度档位；预分配，绘制中不再建对象。
+  final Float32List _barHeights = Float32List(_barCount);
+  final Uint8List _barLevels = Uint8List(_barCount);
+  // 12 档透明度颜色只在建 painter 时算一次，每帧只换 Paint.color。
+  late final List<Color> _levelColors = List<Color>.generate(_alphaLevels, (
+    level,
+  ) {
+    final t = level / (_alphaLevels - 1);
+    return color.withValues(
+      alpha: _minAlpha + (_maxAlpha - _minAlpha) * t,
+    );
+  }, growable: false);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -307,40 +319,42 @@ class _SpectrumBarsPainter extends CustomPainter {
     if (maxHeight <= _minBar) return;
     final radius = Radius.circular(barWidth > 4.0 ? 2.0 : barWidth / 2);
     final inset = (slot - barWidth) / 2;
-    final paths = List<Path?>.filled(_alphaLevels, null);
     // rawValue^0.9 查表：0.001 精度内曲线无肉眼差，30fps 下省每柱一次 pow
     for (var i = 0; i < count; i++) {
       final sourceIndex = count == sourceCount
           ? i
           : (i * sourceCount ~/ count).clamp(0, sourceCount - 1);
-      final rawValue = values[sourceIndex].clamp(0.0, 1.0).toDouble();
-      final value =
-          (_curveTable[(rawValue * 1000).round()] * _visualGain)
-              .clamp(0.0, 1.0)
-              .toDouble();
-      final barHeight = _minBar + (maxHeight - _minBar) * value;
-      final level = (value * (_alphaLevels - 1)).round();
-      final path = paths[level] ??= Path();
-      path.addRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(
-            i * slot + inset,
-            size.height - barHeight,
-            barWidth,
-            barHeight,
-          ),
-          radius,
-        ),
-      );
+      final raw = values[sourceIndex];
+      final rawValue = raw <= 0.0
+          ? 0.0
+          : raw >= 1.0
+          ? 1.0
+          : raw;
+      var value = _curveTable[(rawValue * 1000).round()] * _visualGain;
+      if (value > 1.0) value = 1.0;
+      _barHeights[i] = _minBar + (maxHeight - _minBar) * value;
+      _barLevels[i] = (value * (_alphaLevels - 1)).round();
     }
+    // 直接 drawRRect，不用 Path：每帧 12 个 SkPath 是原生分配，回收依赖
+    // GC finalizer，滞后时表现为 private 持续上涨（实测 +13.4MB/min）。
     for (var level = 0; level < _alphaLevels; level++) {
-      final path = paths[level];
-      if (path == null) continue;
-      final value = level / (_alphaLevels - 1);
-      _barPaint.color = color.withValues(
-        alpha: _minAlpha + (_maxAlpha - _minAlpha) * value,
-      );
-      canvas.drawPath(path, _barPaint);
+      _barPaint.color = _levelColors[level];
+      for (var i = 0; i < count; i++) {
+        if (_barLevels[i] != level) continue;
+        final barHeight = _barHeights[i];
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(
+              i * slot + inset,
+              size.height - barHeight,
+              barWidth,
+              barHeight,
+            ),
+            radius,
+          ),
+          _barPaint,
+        );
+      }
     }
   }
 
