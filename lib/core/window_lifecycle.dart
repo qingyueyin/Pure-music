@@ -76,6 +76,14 @@ class WindowLifecycleService with WindowListener, TrayListener {
       if (minimized != _lastWatchdogMinimized) {
         _lastWatchdogMinimized = minimized;
         log.window.info('legacy', '[focus] watchdog minimized=$minimized');
+        // 最小化事件偶尔漏发，门闩会停在可见，窗口看不见还在满帧画。
+        // 看门狗以系统真实状态为准，进入/离开最小化都补一次门闩和隐藏清理。
+        gate.setWindowMinimized(minimized);
+        if (minimized) {
+          MemoryMonitorService.instance.trimWindowMinimized();
+        } else {
+          MemoryMonitorService.instance.stopHiddenTrim();
+        }
       }
       if (minimized) return;
       final focused = await windowManager.isFocused();
