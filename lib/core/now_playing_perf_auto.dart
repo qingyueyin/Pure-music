@@ -8,6 +8,7 @@ import 'package:pure_music/core/immersive.dart';
 import 'package:pure_music/core/now_playing_perf_probe.dart';
 import 'package:pure_music/core/paths.dart' as app_paths;
 import 'package:pure_music/core/perf_probe.dart';
+import 'package:pure_music/core/settings.dart';
 import 'package:pure_music/core/utils.dart';
 import 'package:pure_music/core/window_lifecycle.dart';
 import 'package:pure_music/library/audio_library.dart';
@@ -85,6 +86,29 @@ class NowPlayingPerfAuto {
             await _hold(int.parse(parts[1]));
             await windowManager.setFullScreen(false);
             await _hold(1);
+          // desktoplyric:<1/0>：开/关桌面歌词窗口，等窗口起来再继续
+          case 'desktoplyric':
+            final enable = parts.length > 1 && parts[1] == '1';
+            final service = PlayService.instance.desktopLyricService;
+            if (enable) {
+              await service.startDesktopLyric();
+            } else {
+              await service.killDesktopLyric();
+            }
+            await _hold(2);
+          // spectrum:<1/0>：运行中切频谱条，用来做同进程 A/B
+          // （不重启 exe、不换二进制，组间漂移才消得掉）。
+          case 'spectrum':
+            final enable = parts.length > 1 && parts[1] == '1';
+            final settings = AppSettings.instance;
+            settings.showSpectrumBar = enable;
+            AppSettings.rebuildNotifier.rebuild();
+            final saved = await settings.saveSettings();
+            log.app.info(
+              'legacy',
+              '[perf] spectrum=$enable saved=$saved',
+            );
+            await _hold(2);
           case 'report':
             NowPlayingPerfProbe.instance.writeReportIfRequested();
             PerfProbe.writeReportIfRequested(full: true);
