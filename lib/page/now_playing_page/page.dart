@@ -1265,6 +1265,7 @@ class _NowPlayingVolDspSliderState extends State<_NowPlayingVolDspSlider> {
     };
     playbackService.nowPlayingNotifier.addListener(_nowPlayingListener);
     systemVolumeService.ensureBound();
+    systemVolumeService.setUiVisible(true);
     dragSystemVol.value = systemVolumeService.volume.value;
     _systemVolValueListener = () {
       if (!mounted || isSystemDragging) return;
@@ -1301,6 +1302,7 @@ class _NowPlayingVolDspSliderState extends State<_NowPlayingVolDspSlider> {
     _systemIndicatorTimer?.cancel();
     playbackService.nowPlayingNotifier.removeListener(_nowPlayingListener);
     systemVolumeService.volume.removeListener(_systemVolValueListener);
+    systemVolumeService.setUiVisible(false);
     super.dispose();
   }
 

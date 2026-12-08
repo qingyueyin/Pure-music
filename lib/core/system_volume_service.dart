@@ -23,6 +23,7 @@ class SystemVolumeService {
 
   Timer? _windowsPollTimer;
   bool _windowsPollBusy = false;
+  bool _uiVisible = false;
   bool _windowsVolumeReread = false;
   int _windowsPollEpoch = 0;
   void Function()? _windowFramesListener;
@@ -55,7 +56,7 @@ class SystemVolumeService {
   void _syncWindowsVolumePoll() {
     if (_disposed) return;
     _windowsPollEpoch++;
-    if (!WindowRenderGate.instance.framesEnabled.value) {
+    if (!_uiVisible || !WindowRenderGate.instance.framesEnabled.value) {
       _windowsPollTimer?.cancel();
       _windowsPollTimer = null;
       return;
@@ -70,6 +71,7 @@ class SystemVolumeService {
 
   Future<void> _readWindowsVolumeNow(int epoch) async {
     if (_disposed ||
+        !_uiVisible ||
         epoch != _windowsPollEpoch ||
         _windowsPollBusy ||
         !WindowRenderGate.instance.framesEnabled.value) {
@@ -135,15 +137,28 @@ class SystemVolumeService {
   }
 
   void _startWindowsPoll() {
+    if (!_uiVisible || !WindowRenderGate.instance.framesEnabled.value) {
+      _windowsPollTimer?.cancel();
+      _windowsPollTimer = null;
+      return;
+    }
     _windowsPollTimer?.cancel();
     _windowsPollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       unawaited(_readWindowsVolumeNow(_windowsPollEpoch));
     });
   }
 
+  /// 只有播放页可见时才需要跟随系统音量；切走就停，回来先补读一次。
+  void setUiVisible(bool visible) {
+    if (_disposed || _uiVisible == visible) return;
+    _uiVisible = visible;
+    if (Platform.isWindows) _syncWindowsVolumePoll();
+  }
+
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _uiVisible = false;
     final windowFramesListener = _windowFramesListener;
     if (windowFramesListener != null) {
       WindowRenderGate.instance.framesEnabled.removeListener(
