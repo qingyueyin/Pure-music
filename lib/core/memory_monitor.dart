@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:pure_music/core/cache.dart';
 import 'package:pure_music/core/utils.dart';
@@ -12,6 +13,7 @@ import 'package:pure_music/native/bass/bass_player.dart';
 import 'package:pure_music/page/now_playing_page/component/lyrics_line_painter.dart';
 import 'package:pure_music/page/now_playing_page/component/lyrics_line_widget.dart';
 import 'package:pure_music/play_service/play_service.dart';
+import 'package:win32/win32.dart' as win32;
 import 'package:window_manager/window_manager.dart';
 
 /// 托盘整段时间都保持工作集上限。窗口打开后才放开。
@@ -48,8 +50,12 @@ class MemoryMonitorService {
   bool _hiddenWatchdogBusy = false;
   int _hiddenTrimTicks = 0;
   int _hiddenEpoch = 0;
+  /// 最小化后的深度清理只装一次；看门狗每 5 秒复查，不能反复重置 5 分钟倒计时。
+  bool _minimizedTrimArmed = false;
   DateTime? _lastTrimLogAt;
   DateTime? _lastTrimWarnAt;
+  DateTime? _lastDetailLogAt;
+  DateTime? _lastWorkingSetTrimAt;
 
   /// 头段快速换出的次数，以及掉幅低于多少就认为页立刻被拉回。
   static const _hiddenFastTrimTicks = 8;
@@ -83,6 +89,7 @@ class MemoryMonitorService {
       final ok = _setProcessWorkingSetSize!(-1, -1, -1);
       final after = ProcessInfo.currentRss;
       watch.stop();
+      if (ok != 0) _lastWorkingSetTrimAt = DateTime.now();
       _logTrim(ok, before, after, watch.elapsedMilliseconds);
       return ok == 0 ? -1 : before - after;
     } catch (e) {
@@ -90,6 +97,31 @@ class MemoryMonitorService {
       _setProcessWorkingSetSize = null;
       _logTrimWarn('trim failed: $e');
       return -1;
+    }
+  }
+
+  /// 距离上一次工作集换出过了多久；-1 表示这次运行还没换出过。
+  /// 恢复日志用它判断「慢」是不是因为页面刚被换出、要从备用列表/页面文件拉回来。
+  int get msSinceWorkingSetTrim {
+    final at = _lastWorkingSetTrimAt;
+    if (at == null) return -1;
+    return DateTime.now().difference(at).inMilliseconds;
+  }
+
+  /// 系统可用物理内存低于 1.5GB 才算紧张。
+  /// 工作集换出只是把页挪到备用列表，提交内存并没有减少；不紧张时换出纯亏——
+  /// 用户切回来要把几百 MB 页重新拉进工作集，恢复就慢。真正紧张时再做。
+  bool _systemMemoryIsTight() {
+    const tightBytes = 1536 * 1024 * 1024;
+    final status = calloc<win32.MEMORYSTATUSEX>();
+    try {
+      status.ref.dwLength = ffi.sizeOf<win32.MEMORYSTATUSEX>();
+      if (win32.GlobalMemoryStatusEx(status) == 0) return false;
+      return status.ref.ullAvailPhys < tightBytes;
+    } catch (_) {
+      return false;
+    } finally {
+      calloc.free(status);
     }
   }
 
@@ -121,6 +153,30 @@ class MemoryMonitorService {
     log.memory.warn('legacy', '[mem] $message');
   }
 
+  /// 内存明细：RSS、框架图片缓存、封面缓存分层、曲库和 BASS 句柄。
+  /// 挂在 tier-3、background idle，以及 CP_MEMORY_LOG=1 时的每轮巡检上；
+  /// 5 分钟一行，避免刷屏。压测靠它拿 BASS 的 created/freed/live 曲线。
+  void _logMemoryDetail(String tag) {
+    final now = DateTime.now();
+    final last = _lastDetailLogAt;
+    if (last != null && now.difference(last) < const Duration(minutes: 5)) {
+      return;
+    }
+    _lastDetailLogAt = now;
+    const mb = 1024 * 1024;
+    const kb = 1024;
+    final imageCache = PaintingBinding.instance.imageCache;
+    final covers = CoverImageCache.instance.stats;
+    log.memory.info(
+      'legacy',
+      '[mem] detail $tag rss=${ProcessInfo.currentRss ~/ mb}MB '
+          'imageCache=${imageCache.currentSizeBytes ~/ kb}KB/${imageCache.currentSize} '
+          'covers=${covers.smallEntries}/${covers.mediumEntries}/${covers.largeEntries} '
+          'coverKB=${covers.smallBytes ~/ kb}/${covers.mediumBytes ~/ kb}/${covers.largeBytes ~/ kb} '
+          'audios=${AudioLibrary.instance.audioCollection.length}',
+    );
+  }
+
   /// 最小化后先保持热状态，回来不用重新读盘；超过 5 分钟才深度清理并换出工作集。
   /// 深度清理后继续按 15 秒换出，长时间挂着内存保持在低位。
   void _holdWorkingSetWhileHidden() {
@@ -148,11 +204,28 @@ class MemoryMonitorService {
     AudioLibrary.instance.trimCollectionThumbnailRetention(32);
     CoverImageCache.instance.trimMemory(keepPath: playingPath);
     CoverImageCache.instance.trimSmall(keepEntries: 48);
-    PaintingBinding.instance.imageCache.clear();
     LyricsLinePainter.trimPool();
     LyricsLineWidget.clearBlurFilterCache();
-    _trimWorkingSet();
-    _scheduleHiddenTrim();
+    if (_systemMemoryIsTight()) {
+      PaintingBinding.instance.imageCache.clear();
+      _trimWorkingSet();
+      _scheduleHiddenTrim();
+    } else {
+      _watchHiddenMemoryPressure();
+    }
+  }
+
+  /// 深度清理后系统并不紧张：先保留工作集，之后每 30 秒复查一次，
+  /// 真紧张了再换出并转入高频回收。这样短时间最小化再回来不会冷启动。
+  void _watchHiddenMemoryPressure() {
+    _hiddenTrimTimer?.cancel();
+    _hiddenTrimTicks = 0;
+    _hiddenTrimTimer = Timer.periodic(const Duration(seconds: 30), (timer) {
+      if (WindowRenderGate.instance.framesEnabled.value) return;
+      if (!_systemMemoryIsTight()) return;
+      _trimWorkingSet();
+      _scheduleHiddenTrim();
+    });
   }
 
   /// 隐藏期间只清真正占内存的缓存，不换出工作集，保证回来时页面还是热的。
@@ -282,6 +355,7 @@ class MemoryMonitorService {
   /// 回到前台：停掉隐藏期间的换出，缓存和页面都不动。
   void stopHiddenTrim() {
     _hiddenEpoch++;
+    _minimizedTrimArmed = false;
     _settleTrimTimer?.cancel();
     _settleTrimTimer = null;
     _settleTrimFollowUpTimer?.cancel();
@@ -324,14 +398,13 @@ class MemoryMonitorService {
     );
   }
 
-  /// 窗口真被挡住时只清缓存，不换出工作集；露出后停掉跟进清理。
+  /// 窗口真被挡住时只回收缓存；工作集不动，露出后停掉跟进清理。
   void _onBackgroundIdleChanged() {
     final idle = WindowRenderGate.instance.backgroundIdle.value;
     if (idle) {
-      AudioLibrary.instance.evictStaleCoverBytes();
-      AudioLibrary.instance.trimCollectionThumbnailRetention(64);
-      CoverImageCache.instance.trimSmall(keepEntries: 64);
       LyricsLineWidget.clearBlurFilterCache();
+      // 从 false→true 的这一次就先回收一遍缓存，别等到 60 秒后的第一次定时。
+      _trimBackgroundIdle();
       // 被挡住期间还会切歌解码新封面，一次清理压不住；闲时每分钟复查一次。
       _backgroundIdleRestoreTimer?.cancel();
       _backgroundIdleRestoreTimer = Timer.periodic(
@@ -351,9 +424,12 @@ class MemoryMonitorService {
       _backgroundIdleRestoreTimer = null;
       return;
     }
+    // 被挡住不等于离开：用户随时会切回来。这里只回收缓存，不动工作集；
+    // 换出几百 MB 会让下一次回到前台从冷页开始，体感就是「恢复慢」。
     AudioLibrary.instance.evictStaleCoverBytes();
     AudioLibrary.instance.trimCollectionThumbnailRetention(64);
     CoverImageCache.instance.trimSmall(keepEntries: 64);
+    _logMemoryDetail('background idle');
   }
 
   void _checkMemoryPressure() {
@@ -361,9 +437,13 @@ class MemoryMonitorService {
     if (!WindowRenderGate.instance.framesEnabled.value) return;
     final now = DateTime.now();
     final playingPath = PlayService.existingPlaybackService?.nowPlaying?.path;
-    const tier1Threshold = 220;
-    const tier2Threshold = 260;
-    const tier3Threshold = 320;
+    // 实测这个应用播放/浏览时常驻就有 400–500MB，阈值低于这个数会每分钟
+    // “紧急清理”一次：封面反复赶走又解码、歌词池反复裁，RSS 并不会因此下降
+    // （tier-3 不换出工作集）。三档只做缓存卫生和泄漏兜底，真正的内存压力
+    // 由 hidden deep clean 按系统可用内存处理。
+    const tier1Threshold = 550;
+    const tier2Threshold = 700;
+    const tier3Threshold = 800;
     if (_isPlaying()) {
       // 播放中的常规轻清理：只回收过期封面。
       if (_cleanupDue(
@@ -376,11 +456,11 @@ class MemoryMonitorService {
         AudioLibrary.instance.trimCollectionThumbnailRetention(64);
       }
       // 播放中同样要按阈值兜底，否则一场长播下来只涨不落。
-      // 播放本身就要占 300MB 左右，阈值必须高于正常占用，
-      // 否则每分钟都会误触发；不清 imageCache，歌词对象池只做限额裁剪。
-      const playingTier1Threshold = 180;
-      const playingTier2Threshold = 240;
-      const playingTier3Threshold = 280;
+      // 播放本身常驻 400–500MB，阈值必须高于正常占用；原来 180/240/280
+      // 等于每 5 分钟触发一次 tier-3，清完 RSS 也不降，只是反复解码封面。
+      const playingTier1Threshold = 550;
+      const playingTier2Threshold = 700;
+      const playingTier3Threshold = 800;
       final playingRssMB = (ProcessInfo.currentRss / (1024 * 1024)).round();
       if (playingRssMB > playingTier3Threshold &&
           _cleanupDue(now, _lastTier3CleanupAt, const Duration(minutes: 5))) {
@@ -393,6 +473,7 @@ class MemoryMonitorService {
         _runTier1Cleanup(now);
       }
       if (Platform.environment['CP_MEMORY_LOG'] == '1') {
+        _logMemoryDetail('periodic');
         CoverImageCache.instance.logStats();
       }
       return;
@@ -409,6 +490,7 @@ class MemoryMonitorService {
       _runTier1Cleanup(now);
     }
     if (Platform.environment['CP_MEMORY_LOG'] == '1') {
+      _logMemoryDetail('periodic');
       CoverImageCache.instance.logStats();
     }
   }
@@ -442,6 +524,7 @@ class MemoryMonitorService {
       includeCollectionCovers: true,
     );
     _reclaimColdCovers(playingPath, 64);
+    _logMemoryDetail('tier-3');
   }
 
   void _runTier2Cleanup(
@@ -501,6 +584,16 @@ class MemoryMonitorService {
     cache.maximumSizeBytes = 24 << 20;
   }
 
+  /// 任务栏还原、焦点恢复共用的预热：恢复图片缓存额度，排一帧再等预热帧结束。
+  /// 超时用 200ms 而不是托盘路径的 500ms，避免焦点回来时明显迟滞。
+  Future<void> restoreForeground() async {
+    restoreForegroundImageCache();
+    WidgetsBinding.instance.scheduleFrame();
+    await WindowRenderGate.instance.waitForWarmup(
+      timeout: const Duration(milliseconds: 200),
+    );
+  }
+
   /// 托盘隐藏：界面树已整棵卸掉，先保持热状态，超过 5 分钟再清图片/排版缓存并换出工作集。
   void trimTrayHidden() {
     AudioLibrary.instance.evictStaleCoverBytes();
@@ -512,6 +605,9 @@ class MemoryMonitorService {
 
   /// 最小化：前 5 分钟保持热状态，只清冷缓存；超时才深度清理并换出工作集。
   void trimWindowMinimized() {
+    // 入口事件和焦点看门狗可能同时报同一次最小化，重复进来会把 5 分钟倒计时重置。
+    if (_minimizedTrimArmed) return;
+    _minimizedTrimArmed = true;
     AudioLibrary.instance.evictStaleCoverBytes();
     AudioLibrary.instance.trimCollectionThumbnailRetention(64);
     CoverImageCache.instance.trimSmall(keepEntries: 64);
