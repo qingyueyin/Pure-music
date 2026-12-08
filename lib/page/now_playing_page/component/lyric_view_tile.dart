@@ -636,6 +636,9 @@ class _TransitionControllerManager {
       );
       LyricManualOffset.instance.addListener(_onManualOffset);
       WindowRenderGate.instance.framesEnabled.addListener(_onWindowFramesChanged);
+      WindowRenderGate.instance.backgroundIdle.addListener(
+        _onBackgroundIdleChanged,
+      );
     }
     _controllers.add(controller);
     controller._isPlaying = _isPlaying;
@@ -657,6 +660,9 @@ class _TransitionControllerManager {
       LyricManualOffset.instance.removeListener(_onManualOffset);
       WindowRenderGate.instance.framesEnabled.removeListener(
         _onWindowFramesChanged,
+      );
+      WindowRenderGate.instance.backgroundIdle.removeListener(
+        _onBackgroundIdleChanged,
       );
     } else {
       _syncProgressTicker();
@@ -706,9 +712,21 @@ class _TransitionControllerManager {
     _syncProgressTicker();
   }
 
+  void _onBackgroundIdleChanged() {
+    if (_controllers.isEmpty) return;
+    if (WindowRenderGate.instance.backgroundIdle.value) {
+      _stopProgressTicker();
+      return;
+    }
+    // 离开闲时按真实播放位置补一次对齐，再恢复逐帧推进。
+    _syncPosition();
+  }
+
   void _syncProgressTicker() {
-    // 这个 Ticker 不吃 TickerMode，窗口隐藏时要自己停，否则托盘里还在按刷新率画。
+    // 这个 Ticker 不吃 TickerMode，窗口隐藏或整窗被盖住时要自己停，
+    // 否则托盘里、被挡住时还在按刷新率画。
     if (!WindowRenderGate.instance.framesEnabled.value ||
+        WindowRenderGate.instance.backgroundIdle.value ||
         _controllers.isEmpty ||
         !_isPlaying) {
       _stopProgressTicker();
