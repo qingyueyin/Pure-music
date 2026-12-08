@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:pure_music/core/log/app_log.dart';
@@ -92,6 +93,10 @@ class WindowRenderGate with WidgetsBindingObserver {
 
   static const _backgroundIdleDelay = Duration(seconds: 30);
   static const _backgroundIdleRecheck = Duration(seconds: 15);
+
+  /// 压测用：窗口不抢焦点时也保持渲染，避免 30 秒后进入 backgroundIdle。
+  static final bool _perfKeepAwake =
+      Platform.environment['PURE_MUSIC_PERF_KEEP_AWAKE'] == '1';
 
   WindowRenderState get state => windowRenderStateFor(
     trayHidden: _trayHidden,
@@ -193,6 +198,7 @@ class WindowRenderGate with WidgetsBindingObserver {
   /// 从闲时恢复时必须主动排一帧：闲时装饰动画全停，引擎可能没有任何
   /// 在途帧，只改状态不排帧画面就停在旧帧上，看起来像卡死。
   void _syncBackgroundIdle() {
+    if (_perfKeepAwake) return;
     final shouldCount = !_windowFocused && !_trayHidden && !_windowMinimized;
     if (!shouldCount) {
       final hadTimer = _backgroundIdleTimer != null;
