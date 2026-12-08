@@ -9,6 +9,9 @@ param(
     [switch]$Clean,
     # 只跑产物文件校验，不编译：-CheckKeyFiles <应用目录>
     [string]$CheckKeyFiles = "",
+    # 性能排查构建：带 --dart-define=PERF_PROBE=true。压测脚本靠它自动进播放页、
+    # 写探针日志；不带这个开关打出来的包，压测会静默地不跑（2026-11-30 踩过）。
+    [switch]$PerfProbe
 )
 
 try { chcp 65001 | Out-Null } catch {}
@@ -411,17 +414,28 @@ function Invoke-Build([string]$version, [bool]$isPortable) {
     Set-CompileParallelism
 
     Invoke-Step "flutter build windows" {
-        if ($Clean) {
-            Write-Host "Clean build requested; removing previous Windows build cache." -ForegroundColor Yellow
+        $buildRoot = Join-Path $PSScriptRoot "build\windows"
+        $stampFile = Join-Path $buildRoot ".build_stamp"
+        $stamp = "{0}|portable={1}|perf={2}" -f $version, $isPortable.ToString().ToLowerInvariant(), $PerfProbe.IsPresent.ToString().ToLowerInvariant()
+        $stampPrevious = if (Test-Path $stampFile) {
+            (Get-Content -LiteralPath $stampFile -TotalCount 1 -ErrorAction SilentlyContinue)
+        } else { $null }
+        # 增量构建不会因为 dart-define 变化重链 app.so，模式不一致时必须整目录重建。
+        if ($Clean -or ($stampPrevious -ne $null -and $stampPrevious -ne $stamp)) {
+            if (-not $Clean) {
+                Write-Host "Build mode changed ($stampPrevious -> $stamp); wiping Windows build cache." -ForegroundColor Yellow
+            }
+            else {
+                Write-Host "Clean build requested; removing previous Windows build cache." -ForegroundColor Yellow
+            }
             $pluginSymlinkDir = Join-Path $PSScriptRoot "windows\flutter\ephemeral\.plugin_symlinks"
             if (Test-Path $pluginSymlinkDir) {
                 Assert-PathWithin $pluginSymlinkDir $PSScriptRoot
                 Remove-Item -LiteralPath $pluginSymlinkDir -Recurse -Force -ErrorAction SilentlyContinue
             }
-            $buildDir = Join-Path $PSScriptRoot "build\windows"
-            if (Test-Path $buildDir) {
-                Assert-PathWithin $buildDir $PSScriptRoot
-                Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path $buildRoot) {
+                Assert-PathWithin $buildRoot $PSScriptRoot
+                Remove-Item -LiteralPath $buildRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
         else {
@@ -437,12 +451,17 @@ function Invoke-Build([string]$version, [bool]$isPortable) {
             "--dart-define=APP_VERSION=$version",
             "--dart-define=PORTABLE_BUILD=$($isPortable.ToString().ToLowerInvariant())"
         )
+        if ($PerfProbe) {
+            $flutterArgs += "--dart-define=PERF_PROBE=true"
+        }
         Push-Location $PSScriptRoot
         try {
             flutter @flutterArgs
             if ($LASTEXITCODE -ne 0) { throw "Flutter Windows build failed with exit code $LASTEXITCODE." }
         }
         finally { Pop-Location }
+        New-Item -ItemType Directory -Force -Path $buildRoot | Out-Null
+        Set-Content -LiteralPath $stampFile -Value $stamp -Encoding ascii
     }
 }
 
