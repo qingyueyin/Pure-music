@@ -62,6 +62,32 @@ _OklabColor _toOklab(Color color) {
   );
 }
 
+double _linearToSrgb(double value) {
+  final clamped = value.clamp(0.0, 1.0);
+  return clamped <= 0.0031308
+      ? 12.92 * clamped
+      : 1.055 * pow(clamped, 1.0 / 2.4).toDouble() - 0.055;
+}
+
+Color _fromOklab(_OklabColor lab) {
+  final l_ = lab.l + 0.3963377774 * lab.a + 0.2158037573 * lab.b;
+  final m_ = lab.l - 0.1055613458 * lab.a - 0.0638541728 * lab.b;
+  final s_ = lab.l - 0.0894841775 * lab.a - 1.2914855480 * lab.b;
+  final l = l_ * l_ * l_;
+  final m = m_ * m_ * m_;
+  final s = s_ * s_ * s_;
+  return Color.from(
+    alpha: 1.0,
+    red: _linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    green: _linearToSrgb(
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    ),
+    blue: _linearToSrgb(
+      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ),
+  );
+}
+
 Size _meshRenderSize(Size viewport) {
   if (viewport.isEmpty) return Size.zero;
   if (viewport.width >= viewport.height) {
@@ -119,7 +145,7 @@ List<Color> _adjustMeshColors(List<Color> colors, Brightness brightness) {
   final darkLuminanceFloor = stats.hasBrightPalette
       ? const <double>[0.10, 0.16, 0.12, 0.14]
       : const <double>[0.06, 0.10, 0.08, 0.09];
-  return [
+  final mapped = [
     for (final entry in colors.indexed)
       _mapMeshColor(
         entry,
@@ -129,6 +155,12 @@ List<Color> _adjustMeshColors(List<Color> colors, Brightness brightness) {
         darkFloor: darkLuminanceFloor,
       ),
   ].toList(growable: false);
+  return _separateMeshColors(
+    mapped,
+    isDark: isDark,
+    darkLimit: darkLuminanceLimit,
+    darkFloor: darkLuminanceFloor,
+  );
 }
 
 ({double average, double min, double max, bool hasBrightPalette})
@@ -178,6 +210,61 @@ Color _mapMeshColor(
     return _liftMeshLuminance(capped, darkFloor[index]);
   }
   return capped;
+}
+
+/// 四色太接近时按槽位拉开明度和色相，避免整屏只剩一个颜色的观感。
+/// 第 0 个是封面主色（shader 权重 1.6 倍），保持原样，其余三个向外扩散。
+List<Color> _separateMeshColors(
+  List<Color> colors, {
+  required bool isDark,
+  required List<double> darkLimit,
+  required List<double> darkFloor,
+}) {
+  if (colors.length != _kMeshColorCount) return colors;
+  final labs = [for (final color in colors) _toOklab(color)];
+  var spread = 0.0;
+  for (var i = 0; i < labs.length; i++) {
+    for (var j = i + 1; j < labs.length; j++) {
+      final dl = labs[i].l - labs[j].l;
+      final da = labs[i].a - labs[j].a;
+      final db = labs[i].b - labs[j].b;
+      spread = max(spread, sqrt(dl * dl + da * da + db * db));
+    }
+  }
+  const targetSpread = 0.11;
+  if (spread >= targetSpread) return colors;
+  final strength = 1.0 - spread / targetSpread;
+  const lightness = <double>[0.0, 0.14, -0.075, 0.075];
+  const hueTwist = <double>[0.0, 10.0, -8.0, 14.0];
+  const chromaBoost = <double>[1.0, 1.4, 1.15, 1.3];
+  final adjusted = <Color>[];
+  for (var index = 0; index < _kMeshColorCount; index++) {
+    final lab = labs[index];
+    final chroma = sqrt(lab.a * lab.a + lab.b * lab.b);
+    final angle =
+        (chroma < 0.012 ? 0.0 : hueTwist[index] * strength) * pi / 180.0;
+    final cosine = cos(angle);
+    final sine = sin(angle);
+    final scale = 1.0 + (chromaBoost[index] - 1.0) * strength;
+    final a = (lab.a * cosine - lab.b * sine) * scale;
+    final b = (lab.a * sine + lab.b * cosine) * scale;
+    final l = (lab.l + lightness[index] * strength).clamp(
+      0.0,
+      isDark ? 1.0 : 0.93,
+    );
+    final color = _fromOklab((l: l, a: a, b: b));
+    if (!isDark) {
+      adjusted.add(color);
+      continue;
+    }
+    final capped = _capMeshLuminance(color, darkLimit[index]);
+    adjusted.add(
+      _isMeshChromatic(capped) && capped.computeLuminance() < darkFloor[index]
+          ? _liftMeshLuminance(capped, darkFloor[index])
+          : capped,
+    );
+  }
+  return adjusted;
 }
 
 Color _capMeshLuminance(Color color, double limit) {
