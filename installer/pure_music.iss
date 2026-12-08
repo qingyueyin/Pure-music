@@ -37,6 +37,7 @@ VersionInfoCopyright=Copyright (C) 2026 qingyueyin
 VersionInfoProductName={#AppName}
 VersionInfoProductVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}.0
+VersionInfoTextVersion={#AppVersion}
 WizardStyle=modern dynamic
 DisableWelcomePage=no
 DisableReadyPage=no
