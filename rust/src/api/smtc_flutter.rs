@@ -612,6 +612,12 @@ impl SMTCFlutter {
 
         let path = self.last_path.lock().ok().and_then(|guard| guard.clone());
         if let Some(path) = path {
+            // 重新注册会话后系统端不保留封面：清掉“已提交”标记，让 worker
+            // 把当前这首先重交一次。同曲目会命中解码缓存，不会重读文件；
+            // 不清标记的话，下面这次提交会被去重挡掉，封面就一直空着。
+            if let Ok(mut applied) = self.thumbnail_applied_path.lock() {
+                *applied = None;
+            }
             self._queue_thumbnail_update(HSTRING::from(path), revision);
         }
 
