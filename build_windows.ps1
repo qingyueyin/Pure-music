@@ -6,7 +6,9 @@ param(
     [ValidateSet(0, 1, 2, 3, 4, 5)]
     [int]$Mode = 0,
     [switch]$NonInteractive,
-    [switch]$Clean
+    [switch]$Clean,
+    # 只跑产物文件校验，不编译：-CheckKeyFiles <应用目录>
+    [string]$CheckKeyFiles = "",
 )
 
 try { chcp 65001 | Out-Null } catch {}
@@ -569,6 +571,18 @@ function Test-KeyFiles([string]$appDir) {
         throw "Package missing required files: $($missing -join ', ')"
     }
     Write-Host "Key file check passed." -ForegroundColor Green
+}
+
+# 只读校验入口：给已有产物目录跑一遍 Test-KeyFiles，不进入交互式打包流程。
+if (-not [string]::IsNullOrWhiteSpace($CheckKeyFiles)) {
+    try {
+        Test-KeyFiles (Resolve-Path -LiteralPath $CheckKeyFiles).Path
+        exit 0
+    }
+    catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        exit 1
+    }
 }
 
 function Write-PortableIntegrityFiles([string]$artifactRoot, [string]$version) {
