@@ -21,6 +21,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 import 'package:pure_music/core/app_fonts.dart';
 import 'package:pure_music/core/theme.dart';
+import 'package:pure_music/core/log/log_record.dart';
 import 'package:pure_music/core/log/rust_log_line.dart';
 import 'package:pure_music/core/utils.dart';
 import 'package:pure_music/core/window_lifecycle.dart';
@@ -277,6 +278,7 @@ Future<void> main() async {
   });
   await applicationLogOutput.init();
   _installGlobalErrorLogging();
+  _startAliveHeartbeat();
   try {
     await _runApplication();
   } catch (error, stackTrace) {
@@ -294,6 +296,24 @@ Future<void> main() async {
     await applicationLogOutput.flush();
     rethrow;
   }
+}
+
+/// 存活心跳：每 10 秒直接写一行文件日志并落盘，不经过内存环形缓冲。
+/// 进程被无声终止时，最后一跳就是死亡时间的上界；界面线程卡死同样会断跳，
+/// 两者靠进程是否还在来区分。
+void _startAliveHeartbeat() {
+  Timer.periodic(const Duration(seconds: 10), (_) {
+    applicationLogOutput.writeRecord(
+      LogRecord(
+        time: DateTime.now(),
+        level: LogLevel.info,
+        module: LogModule.app,
+        event: 'alive',
+        message: '[alive] tick',
+      ),
+    );
+    unawaited(applicationLogOutput.flush());
+  });
 }
 
 /// 安装包把 rust 库放在 exe 的 dll\ 子目录，这里按完整路径点名加载。
