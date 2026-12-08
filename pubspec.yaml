@@ -1,8 +1,7 @@
 name: pure_music
 description: Material You 风格的本地音乐播放器
 publish_to: none
-version: 2.3.5
-
+version: 2.4.0
 environment:
   sdk: ">=3.10.3 <4.0.0"
   flutter: ">=3.38.4"
