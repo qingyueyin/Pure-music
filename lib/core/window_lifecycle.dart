@@ -421,9 +421,14 @@ class WindowLifecycleService with WindowListener, TrayListener {
 
   Future<void> showWindow() async {
     if (_isExiting) return;
+    final began = DateTime.now();
     // 先让窗口回到屏幕上，再恢复绘制。藏太久后画面表面已经失效，提前画会得到白屏。
     await windowManager.show();
     if (_isExiting) return;
+    log.window.info(
+      'legacy',
+      '[restore] show visible +${DateTime.now().difference(began).inMilliseconds}ms',
+    );
     await windowManager.setSkipTaskbar(false);
     if (await windowManager.isMinimized()) {
       await windowManager.restore();
@@ -438,11 +443,19 @@ class WindowLifecycleService with WindowListener, TrayListener {
     await WindowRenderGate.instance.waitForWarmup(
       timeout: const Duration(milliseconds: 500),
     );
+    log.window.info(
+      'legacy',
+      '[restore] show frame +${DateTime.now().difference(began).inMilliseconds}ms',
+    );
     if (_isExiting) return;
     if (WindowRenderGate.instance.shouldRender) {
       WidgetsBinding.instance.scheduleFrame();
     }
     await windowManager.focus();
+    log.window.info(
+      'legacy',
+      '[restore] show focused +${DateTime.now().difference(began).inMilliseconds}ms',
+    );
     PlayService.existingPlaybackService?.stopSmtcKeepAlive();
     WindowFrameProbe.event('showWindow done');
   }
@@ -537,9 +550,30 @@ class WindowLifecycleService with WindowListener, TrayListener {
     if (WindowRenderGate.instance.trayHidden.value) return;
     final visible = await windowManager.isVisible();
     if (WindowRenderGate.instance.trayHidden.value) return;
-    if (minimized || !visible) return;
-    WindowRenderGate.instance.setWindowFocused(true);
-    WindowRenderGate.instance.resumeVisible();
+    if (minimized || !visible) {
+      log.window.info(
+        'legacy',
+        '[restore] focus skip minimized=$minimized visible=$visible',
+      );
+      return;
+    }
+    final gate = WindowRenderGate.instance;
+    // 只有从最小化/被挡住回来才预热；窗口一直可见时每次焦点变化都预热会白排帧。
+    final wasSuspended = !gate.framesEnabled.value || gate.backgroundIdle.value;
+    gate.setWindowFocused(true);
+    gate.resumeVisible();
+    if (wasSuspended) {
+      final began = DateTime.now();
+      unawaited(
+        MemoryMonitorService.instance.restoreForeground().then((_) {
+          log.window.info(
+            'legacy',
+            '[restore] warm source=focus '
+                '+${DateTime.now().difference(began).inMilliseconds}ms',
+          );
+        }),
+      );
+    }
   }
 
   /// 系统恢复/显示事件之后按真实窗口状态复位门闩。

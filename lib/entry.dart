@@ -392,13 +392,34 @@ class _EntryState extends State<Entry>
   @override
   void onWindowRestore() {
     // 等这次系统回调返回后再生效。回调里立刻画，会和还没恢复的窗口表面死锁。
+    final began = DateTime.now();
     Timer.run(() {
       WindowFrameProbe.event('restore(entry)');
       WindowRenderGate.instance.setWindowMinimized(false);
       WindowRenderGate.instance.setWindowFocused(true);
-      MemoryMonitorService.instance.stopHiddenTrim();
+      // 统一预热：恢复图片缓存额度、排一帧、最多等 200ms，避免还原后第一帧重解码。
+      unawaited(_warmRestoreForeground(began));
       PlayService.existingPlaybackService?.stopSmtcKeepAlive();
     });
+  }
+
+  /// 记录「窗口恢复 → 第一帧画完」的耗时，以及当时距上一次工作集换出多久。
+  /// 恢复慢时用这两项判断是冷页还是首帧重建。
+  Future<void> _warmRestoreForeground(DateTime began) async {
+    final gate = WindowRenderGate.instance;
+    log.window.info(
+      'legacy',
+      '[restore] begin source=minimize '
+          'rss=${ProcessInfo.currentRss ~/ (1024 * 1024)}MB '
+          'frames=${gate.framesEnabled.value} idle=${gate.backgroundIdle.value} '
+          'sinceTrim=${MemoryMonitorService.instance.msSinceWorkingSetTrim}ms',
+    );
+    await MemoryMonitorService.instance.restoreForeground();
+    log.window.info(
+      'legacy',
+      '[restore] warm source=minimize '
+          '+${DateTime.now().difference(began).inMilliseconds}ms',
+    );
   }
 
   @override
