@@ -64,6 +64,16 @@ class NowPlayingPerfAuto {
               int.parse(parts[1]),
               parts.length > 2 ? int.parse(parts[2]) : 500,
             );
+          // song:<标题或路径关键字>：直接播指定歌曲，用来固定测量内容
+          case 'song':
+            await _playSong(parts.length > 1 ? parts.sublist(1).join(':') : '');
+          // immersive:<1/0>：切沉浸歌词视图，用来固定测量布局
+          case 'immersive':
+            final on = parts.length > 1 && parts[1] == '1';
+            if (ImmersiveModeController.instance.enabled != on) {
+              await ImmersiveModeController.instance.toggle();
+            }
+            await _hold(1);
           // hidden:<minimize|tray|covered>:<n>:<gapMs>
           case 'hidden':
             await _switchHidden(
@@ -161,6 +171,27 @@ class NowPlayingPerfAuto {
         if (length > 12) playback.seek(length - 3);
       }
     }
+  }
+
+  /// 播指定歌曲：固定测量内容，避免每次压测播到不同的歌。
+  static Future<void> _playSong(String keyword) async {
+    if (keyword.isEmpty) return;
+    final playback = PlayService.instance.playbackService;
+    final playlist = await _waitForPlaylist();
+    if (playlist.isEmpty) return;
+    final index = playlist.indexWhere(
+      (audio) =>
+          audio.title.contains(keyword) || audio.path.contains(keyword),
+    );
+    if (index < 0) {
+      log.app.warn('legacy', '[perf] song not found: $keyword');
+      return;
+    }
+    playback.play(index, playlist);
+    log.app.info('legacy', '[perf] song -> ${playlist[index].title}');
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    await _focusWindow();
+    await _ensureNowPlaying();
   }
 
   /// 隐藏状态下切歌：最小化 / 托盘 / 被挡住时解码新封面、重建歌词，

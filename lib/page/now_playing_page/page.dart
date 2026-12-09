@@ -2534,8 +2534,9 @@ class _ProgressSliderPainter extends CustomPainter {
   final Paint _paint = Paint()
     ..strokeCap = StrokeCap.round
     ..style = PaintingStyle.fill;
-  final Paint _thumbGlowPaint = Paint()
-    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+  // 光晕用径向渐变画，不用 MaskFilter.blur：模糊遮罩每帧都要重新生成，
+  // 播放时进度条 60fps 重绘会持续吃内存。
+  final Paint _thumbGlowPaint = Paint();
   final Path _wavePath = Path();
 
   _ProgressSliderPainter({
@@ -2609,13 +2610,22 @@ class _ProgressSliderPainter extends CustomPainter {
     _paint
       ..shader = null
       ..color = color;
-    _thumbGlowPaint.color = glowColor.withValues(alpha: 0.15);
-    canvas.drawCircle(
-      Offset(activeWidth, centerY),
-      thumbRadius - 1,
-      _thumbGlowPaint,
-    );
+    _paintThumbGlow(canvas, Offset(activeWidth, centerY));
     canvas.drawCircle(Offset(activeWidth, centerY), thumbRadius, _paint);
+  }
+
+  void _paintThumbGlow(Canvas canvas, Offset center) {
+    final radius = (thumbRadius - 1) * 2.4;
+    _thumbGlowPaint
+      ..maskFilter = null
+      ..shader = RadialGradient(
+        colors: [
+          glowColor.withValues(alpha: 0.35),
+          glowColor.withValues(alpha: 0),
+        ],
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
+    canvas.drawCircle(center, radius, _thumbGlowPaint);
+    _thumbGlowPaint.shader = null;
   }
 
   void _paintWavy(Canvas canvas, Size size, double fraction, double phase) {
@@ -2645,9 +2655,8 @@ class _ProgressSliderPainter extends CustomPainter {
 
     paint
       ..style = PaintingStyle.fill
-      ..color = glowColor.withValues(alpha: 0.15)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
-    canvas.drawCircle(Offset(activeWidth, centerY), thumbRadius - 1, paint);
+      ..color = glowColor;
+    _paintThumbGlow(canvas, Offset(activeWidth, centerY));
 
     paint
       ..shader = null
@@ -2932,7 +2941,9 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
     return SpringProgress(
       target: !scaleOnPause || active ? 1.0 : _pausedCoverScale,
       spring: MotionSpring.layout,
-      child: widget.child,
+      // 封面自身（阴影、裁剪、图片）单独成层：旋转/缩放只做合成变换，
+      // 不必每帧把整块封面重新栅格化。
+      child: RepaintBoundary(child: widget.child),
       builder: (context, scale, child) => AnimatedBuilder(
         animation: _rotationController,
         child: child,

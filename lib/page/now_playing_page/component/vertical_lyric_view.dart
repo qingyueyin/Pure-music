@@ -932,8 +932,13 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     _idleCleanupTimer = Timer(const Duration(seconds: 5), () {
       if (!_disposed && mounted && !_didIdleCleanup) {
         _didIdleCleanup = true;
-        LyricsLinePainter.trimPool();
-        LyricsLineWidget.clearBlurFilterCache();
+        // 播放中不清歌词缓存：扫光和发光每帧都要查表，清了会让整行重新排版，
+        // 内存反而被频繁分配顶高。暂停或离开播放页后由内存监控按压力回收。
+        final state = playbackService.playerState;
+        if (state != PlayerState.playing && state != PlayerState.stalled) {
+          LyricsLinePainter.trimPool();
+          LyricsLineWidget.clearBlurFilterCache();
+        }
       }
     });
   }
@@ -3119,7 +3124,8 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
                     }
                     return false;
                   },
-                  child: ShaderMask(
+                  child: _LyricEdgeMask(
+                    enabled: PerfLayers.mask,
                     shaderCallback: (Rect bounds) => _lyricMaskShader(
                       bounds,
                       enableBlur: renderConfig.enableBlur,
@@ -3129,8 +3135,8 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
                       key: const ValueKey('lyric_list_view_inner'),
                       controller: scrollController,
                       addAutomaticKeepAlives: true, // 改为 true，保持 Widget 状态
-                      // 每行不再单独成层：同帧脏层越多，引擎每帧的临时分配越多
-                      addRepaintBoundaries: false,
+                      // 每行单独成层：只有正在唱的那行每帧重画，其它行由引擎复用。
+                      addRepaintBoundaries: true,
                       scrollCacheExtent: ScrollCacheExtent.pixels(
                         viewportStrategy.cacheExtent(constraints.maxHeight),
                       ),
@@ -3288,5 +3294,33 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     LyricsLinePainter.clearPool();
     LyricsLineWidget.clearBlurFilterCache();
     super.dispose();
+  }
+}
+
+/// 歌词区上下边缘渐隐遮罩。
+///
+/// 排查开关：`PerfLayers.mask` 关闭时直接返回子树，用来量 ShaderMask 的
+/// `dstIn` 整层 saveLayer 每帧吃掉多少时间（只改渐隐层的去留，不动别的）。
+class _LyricEdgeMask extends StatelessWidget {
+  const _LyricEdgeMask({
+    required this.enabled,
+    required this.shaderCallback,
+    required this.blendMode,
+    required this.child,
+  });
+
+  final bool enabled;
+  final ShaderCallback shaderCallback;
+  final BlendMode blendMode;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return child;
+    return ShaderMask(
+      shaderCallback: shaderCallback,
+      blendMode: blendMode,
+      child: child,
+    );
   }
 }

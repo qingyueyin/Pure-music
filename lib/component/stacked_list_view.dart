@@ -248,12 +248,28 @@ class _StackedRowSlot extends StatefulWidget {
 
 class _StackedRowSlotState extends State<_StackedRowSlot> {
   final ValueNotifier<double> _progress = ValueNotifier<double>(0.0);
+  Size? _mediaSize;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_syncProgress);
     _syncProgress();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 窗口缩放（如最大化）会改变列表视口高度，但滚动位置不会因此通知
+    // 监听者。借 MediaQuery 的尺寸变化作信号，在布局完成后按新的
+    // viewportDimension 重算一次；否则缓存区里已建好的行会保留按旧视口
+    // 算出的「已滚出视口」进度，底部出现空带。
+    final size = MediaQuery.sizeOf(context);
+    if (size == _mediaSize) return;
+    _mediaSize = size;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncProgress();
+    });
   }
 
   @override

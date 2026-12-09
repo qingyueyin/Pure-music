@@ -1225,6 +1225,7 @@ class _FlowingLightPainter extends CustomPainter {
     ..filterQuality = FilterQuality.medium;
   late final ui.Paint _compositePaint = ui.Paint()
     ..filterQuality = FilterQuality.low;
+  final ui.Paint _basePaint = ui.Paint();
   ui.Paint? _scrimPaint;
   Size? _scrimPaintSize;
   List<Color>? _scrimPaintColors;
@@ -1394,11 +1395,19 @@ class _FlowingLightPainter extends CustomPainter {
           fastLow * 0.006 -
           secondaryBeatOffset * 0.8,
     );
-    _compositePaint.color = const Color(
-      0xFFFFFFFF,
-    ).withValues(alpha: opacity.clamp(0.0, 1.0));
-    canvas.saveLayer(Offset.zero & size, _compositePaint);
-    canvas.drawColor(baseColor, BlendMode.src);
+    // 稳态下整层是不透明的，直接铺底色就行；只有封面切换的那 300ms 需要离屏合成层。
+    // 每 66ms 一次的常驻重绘少开一层全屏离屏，播放页的光栅耗时能降下来。
+    final layerOpacity = opacity.clamp(0.0, 1.0);
+    final needsLayer = layerOpacity < 1.0;
+    if (needsLayer) {
+      _compositePaint.color = const Color(
+        0xFFFFFFFF,
+      ).withValues(alpha: layerOpacity);
+      canvas.saveLayer(Offset.zero & size, _compositePaint);
+      canvas.drawColor(baseColor, BlendMode.src);
+    } else {
+      canvas.drawRect(Offset.zero & size, _basePaint..color = baseColor);
+    }
     canvas.save();
     if (zoom != 1.0) {
       canvas
@@ -1472,7 +1481,9 @@ class _FlowingLightPainter extends CustomPainter {
     if (style.washSecondary.a > 0) {
       canvas.drawColor(style.washSecondary, BlendMode.srcOver);
     }
-    canvas.restore();
+    if (needsLayer) {
+      canvas.restore();
+    }
   }
 
   void _drawCoverLayer(

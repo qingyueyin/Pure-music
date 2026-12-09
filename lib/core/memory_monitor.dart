@@ -437,13 +437,13 @@ class MemoryMonitorService {
     if (!WindowRenderGate.instance.framesEnabled.value) return;
     final now = DateTime.now();
     final playingPath = PlayService.existingPlaybackService?.nowPlaying?.path;
-    // 实测这个应用播放/浏览时常驻就有 400–500MB，阈值低于这个数会每分钟
-    // “紧急清理”一次：封面反复赶走又解码、歌词池反复裁，RSS 并不会因此下降
-    // （tier-3 不换出工作集）。三档只做缓存卫生和泄漏兜底，真正的内存压力
-    // 由 hidden deep clean 按系统可用内存处理。
-    const tier1Threshold = 550;
-    const tier2Threshold = 700;
-    const tier3Threshold = 800;
+    // 实测这个应用播放/浏览时常驻 400–500MB。原来 550/700/800 高于常驻占用，
+    // 等于从不触发。三档改到 420/540/660：正常使用能跑到 tier-1 缓存卫生，
+    // 超过 540 再收冷封面，660 做泄漏兜底；tier-3 不换出工作集，
+    // 真正的内存压力仍由 hidden deep clean 按系统可用内存处理。
+    const tier1Threshold = 420;
+    const tier2Threshold = 540;
+    const tier3Threshold = 660;
     if (_isPlaying()) {
       // 播放中的常规轻清理：只回收过期封面。
       if (_cleanupDue(
@@ -456,21 +456,33 @@ class MemoryMonitorService {
         AudioLibrary.instance.trimCollectionThumbnailRetention(64);
       }
       // 播放中同样要按阈值兜底，否则一场长播下来只涨不落。
-      // 播放本身常驻 400–500MB，阈值必须高于正常占用；原来 180/240/280
-      // 等于每 5 分钟触发一次 tier-3，清完 RSS 也不降，只是反复解码封面。
-      const playingTier1Threshold = 550;
-      const playingTier2Threshold = 700;
-      const playingTier3Threshold = 800;
+      // 播放常驻 400–500MB，三档与前台一致（420/540/660）；
+      // tier-1 每 2 分钟最多一次，只做缓存卫生，不换出工作集。
+      const playingTier1Threshold = 420;
+      const playingTier2Threshold = 540;
+      const playingTier3Threshold = 660;
       final playingRssMB = (ProcessInfo.currentRss / (1024 * 1024)).round();
       if (playingRssMB > playingTier3Threshold &&
           _cleanupDue(now, _lastTier3CleanupAt, const Duration(minutes: 5))) {
-        _runTier3Cleanup(now, playingPath, playingRssMB, playingTier3Threshold);
+        _runTier3Cleanup(
+          now,
+          playingPath,
+          playingRssMB,
+          playingTier3Threshold,
+          playing: true,
+        );
       } else if (playingRssMB > playingTier2Threshold &&
           _cleanupDue(now, _lastTier2CleanupAt, const Duration(minutes: 10))) {
-        _runTier2Cleanup(now, playingPath, playingRssMB, playingTier2Threshold);
+        _runTier2Cleanup(
+          now,
+          playingPath,
+          playingRssMB,
+          playingTier2Threshold,
+          playing: true,
+        );
       } else if (playingRssMB > playingTier1Threshold &&
           _cleanupDue(now, _lastTier1CleanupAt, const Duration(minutes: 2))) {
-        _runTier1Cleanup(now);
+        _runTier1Cleanup(now, playing: true);
       }
       if (Platform.environment['CP_MEMORY_LOG'] == '1') {
         _logMemoryDetail('periodic');
@@ -495,12 +507,20 @@ class MemoryMonitorService {
     }
   }
 
-  void _reclaimColdCovers(String? playingPath, int thumbnailRetention) {
+  void _reclaimColdCovers(
+    String? playingPath,
+    int thumbnailRetention, {
+    bool includeLyricCaches = true,
+  }) {
     CoverImageCache.instance.trimMemory(keepPath: playingPath);
     CoverImageCache.instance.trimSmall(keepEntries: 64);
     AudioLibrary.instance.trimCollectionThumbnailRetention(thumbnailRetention);
-    LyricsLinePainter.trimPool();
-    LyricsLineWidget.clearBlurFilterCache();
+    // 播放中不动歌词排版缓存：那块有上限，清掉不会省多少，只会让下一帧
+    // 把可见行整行重新排版，瞬态分配反而把内存顶得更高。
+    if (includeLyricCaches) {
+      LyricsLinePainter.trimPool();
+      LyricsLineWidget.clearBlurFilterCache();
+    }
     AudioLibrary.instance.evictStaleCoverBytes();
   }
 
@@ -508,8 +528,9 @@ class MemoryMonitorService {
     DateTime now,
     String? playingPath,
     int rssMB,
-    int tier3Threshold,
-  ) {
+    int tier3Threshold, {
+    bool playing = false,
+  }) {
     _lastTier1CleanupAt = now;
     _lastTier2CleanupAt = now;
     _lastTier3CleanupAt = now;
@@ -523,7 +544,7 @@ class MemoryMonitorService {
       playingPath,
       includeCollectionCovers: true,
     );
-    _reclaimColdCovers(playingPath, 64);
+    _reclaimColdCovers(playingPath, 64, includeLyricCaches: !playing);
     _logMemoryDetail('tier-3');
   }
 
@@ -531,21 +552,25 @@ class MemoryMonitorService {
     DateTime now,
     String? playingPath,
     int rssMB,
-    int tier2Threshold,
-  ) {
+    int tier2Threshold, {
+    bool playing = false,
+  }) {
     _lastTier1CleanupAt = now;
     _lastTier2CleanupAt = now;
     log.memory.warn(
       'legacy',
       '[mem] RSS ${rssMB}MB > $tier2Threshold, tier-2 cleanup',
     );
-    _reclaimColdCovers(playingPath, 64);
+    _reclaimColdCovers(playingPath, 64, includeLyricCaches: !playing);
   }
 
-  void _runTier1Cleanup(DateTime now) {
+  void _runTier1Cleanup(DateTime now, {bool playing = false}) {
     _lastTier1CleanupAt = now;
     AudioLibrary.instance.trimCollectionThumbnailRetention(96);
-    LyricsLinePainter.trimPool();
+    if (!playing) {
+      // 播放路径下只回收封面/缩略图；歌词排版缓存留到暂停后再清。
+      LyricsLinePainter.trimPool();
+    }
     AudioLibrary.instance.evictStaleCoverBytes();
   }
 
@@ -566,7 +591,8 @@ class MemoryMonitorService {
     AudioLibrary.instance.trimCollectionThumbnailRetention(64);
     CoverImageCache.instance.trimMemory(keepPath: playingPath);
     CoverImageCache.instance.trimSmall(keepEntries: 64);
-    LyricsLinePainter.trimPool();
+    // 保留歌词排版/发光缓存：切歌后大量汉字还会复用，清了只是把同样的
+    // 排版工作再做一遍，内存收益有限。缓存本身有上限。
   }
 
   /// 离开播放页时只收当前用不到的大封面，歌词和曲库留着。

@@ -220,11 +220,14 @@ class _AppBackgroundState extends State<_AppBackground> {
       children: [
         ColoredBox(color: widget.fallbackColor),
         if (imagePath != null) ...[
-          Opacity(
-            opacity: settings.appBackgroundImageOpacity,
-            child: blur > 0 && windowVisible
-                ? _blurredBackground(context, imagePath, blur)
-                : _backgroundImage(context, imagePath),
+          // 背景图是静态的：单独成层，页面每帧重绘时不用重新执行整窗模糊
+          RepaintBoundary(
+            child: Opacity(
+              opacity: settings.appBackgroundImageOpacity,
+              child: blur > 0 && windowVisible
+                  ? _blurredBackground(context, imagePath, blur)
+                  : _backgroundImage(context, imagePath),
+            ),
           ),
           AnimatedContainer(
             duration: MotionDuration.fast,

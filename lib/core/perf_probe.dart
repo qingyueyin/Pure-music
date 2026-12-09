@@ -65,6 +65,17 @@ class PerfProbe {
     _jankFrames = 0;
     _reportTicks = 0;
     _slowFrames.clear();
+    _paintCount = 0;
+    _paintMicros = 0;
+    _subLayoutCount = 0;
+    _subLayoutMicros = 0;
+    _paintMainActive = 0;
+    _paintMainIdle = 0;
+    _paintOtherActive = 0;
+    _paintOtherIdle = 0;
+    _paintOtherIdleTick = 0;
+    _paintOtherIdleNoTick = 0;
+    _paintSamples.clear();
     if (!_timingsHooked) {
       SchedulerBinding.instance.addTimingsCallback(_onTimings);
       _timingsHooked = true;
@@ -212,6 +223,114 @@ class PerfProbe {
 
   static Future<void> flush() async {}
 
+  // ---------------------------------------------------------------- 绘制耗时
+  // 排查用：直接量 CustomPainter.paint 的累计耗时，判断 UI 线程的钱花在谁身上。
+
+  static final Stopwatch _paintWatch = Stopwatch();
+  static final Stopwatch _subLayoutWatch = Stopwatch();
+  static int _paintCount = 0;
+  static int _paintMicros = 0;
+  static int _subLayoutCount = 0;
+  static int _subLayoutMicros = 0;
+  static int _lastGlyphLayouts = 0;
+  static int _lastCharLayouts = 0;
+
+  static Stopwatch? beginPaint() {
+    if (!enabled) return null;
+    _paintWatch
+      ..reset()
+      ..start();
+    return _paintWatch;
+  }
+
+  static final List<int> _paintSamples = <int>[];
+
+  static void endPaint(Stopwatch? watch) {
+    if (watch == null) return;
+    watch.stop();
+    _paintCount++;
+    _paintMicros += watch.elapsedMicroseconds;
+    if (enabled && _paintSamples.length < 8192) {
+      _paintSamples.add(watch.elapsedMicroseconds);
+    }
+  }
+
+  static Stopwatch? beginSubLayout() {
+    if (!enabled) return null;
+    _subLayoutWatch
+      ..reset()
+      ..start();
+    return _subLayoutWatch;
+  }
+
+  static void endSubLayout(Stopwatch? watch) {
+    if (watch == null) return;
+    watch.stop();
+    _subLayoutCount++;
+    _subLayoutMicros += watch.elapsedMicroseconds;
+  }
+
+  static void noteLyricLayouts({required int glyph, required int char}) {
+    if (!enabled) return;
+    _lastGlyphLayouts = glyph;
+    _lastCharLayouts = char;
+  }
+
+  /// 统计每帧到底有几个画笔在重画，以及是哪种行。
+  static int _paintMainActive = 0;
+  static int _paintMainIdle = 0;
+  static int _paintOtherActive = 0;
+  static int _paintOtherIdle = 0;
+
+  static int _paintOtherIdleTick = 0;
+  static int _paintOtherIdleNoTick = 0;
+
+  static void notePaintKind({
+    required bool isMainLine,
+    required bool isHighlightActive,
+    required bool hasTick,
+  }) {
+    if (!enabled) return;
+    if (isMainLine) {
+      if (isHighlightActive) {
+        _paintMainActive++;
+      } else {
+        _paintMainIdle++;
+      }
+    } else if (isHighlightActive) {
+      _paintOtherActive++;
+    } else if (hasTick) {
+      _paintOtherIdleTick++;
+    } else {
+      _paintOtherIdleNoTick++;
+    }
+  }
+
+  static Map<String, Object?> get paintStats => {
+    'paintCount': _paintCount,
+    'paintMs': _ms(_paintMicros.toDouble()),
+    'paintP50Ms': _paintPercentile(0.50),
+    'paintP95Ms': _paintPercentile(0.95),
+    'paintMaxMs': _paintPercentile(1.0),
+    'subLayouts': _subLayoutCount,
+    'subLayoutMs': _ms(_subLayoutMicros.toDouble()),
+    'glyphLayouts': _lastGlyphLayouts,
+    'charLayouts': _lastCharLayouts,
+    'mainActive': _paintMainActive,
+    'mainIdle': _paintMainIdle,
+    'otherActive': _paintOtherActive,
+    'otherIdle': _paintOtherIdle,
+    'otherIdleTick': _paintOtherIdleTick,
+    'otherIdleNoTick': _paintOtherIdleNoTick,
+  };
+
+  static double _paintPercentile(double q) {
+    if (_paintSamples.isEmpty) return 0;
+    final sorted = List<int>.from(_paintSamples)..sort();
+    final index = ((sorted.length - 1) * q).round().clamp(0, sorted.length - 1);
+    return _ms(sorted[index].toDouble());
+  }
+
   /// 写一份汇总报告到 `PURE_MUSIC_PERF_PROBE_REPORT`，供脚本读取。
   static void writeReportIfRequested({bool full = false}) {
     if (!enabled) return;
@@ -228,6 +347,7 @@ class PerfProbe {
       file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'buildCounts': buildCounts,
+          'paintStats': paintStats,
           'frameStats': frameStats(full: full),
           'slowFrames': List<Map<String, Object?>>.unmodifiable(_slowFrames),
           'imageCache': _imageCacheStats(),

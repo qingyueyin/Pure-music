@@ -936,6 +936,29 @@ class _UniPageState<T> extends State<UniPage<T>> {
     );
   }
 
+  /// 内容区宽度变化后，网格列数跟着变，同一个滚动偏移会落到别的字母段上。
+  /// 这里把顶部条目锚回原来的索引；锚不动但顶部索引变了时也重建一次，
+  /// 让字母条按新宽度重算高亮（它只在滚动位置变化时刷新）。
+  void _realignAfterWidthChange(int anchor) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scrollController.hasClients) return;
+      if (currContentView != ContentView.table) return;
+      final position = scrollController.position;
+      if (anchor > 0) {
+        final target = _offsetForIndex(
+          anchor,
+        ).clamp(position.minScrollExtent, position.maxScrollExtent);
+        if (target != position.pixels) {
+          // 跳转会触发滚动监听，字母条随之按新宽度重算高亮
+          scrollController.jumpTo(target);
+          return;
+        }
+      }
+      if (_indexForOffset(position.pixels) == anchor) return;
+      setState(() {});
+    });
+  }
+
   Widget _contentRow(
     MultiSelectController<T>? multiSelectController,
     Widget listView,
@@ -947,7 +970,21 @@ class _UniPageState<T> extends State<UniPage<T>> {
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              _contentViewportWidth = constraints.maxWidth;
+              final width = constraints.maxWidth;
+              if (width != _contentViewportWidth) {
+                final previousWidth = _contentViewportWidth;
+                // 先按旧宽度记下顶部条目的索引，再更新宽度（_indexForOffset
+                // 依赖 _contentViewportWidth，必须在赋值前调用）。
+                final anchor = previousWidth > 0 &&
+                        currContentView == ContentView.table &&
+                        scrollController.hasClients
+                    ? _indexForOffset(scrollController.offset)
+                    : null;
+                _contentViewportWidth = width;
+                if (previousWidth > 0 && anchor != null) {
+                  _realignAfterWidthChange(anchor);
+                }
+              }
               return MultiSelectPointerRegion<T>(
                 controller: multiSelectController,
                 child: _contentSwitcher(listView, tableMotionView),

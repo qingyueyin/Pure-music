@@ -626,8 +626,35 @@ class _GlyphEntry {
   final String char;
   final TextStyle style;
   final TextPainter painter;
+  final int? styleKey;
 
-  _GlyphEntry(this.char, this.style, this.painter);
+  _GlyphEntry(this.char, this.style, this.painter, {this.styleKey});
+}
+
+/// 一条翻译/罗马音的已排版段落，用于避免每帧重新 layout。
+class _SubPaintEntry {
+  final String text;
+  final TextStyle style;
+  final TextAlign textAlign;
+  final double maxWidth;
+  final TextPainter painter;
+
+  _SubPaintEntry(
+    this.text,
+    this.style,
+    this.textAlign,
+    this.maxWidth,
+    this.painter,
+  );
+}
+
+/// 发光字样式：Paint 与 TextStyle 成对缓存，Paint 创建后不再改色。
+class _GlowStyleEntry {
+  final Paint paint;
+  final TextStyle style;
+  final int styleKey;
+
+  _GlowStyleEntry(this.paint, this.style, this.styleKey);
 }
 
 /// 放大中的字：先按高倍栅格化，再整体缩放绘制。
@@ -1189,6 +1216,9 @@ class LyricsLinePainter extends CustomPainter {
   static int _poolHitCount = 0;
   static int _poolMissCount = 0;
   static final _measureCache = <String, double>{};
+  // 翻译/罗马音排版缓存：同一行每帧都重排一次太古贵，文本+样式+宽度不变就复用
+  static final _subPaintCache = <int, _SubPaintEntry>{};
+  static const _maxSubPaintCacheSize = 64;
   static const _maxMeasureCacheSize = 500;
   static final _blurFilterCache = <double, MaskFilter>{};
   static const _maxBlurFilterCacheSize = 24;
@@ -1197,6 +1227,13 @@ class LyricsLinePainter extends CustomPainter {
   // 逐字字形缓存：段落排版一次，之后每帧只 paint
   static final _glyphCache = <int, _GlyphEntry>{};
   static const _maxGlyphCacheSize = 128;
+  // 发光字缓存：按（字, 基础样式签名, sigma 档, 量化 alpha 档, 颜色）命中，
+  // 避免每帧两次 TextSpan + layout。
+  static final _glowGlyphCache = <int, _GlyphEntry>{};
+  static const _maxGlowGlyphCacheSize = 1024;
+  static final _glowStyleCache = <int, _GlowStyleEntry>{};
+  static const _maxGlowStyleCacheSize = 512;
+  static const _glowAlphaSteps = 32;
   // 放大字的位图缓存：栅格化一次，缩放时只采样
   static final _scaledGlyphCache = <int, _ScaledGlyphEntry>{};
   static const _maxScaledGlyphCacheSize = 96;
@@ -1360,24 +1397,6 @@ class LyricsLinePainter extends CustomPainter {
     );
   }
 
-  TextStyle _copyTextStyleWithForeground(
-    TextStyle base,
-    Paint foreground, {
-    List<Shadow>? shadows,
-  }) {
-    return TextStyle(
-      fontFamily: base.fontFamily,
-      fontFamilyFallback: base.fontFamilyFallback,
-      fontSize: base.fontSize,
-      foreground: foreground,
-      fontWeight: base.fontWeight,
-      letterSpacing: base.letterSpacing,
-      shadows: PerfLayers.shadow ? (shadows ?? base.shadows) : null,
-      height: base.height,
-      fontVariations: base.fontVariations,
-    );
-  }
-
   Color _styleColor(TextStyle style, Color fallback) {
     return style.color ?? style.foreground?.color ?? fallback;
   }
@@ -1397,6 +1416,15 @@ class LyricsLinePainter extends CustomPainter {
       entry.painter.dispose();
     }
     _glyphCache.clear();
+    for (final entry in _glowGlyphCache.values) {
+      entry.painter.dispose();
+    }
+    _glowGlyphCache.clear();
+    _glowStyleCache.clear();
+    for (final entry in _subPaintCache.values) {
+      entry.painter.dispose();
+    }
+    _subPaintCache.clear();
     for (final entry in _scaledGlyphCache.values) {
       entry.image.dispose();
     }
@@ -1421,6 +1449,14 @@ class LyricsLinePainter extends CustomPainter {
     }
     while (_glyphCache.length > 32) {
       _glyphCache.remove(_glyphCache.keys.first)!.painter.dispose();
+    }
+    while (_glowGlyphCache.length > 512) {
+      _glowGlyphCache.remove(_glowGlyphCache.keys.first)!.painter.dispose();
+    }
+    // 不清 _glowStyleCache：样式对象一旦被清，字形缓存里同一 styleKey 的
+    // 旧条目会因为 Paint 不是同一个实例而全部失效，下一帧整行重排。
+    while (_subPaintCache.length > 16) {
+      _subPaintCache.remove(_subPaintCache.keys.first)!.painter.dispose();
     }
     while (_scaledGlyphCache.length > 24) {
       _scaledGlyphCache.remove(_scaledGlyphCache.keys.first)!.image.dispose();
@@ -1526,6 +1562,79 @@ class LyricsLinePainter extends CustomPainter {
     if (_glyphCache.length > _maxGlyphCacheSize) {
       final oldest = _glyphCache.keys.first;
       final removed = _glyphCache.remove(oldest);
+      if (removed != null && !identical(removed.painter, painter)) {
+        removed.painter.dispose();
+      }
+    }
+  }
+
+  /// 取发光字用的 Paint + TextStyle。alpha 量化到 1/32 档，档内复用同一份，
+  /// Paint 创建后不再改色（否则后续帧的字符会把这份颜色改掉）。
+  _GlowStyleEntry _glowStyleEntry({
+    required TextStyle base,
+    required int baseSignature,
+    required double sigma,
+    required Color color,
+    required double alpha,
+  }) {
+    final alphaStep = (alpha * _glowAlphaSteps).round().clamp(
+      1,
+      _glowAlphaSteps,
+    );
+    final sigmaKey = (sigma * 100).round();
+    final styleKey = Object.hash(
+      baseSignature,
+      sigmaKey,
+      alphaStep,
+      color.toARGB32(),
+    );
+    final cached = _glowStyleCache[styleKey];
+    if (cached != null) {
+      _glowStyleCache.remove(styleKey);
+      _glowStyleCache[styleKey] = cached;
+      return cached;
+    }
+    final paint = Paint()
+      ..maskFilter = _blurFilter(sigma)
+      ..blendMode = BlendMode.screen
+      ..color = color.withValues(alpha: alphaStep / _glowAlphaSteps);
+    final style = base.copyWith(color: null, foreground: paint, shadows: null);
+    final entry = _GlowStyleEntry(paint, style, styleKey);
+    if (_glowStyleCache.length >= _maxGlowStyleCacheSize) {
+      _glowStyleCache.remove(_glowStyleCache.keys.first);
+    }
+    _glowStyleCache[styleKey] = entry;
+    return entry;
+  }
+
+  void _paintGlowGlyph({
+    required Canvas canvas,
+    required String char,
+    required _GlowStyleEntry glow,
+    required Offset offset,
+  }) {
+    final key = Object.hash(char, glow.styleKey);
+    final cached = _glowGlyphCache[key];
+    if (cached != null && cached.styleKey == glow.styleKey) {
+      _glowGlyphCache.remove(key);
+      _glowGlyphCache[key] = cached;
+      cached.painter.paint(canvas, offset);
+      return;
+    }
+    final painter =
+        cached?.painter ?? TextPainter(textDirection: TextDirection.ltr);
+    painter.text = TextSpan(text: char, style: glow.style);
+    painter.layout();
+    _glyphLayoutCount++;
+    painter.paint(canvas, offset);
+    _glowGlyphCache[key] = _GlyphEntry(
+      char,
+      glow.style,
+      painter,
+      styleKey: glow.styleKey,
+    );
+    if (_glowGlyphCache.length > _maxGlowGlyphCacheSize) {
+      final removed = _glowGlyphCache.remove(_glowGlyphCache.keys.first);
       if (removed != null && !identical(removed.painter, painter)) {
         removed.painter.dispose();
       }
@@ -1712,6 +1821,12 @@ class LyricsLinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final paintWatch = PerfProbe.beginPaint();
+    PerfProbe.notePaintKind(
+      isMainLine: isMainLine,
+      isHighlightActive: isHighlightActive,
+      hasTick: currentTimeListenable != null,
+    );
     final syncLine = line;
     if (isMainLine &&
         isHighlightActive &&
@@ -1728,6 +1843,11 @@ class LyricsLinePainter extends CustomPainter {
     } else if (line is LrcLine) {
       _paintLrcLine(canvas, size);
     }
+    PerfProbe.noteLyricLayouts(
+      glyph: _glyphLayoutCount,
+      char: _layoutBuildCount,
+    );
+    PerfProbe.endPaint(paintWatch);
   }
 
   void _paintSyncLine(Canvas canvas, Size size) {
@@ -1887,35 +2007,35 @@ class LyricsLinePainter extends CustomPainter {
         if (track == LyricLineTrack.translation &&
             syncLine.translation != null) {
           final translated = ZhConverter.convert(syncLine.translation!, zhMode);
-          final tp = _buildTextPainter(
-            translated,
-            _trackPaintColor(translationColor, track),
-            translationFontSize,
-            translationWeight,
-            letterSpace,
-            isTranslation: true,
+          final subWatch = PerfProbe.beginSubLayout();
+          final tp = _obtainSubPainter(
+            text: translated,
+            color: _trackPaintColor(translationColor, track),
+            fontSize: translationFontSize,
+            fontWeight: translationWeight,
+            letterSpacing: letterSpace,
             textAlign: blockTextAlign,
+            maxWidth: maxWidth,
           );
-          tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+          PerfProbe.endSubLayout(subWatch);
           tp.paint(canvas, Offset(padding.left, preCursorY));
           preCursorY += tp.height;
-          recycleTextPainter(tp);
         } else if (track == LyricLineTrack.romanization &&
             syncLine.romanLyric != null) {
           final romanText = ZhConverter.convert(syncLine.romanLyric!, zhMode);
-          final tp = _buildTextPainter(
-            romanText,
-            _trackPaintColor(secondaryColor, track),
-            romanFontSize,
-            romanWeight,
-            letterSpace,
-            isTranslation: true,
+          final subWatch = PerfProbe.beginSubLayout();
+          final tp = _obtainSubPainter(
+            text: romanText,
+            color: _trackPaintColor(secondaryColor, track),
+            fontSize: romanFontSize,
+            fontWeight: romanWeight,
+            letterSpacing: letterSpace,
             textAlign: blockTextAlign,
+            maxWidth: maxWidth,
           );
-          tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+          PerfProbe.endSubLayout(subWatch);
           tp.paint(canvas, Offset(padding.left, preCursorY));
           preCursorY += tp.height;
-          recycleTextPainter(tp);
         }
       }
     }
@@ -2033,30 +2153,7 @@ class LyricsLinePainter extends CustomPainter {
       final farGlowSigma = (fontSize * (0.22 + 0.05 * effectStrength))
           .clamp(7.0, 12.0)
           .toDouble();
-      final nearGlowPaint = hasGlow
-          ? (Paint()
-              ..maskFilter = _blurFilter(nearGlowSigma)
-              ..blendMode = BlendMode.screen)
-          : null;
-      final farGlowPaint = hasGlow
-          ? (Paint()
-              ..maskFilter = _blurFilter(farGlowSigma)
-              ..blendMode = BlendMode.screen)
-          : null;
-      final nearGlowStyle = nearGlowPaint == null
-          ? null
-          : style.copyWith(
-              color: null,
-              foreground: nearGlowPaint,
-              shadows: null,
-            );
-      final farGlowStyle = farGlowPaint == null
-          ? null
-          : style.copyWith(
-              color: null,
-              foreground: farGlowPaint,
-              shadows: null,
-            );
+      final glowBaseSignature = hasGlow ? _styleSignature(style) : 0;
       final glyphBaseline = _glyphBaseline(style);
       for (final info in wc) {
         if (charFilter != null && !charFilter(info)) continue;
@@ -2079,31 +2176,39 @@ class LyricsLinePainter extends CustomPainter {
           canvas.scale(scale);
           canvas.translate(-centerX, -baselineY);
         }
-        if (nearGlowPaint != null &&
-            nearGlowStyle != null &&
-            farGlowPaint != null &&
-            farGlowStyle != null) {
+        if (hasGlow) {
           var pulse = _lyricEffectParabola(info.effectProgress);
           if (glowHold > 0.0) {
             pulse = max(pulse, info.charProgress * glowHold);
           }
           pulse = lyricExitGlowAlpha(pulse, exitMix);
-          final adjustedAlpha = resolvedGlowColor!.a * glowAlpha * pulse;
+          final adjustedAlpha = resolvedGlowColor.a * glowAlpha * pulse;
           if (adjustedAlpha > 0.02) {
-            farGlowPaint.color = resolvedGlowColor.withValues(
-              alpha: adjustedAlpha * 0.55,
+            final glowColor = resolvedGlowColor;
+            _paintGlowGlyph(
+              canvas: canvas,
+              char: info.char,
+              glow: _glowStyleEntry(
+                base: style,
+                baseSignature: glowBaseSignature,
+                sigma: farGlowSigma,
+                color: glowColor,
+                alpha: adjustedAlpha * 0.55,
+              ),
+              offset: paintOffset,
             );
-            tp.text = TextSpan(text: info.char, style: farGlowStyle);
-            tp.layout();
-            _glyphLayoutCount++;
-            tp.paint(canvas, paintOffset);
-            nearGlowPaint.color = resolvedGlowColor.withValues(
-              alpha: adjustedAlpha,
+            _paintGlowGlyph(
+              canvas: canvas,
+              char: info.char,
+              glow: _glowStyleEntry(
+                base: style,
+                baseSignature: glowBaseSignature,
+                sigma: nearGlowSigma,
+                color: glowColor,
+                alpha: adjustedAlpha,
+              ),
+              offset: paintOffset,
             );
-            tp.text = TextSpan(text: info.char, style: nearGlowStyle);
-            tp.layout();
-            _glyphLayoutCount++;
-            tp.paint(canvas, paintOffset);
           }
         }
         if (paintText) {
@@ -2251,13 +2356,6 @@ class LyricsLinePainter extends CustomPainter {
           ],
           stops: [0.0, sweepP, p1],
         ).createShader(bounds);
-      if (blurSigma > 0.01) {
-        gradientPaint.maskFilter = _blurFilter(blurSigma);
-      }
-      final gradientPlayedStyle = _copyTextStyleWithForeground(
-        playedStyle,
-        gradientPaint,
-      );
 
       if (isMainVocalActive && config.liftStyle == LyricLiftStyle.cosine) {
         final lineEndX = identical(group, lineGroups.last)
@@ -2320,7 +2418,9 @@ class LyricsLinePainter extends CustomPainter {
       } else if (clippedHighlightR > left) {
         canvas.save();
         canvas.clipRect(playedClip);
-        // 扫光不透明段用纯色缓存字形，渐变带里只有几个字需要逐帧排版
+        // 扫光不透明段用纯色缓存字形；渐变带不再逐字用渐变样式排版
+        // （带动画的 style 每帧都要重新 layout，单字约 0.8ms），
+        // 改成：纯色字形画进小图层，再用 dstIn 渐变遮罩淡出，视觉等价。
         final solidEnd = left + bw * sweepP;
         final fadeEnd = left + bw * p1;
         bool isSolid(_CharInfo info) => info.x + info.width <= solidEnd + 0.01;
@@ -2334,13 +2434,51 @@ class LyricsLinePainter extends CustomPainter {
             applyScale: config.enableGlow,
             charFilter: isSolid,
           );
-          paintWord(
-            wc,
-            gradientPlayedStyle,
-            wc.hasLift,
-            applyScale: config.enableGlow,
-            charFilter: isFade,
+        }
+        // 渐变带要盖住跨在扫光位置上的那个字。只从 solidEnd 起，
+        // 这个字的左半边会被图层边界裁掉，暗色层露出来、只剩扫光处的窄条，
+        // 看起来就是灰字上叠了一道错位的白影。
+        // 起点取带内最左字的左沿，再按字宽留缩放余量：
+        // 字最多放大到 1.26 倍，左沿理论外扩 13% 字宽，这里取 16% 留余量。
+        var bandLeft = solidEnd;
+        for (final wc in words) {
+          for (final info in wc.chars) {
+            final pad = info.width * 0.16;
+            if (isFade(info) && info.x - pad < bandLeft) {
+              bandLeft = info.x - pad;
+            }
+          }
+        }
+        bandLeft = bandLeft.clamp(left - 2.0, right);
+        final bandRight = (fadeEnd + 2.0).clamp(left, right + 2.0);
+        if (bandRight > bandLeft) {
+          final bandRect = Rect.fromLTRB(
+            bandLeft,
+            top - clipPad,
+            bandRight,
+            bottom + clipPad,
           );
+          canvas.saveLayer(bandRect, Paint());
+          for (final wc in words) {
+            paintWord(
+              wc,
+              playedStyle,
+              wc.hasLift,
+              applyScale: config.enableGlow,
+              charFilter: isFade,
+            );
+          }
+          canvas.drawRect(
+            // 遮罩必须比图层边界大一圈：saveLayer 的 bounds 会被 Skia 向外扩
+            // 1px 以容纳抗锯齿，而 dstIn 只作用于实际画到的像素。若遮罩严格
+            // 等于 bandRect，右边界那一列落在遮罩之外，会保留图层里的白色字形，
+            // 在暗字上留下一条随扫光移动的 1px 白竖线。
+            bandRect.inflate(2.0),
+            Paint()
+              ..shader = gradientPaint.shader
+              ..blendMode = BlendMode.dstIn,
+          );
+          canvas.restore();
         }
         canvas.restore();
       }
@@ -2371,36 +2509,36 @@ class LyricsLinePainter extends CustomPainter {
         if (track == LyricLineTrack.translation &&
             syncLine.translation != null) {
           final translated = ZhConverter.convert(syncLine.translation!, zhMode);
-          final tp = _buildTextPainter(
-            translated,
-            _trackPaintColor(translationColor, track),
-            translationFontSize,
-            translationWeight,
-            letterSpace,
-            isTranslation: true,
+          final subWatch = PerfProbe.beginSubLayout();
+          final tp = _obtainSubPainter(
+            text: translated,
+            color: _trackPaintColor(translationColor, track),
+            fontSize: translationFontSize,
+            fontWeight: translationWeight,
+            letterSpacing: letterSpace,
             textAlign: blockTextAlign,
+            maxWidth: maxWidth,
           );
-          tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+          PerfProbe.endSubLayout(subWatch);
           debugLyricTranslationY = cursorY;
           tp.paint(canvas, Offset(padding.left, cursorY));
           cursorY += tp.height;
-          recycleTextPainter(tp);
         } else if (track == LyricLineTrack.romanization &&
             syncLine.romanLyric != null) {
           final romanText = ZhConverter.convert(syncLine.romanLyric!, zhMode);
-          final tp = _buildTextPainter(
-            romanText,
-            _trackPaintColor(secondaryColor, track),
-            romanFontSize,
-            romanWeight,
-            letterSpace,
-            isTranslation: true,
+          final subWatch = PerfProbe.beginSubLayout();
+          final tp = _obtainSubPainter(
+            text: romanText,
+            color: _trackPaintColor(secondaryColor, track),
+            fontSize: romanFontSize,
+            fontWeight: romanWeight,
+            letterSpacing: letterSpace,
             textAlign: blockTextAlign,
+            maxWidth: maxWidth,
           );
-          tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+          PerfProbe.endSubLayout(subWatch);
           tp.paint(canvas, Offset(padding.left, cursorY));
           cursorY += tp.height;
-          recycleTextPainter(tp);
         }
       }
     }
@@ -3569,6 +3707,56 @@ class LyricsLinePainter extends CustomPainter {
     );
     tp.textDirection = TextDirection.ltr;
     tp.textAlign = textAlign;
+    return tp;
+  }
+
+  /// 翻译/罗马音段落：同样的文本、样式、宽度直接复用上一次的排版结果。
+  ///
+  /// 副轨文字在一行显示期间不会变，但主行逐字高亮每帧都会重画整行，
+  /// 之前每帧都要重排这几段（实测每帧 6 段、约 2.7ms），是 UI 线程最大的一笔。
+  TextPainter _obtainSubPainter({
+    required String text,
+    required Color color,
+    required double fontSize,
+    required FontWeight fontWeight,
+    required double letterSpacing,
+    required TextAlign textAlign,
+    required double maxWidth,
+  }) {
+    final style = _textStyle(
+      color: color,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      letterSpacing: letterSpacing,
+      height: config.translationLineHeight(config.fontWeight),
+    );
+    final key = Object.hash(text, style, textAlign, maxWidth);
+    final cached = _subPaintCache[key];
+    if (cached != null &&
+        cached.text == text &&
+        cached.style == style &&
+        cached.textAlign == textAlign &&
+        cached.maxWidth == maxWidth) {
+      _subPaintCache.remove(key);
+      _subPaintCache[key] = cached;
+      return cached.painter;
+    }
+    final tp = obtainTextPainter();
+    tp.text = TextSpan(text: text, style: style);
+    tp.textDirection = TextDirection.ltr;
+    tp.textAlign = textAlign;
+    tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+    if (_subPaintCache.length >= _maxSubPaintCacheSize) {
+      final oldest = _subPaintCache.keys.first;
+      _subPaintCache.remove(oldest)?.painter.dispose();
+    }
+    _subPaintCache[key] = _SubPaintEntry(
+      text,
+      style,
+      textAlign,
+      maxWidth,
+      tp,
+    );
     return tp;
   }
 

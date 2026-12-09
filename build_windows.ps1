@@ -332,7 +332,7 @@ function Update-RunnerRcVersion([string]$version) {
     $build = "0"
 
     $content = Get-Content -Path $runnerRcPath -Raw -Encoding UTF8
-    $content = $content -replace '(?m)^#define\s+VERSION_AS_NUMBER\s+[\d,]+$', "#define VERSION_AS_NUMBER $major,$minor,$patch,$build"
+    $content = $content -replace '(?m)^#define\s+VERSION_AS_NUMBER\s+[\d,]+\r?$', "#define VERSION_AS_NUMBER $major,$minor,$patch,$build"
     $content = $content -replace '(?m)^#define\s+PRODUCT_VERSION\s+"[^"]*"', "#define PRODUCT_VERSION `"$major.$minor.$patch`""
     $content = $content -replace '(?m)^#define\s+FILE_VERSION_STR\s+"[^"]*"', "#define FILE_VERSION_STR `"$major.$minor.$patch.$build`""
 
