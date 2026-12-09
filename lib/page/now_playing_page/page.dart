@@ -52,7 +52,6 @@ import 'package:pure_music/play_service/play_service.dart';
 import 'package:pure_music/native/bass/bass_player.dart';
 import 'package:pure_music/services/native/media_metadata_service.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
@@ -1983,7 +1982,8 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
   late final VoidCallback _nowPlayingListener;
   late final VoidCallback _positionSyncListener;
   Timer? _positionSyncTimer;
-  Ticker? _progressTicker;
+  Timer? _progressTimer;
+  final Stopwatch _progressClock = Stopwatch();
   Duration _lastProgressTickElapsed = Duration.zero;
   Duration _lastProcessedElapsed = Duration.zero;
   static const _progressTickInterval = Duration(milliseconds: 50); // ~20fps
@@ -2069,7 +2069,7 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     if (!WindowRenderGate.instance.framesEnabled.value) {
       _positionSyncTimer?.cancel();
       _positionSyncTimer = null;
-      _progressTicker?.stop();
+      _stopProgressTimer();
       _wavyActive = false;
       _lastWavyTick = null;
       return;
@@ -2079,7 +2079,7 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     if (!_isPlaying) {
       _positionSyncTimer?.cancel();
       _positionSyncTimer = null;
-      _progressTicker?.stop();
+      _stopProgressTimer();
       return;
     }
     _positionSyncTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
@@ -2089,12 +2089,23 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
   }
 
   void _startProgressTicker() {
-    if (_progressTicker?.isActive == true) return;
+    if (_progressTimer != null) return;
     _lastProgressTickElapsed = Duration.zero;
     _lastProcessedElapsed = Duration.zero;
     _lastWavyTick = null;
-    _progressTicker ??= createTicker(_onProgressTick);
-    _progressTicker!.start();
+    _progressClock
+      ..reset()
+      ..start();
+    _progressTimer = Timer.periodic(
+      _progressTickInterval,
+      (_) => _onProgressTick(_progressClock.elapsed),
+    );
+  }
+
+  void _stopProgressTimer() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _progressClock.stop();
   }
 
   void _onProgressTick(Duration elapsed) {
@@ -2153,7 +2164,7 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
   @override
   void dispose() {
     _positionSyncTimer?.cancel();
-    _progressTicker?.dispose();
+    _stopProgressTimer();
     _playbackService.playerStateNotifier.removeListener(_playerStateListener);
     _playbackService.nowPlayingNotifier.removeListener(_nowPlayingListener);
     _playbackService.positionSyncNotifier.removeListener(_positionSyncListener);
@@ -2790,7 +2801,8 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   bool _reduceMotion = false;
   bool _isSettling = false;
   int _rotationMemoryGeneration = 0;
-  Ticker? _rotationTicker;
+  Timer? _rotationTimer;
+  final Stopwatch _rotationClock = Stopwatch();
   Duration? _lastRotationTick;
 
   bool get _rotationCanContinue =>
@@ -2858,7 +2870,7 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
       return;
     }
 
-    final rotating = _rotationTicker?.isActive == true;
+    final rotating = _rotationTimer != null;
     if (!rotating || _isSettling) return;
     _stopRotationTicker();
     _rotationController.stop(canceled: false);
@@ -2878,14 +2890,21 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   }
 
   void _startRotationTicker() {
-    if (_rotationTicker?.isActive == true) return;
+    if (_rotationTimer != null) return;
     _lastRotationTick = null;
-    _rotationTicker ??= createTicker(_onRotationTick);
-    _rotationTicker!.start();
+    _rotationClock
+      ..reset()
+      ..start();
+    _rotationTimer = Timer.periodic(
+      _rotationTickInterval,
+      (_) => _onRotationTick(_rotationClock.elapsed),
+    );
   }
 
   void _stopRotationTicker() {
-    _rotationTicker?.stop();
+    _rotationTimer?.cancel();
+    _rotationTimer = null;
+    _rotationClock.stop();
     _lastRotationTick = null;
   }
 
@@ -2926,7 +2945,7 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   @override
   void dispose() {
     playback.playerStateNotifier.removeListener(_onPlayerStateChanged);
-    _rotationTicker?.dispose();
+    _stopRotationTicker();
     _rotationController.dispose();
     super.dispose();
   }
