@@ -97,7 +97,14 @@ pub fn plan_transition(
         return Ok(gapless_plan(outgoing, incoming, constraints));
     }
     if !relationship.is_same_album {
-        return conservative_cross_album_plan(outgoing, incoming, constraints);
+        // 跨专辑同样先走节拍准入；不满足时再退回 2–3 秒保守衔接。
+        let (beat, beat_notes) = beat_transition_plan(outgoing, incoming, constraints, config)?;
+        if let Some(plan) = beat {
+            return Ok(plan);
+        }
+        let mut plan = conservative_cross_album_plan(outgoing, incoming, constraints)?;
+        plan.diagnostics.extend(beat_notes);
+        return Ok(plan);
     }
     let exit_len = outgoing.exit.end_ms - outgoing.exit.start_ms;
     let entrance_len = incoming.entrance.end_ms - incoming.entrance.start_ms;
@@ -348,6 +355,17 @@ fn beat_transition_plan(
         let effective = 1.0 + percent / 100.0;
         (TransitionMode::BeatMatched, effective, percent)
     } else {
+        // tempo_at_cue 不可用时记录「若可用要改多少」；能力仍保持关闭。
+        if !constraints.tempo_at_cue_available
+            && (constraints.user_speed - 1.0).abs() <= FLOAT_EPS
+            && ratio_delta - TEMPO_RATIO_TOLERANCE <= FLOAT_EPS
+        {
+            let percent = ((matched_ratio - 1.0) * 1000.0).round() / 10.0;
+            diagnostics.push(diag(
+                "tempo_at_cue",
+                &format!("unavailable; beat_matched would need {percent:+.1}% tempo"),
+            ));
+        }
         diagnostics.push(diag(
             "phase_alignment",
             "near-tempo alignment without tempo change",

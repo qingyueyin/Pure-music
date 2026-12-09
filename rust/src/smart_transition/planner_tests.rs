@@ -424,10 +424,11 @@ fn shuffle_blocks_gapless() {
 
 #[test]
 fn different_album_uses_short_boundary_crossfade_for_calm_edges() {
-    let mut outgoing = profile("out-cross-album-calm", 120.0, 0.75, 0.8, 0.6, full_exit());
+    // 节拍证据不足（stability 0.5）时必须退回保守衔接。
+    let mut outgoing = profile("out-cross-album-calm", 120.0, 0.5, 0.8, 0.6, full_exit());
     outgoing.exit.onset_density = 0.05;
     outgoing.exit.average_energy_dbfs = -18.0;
-    let mut incoming = profile("in-cross-album-calm", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let mut incoming = profile("in-cross-album-calm", 120.0, 0.5, 0.8, 0.6, full_exit());
     incoming.entrance.onset_density = 0.05;
     incoming.entrance.average_energy_dbfs = -18.0;
     let plan = plan_transition(
@@ -453,8 +454,9 @@ fn different_album_uses_short_boundary_crossfade_for_calm_edges() {
 
 #[test]
 fn different_album_keeps_a_short_crossfade_for_active_edges() {
-    let outgoing = profile("out-cross-album-active", 120.0, 0.75, 0.8, 0.6, full_exit());
-    let incoming = profile("in-cross-album-active", 123.0, 0.75, 0.8, 0.6, full_exit());
+    // 节拍证据不足时，即使是活跃边界也保持 2–3 秒保守衔接。
+    let outgoing = profile("out-cross-album-active", 120.0, 0.5, 0.8, 0.6, full_exit());
+    let incoming = profile("in-cross-album-active", 123.0, 0.5, 0.8, 0.6, full_exit());
     let plan = plan_transition(
         &outgoing,
         &incoming,
@@ -469,6 +471,77 @@ fn different_album_keeps_a_short_crossfade_for_active_edges() {
     assert_eq!(plan.mode, TransitionMode::EnergyCrossfade);
     assert!((2000..=3000).contains(&plan.duration_ms));
     assert_eq!(plan.bass_tempo_percent, 0.0);
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn cross_album_beat_evidence_uses_beat_aligned_plan() {
+    // 跨专辑、tempo_at_cue 不可用：BPM 差 2.5% 走相位对齐，不再强制保守衔接。
+    let outgoing = profile("out-cross-beat", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let incoming = profile("in-cross-beat", 123.0, 0.75, 0.8, 0.6, full_exit());
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: false,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::BeatAligned);
+    assert_eq!(plan.bass_tempo_percent, 0.0);
+    assert!(plan.duration_ms >= 2000);
+    // 能力关闭时把「若可用需要多少 tempo」写进诊断，但不改播放速度。
+    assert!(plan
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "tempo_at_cue" && diagnostic.detail.contains("+2.5")));
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn cross_album_without_tempo_profile_falls_back_without_panic() {
+    let mut outgoing = profile("out-cross-no-tempo", 120.0, 0.75, 0.8, 0.6, full_exit());
+    outgoing.tempo = None;
+    let incoming = profile("in-cross-no-tempo", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: false,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::EnergyCrossfade);
+    assert!((2000..=3000).contains(&plan.duration_ms));
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn same_album_beat_dispatch_is_unchanged() {
+    let outgoing = profile("out-same-guard", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let incoming = profile("in-same-guard", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::BeatAligned);
+    assert!(!plan
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.detail == "different_album"));
     validate_transition_plan(&plan).unwrap();
 }
 
