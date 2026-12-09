@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
 
 import 'package:pure_music/native/bass/bass_player.dart';
@@ -32,8 +31,7 @@ class SpectrumBar extends StatefulWidget {
   State<SpectrumBar> createState() => _SpectrumBarState();
 }
 
-class _SpectrumBarState extends State<SpectrumBar>
-    with SingleTickerProviderStateMixin {
+class _SpectrumBarState extends State<SpectrumBar> {
   static const _lerpDurationMs = 110.0;
   static const _maxStepSeconds = 0.1;
   static const _settleEpsilon = 0.004;
@@ -44,9 +42,9 @@ class _SpectrumBarState extends State<SpectrumBar>
   StreamSubscription<Float32List>? _subscription;
   final _repaint = _RepaintTick();
   final _frame = _SpectrumFrame();
-  Ticker? _ticker;
+  Timer? _paintTimer;
+  final Stopwatch _paintClock = Stopwatch();
   Duration _lastTick = Duration.zero;
-  Duration? _lastPaint;
 
   Float32List _from = Float32List(0);
   Float32List _to = Float32List(0);
@@ -75,9 +73,7 @@ class _SpectrumBarState extends State<SpectrumBar>
     _backgroundIdle = WindowRenderGate.instance.backgroundIdle.value;
     _syncSpectrumSubscription();
     if (_backgroundIdle) {
-      _ticker?.stop();
-      _lastTick = Duration.zero;
-      _lastPaint = null;
+      _stopPaintTimer();
       _clearFrameToBaseline();
     }
   }
@@ -88,9 +84,7 @@ class _SpectrumBarState extends State<SpectrumBar>
     if (!_windowFramesEnabled) {
       _subscription?.cancel();
       _subscription = null;
-      _ticker?.stop();
-      _lastTick = Duration.zero;
-      _lastPaint = null;
+      _stopPaintTimer();
       _clearFrameToBaseline();
       return;
     }
@@ -119,9 +113,7 @@ class _SpectrumBarState extends State<SpectrumBar>
     if (tickerModeEnabled != _tickerModeEnabled) {
       _tickerModeEnabled = tickerModeEnabled;
       if (!tickerModeEnabled) {
-        _ticker?.stop();
-        _lastTick = Duration.zero;
-        _lastPaint = null;
+        _stopPaintTimer();
         _clearFrameToBaseline();
       }
       _syncSpectrumSubscription();
@@ -130,9 +122,7 @@ class _SpectrumBarState extends State<SpectrumBar>
     if (reduce != _reduceMotion) {
       _reduceMotion = reduce;
       if (reduce) {
-        _ticker?.stop();
-        _lastTick = Duration.zero;
-        _lastPaint = null;
+        _stopPaintTimer();
         _clearFrameToBaseline();
       }
       _syncSpectrumSubscription();
@@ -149,7 +139,7 @@ class _SpectrumBarState extends State<SpectrumBar>
     );
     _playback.playerStateNotifier.removeListener(_onPlayerStateChanged);
     _subscription?.cancel();
-    _ticker?.dispose();
+    _stopPaintTimer();
     _repaint.dispose();
     super.dispose();
   }
@@ -173,7 +163,7 @@ class _SpectrumBarState extends State<SpectrumBar>
     _from.setAll(0, _frame.values);
     _to.setAll(0, data);
     _t = 0.0;
-    _ensureTicker();
+    _ensurePaintTimer();
   }
 
   void _onPlayerStateChanged() {
@@ -195,7 +185,7 @@ class _SpectrumBarState extends State<SpectrumBar>
     _from.setAll(0, _frame.values);
     _to.fillRange(0, _to.length, 0.0);
     _t = 0.0;
-    _ensureTicker();
+    _ensurePaintTimer();
   }
 
   void _clearFrameToBaseline() {
@@ -211,20 +201,26 @@ class _SpectrumBarState extends State<SpectrumBar>
     _repaint.bump();
   }
 
-  void _ensureTicker() {
+  void _ensurePaintTimer() {
     if (!_tickerModeEnabled) return;
-    final ticker = _ticker ??= createTicker(_onTick);
-    if (!ticker.isActive) {
-      _lastTick = Duration.zero;
-      _lastPaint = null;
-      ticker.start();
-    }
+    if (_paintTimer != null) return;
+    _lastTick = Duration.zero;
+    _paintClock
+      ..reset()
+      ..start();
+    _paintTimer = Timer.periodic(_paintInterval, (_) {
+      _onTick(_paintClock.elapsed);
+    });
+  }
+
+  void _stopPaintTimer() {
+    _paintTimer?.cancel();
+    _paintTimer = null;
+    _paintClock.stop();
+    _lastTick = Duration.zero;
   }
 
   void _onTick(Duration elapsed) {
-    final lastPaint = _lastPaint;
-    if (lastPaint != null && elapsed - lastPaint < _paintInterval) return;
-    _lastPaint = elapsed;
     var dtSeconds = _lastTick == Duration.zero
         ? 0.016
         : (elapsed - _lastTick).inMicroseconds / 1e6;
@@ -248,7 +244,7 @@ class _SpectrumBarState extends State<SpectrumBar>
       if (settled) {
         _frame.values.setAll(0, _to);
         _repaint.bump();
-        _ticker?.stop();
+        _stopPaintTimer();
       }
     }
   }

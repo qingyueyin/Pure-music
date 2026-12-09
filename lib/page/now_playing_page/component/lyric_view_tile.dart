@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:pure_music/core/enums.dart';
@@ -11,7 +12,6 @@ import 'package:pure_music/play_service/play_service.dart';
 import 'package:pure_music/play_service/lyric_service.dart'
     show lyricWordPreSwitchMs;
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:pure_music/core/perf_probe.dart';
 
 const compactTransitionTileHeight = 24.0;
@@ -603,8 +603,9 @@ class _TransitionControllerManager {
 
   _TransitionControllerManager._();
 
-  Ticker? _progressTicker;
+  Timer? _progressTimer;
   final Stopwatch _positionClock = Stopwatch();
+  final Stopwatch _tickClock = Stopwatch();
   final Set<LyricTransitionTileController> _controllers = {};
   // 每帧遍历用的快照缓冲，复用避免逐帧分配。
   final List<LyricTransitionTileController> _tickSnapshot = [];
@@ -612,7 +613,6 @@ class _TransitionControllerManager {
   int _lastNativeSyncMs = 0;
   static const int _nativeSyncMs = 1000;
   Duration _lastTickElapsed = Duration.zero;
-  Duration? _lastPaintElapsed;
   Duration? _lastCountdownElapsed;
   late final VoidCallback _playerStateListener = _syncPlaybackState;
   late final VoidCallback _positionSyncListener = _syncPosition;
@@ -732,18 +732,22 @@ class _TransitionControllerManager {
       _stopProgressTicker();
       return;
     }
-    _progressTicker ??= Ticker(_tickProgress);
-    if (_progressTicker!.isActive) return;
+    if (_progressTimer != null) return;
     _lastTickElapsed = Duration.zero;
-    _lastPaintElapsed = null;
     _lastCountdownElapsed = null;
-    _progressTicker!.start();
+    _tickClock
+      ..reset()
+      ..start();
+    _progressTimer = Timer.periodic(lyricTransitionFrameInterval, (_) {
+      _tickProgress(_tickClock.elapsed);
+    });
   }
 
   void _stopProgressTicker() {
-    _progressTicker?.stop();
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _tickClock.stop();
     _lastTickElapsed = Duration.zero;
-    _lastPaintElapsed = null;
     _lastCountdownElapsed = null;
     _positionClock.stop();
   }
@@ -753,12 +757,6 @@ class _TransitionControllerManager {
       _syncProgressTicker();
       return;
     }
-    final lastPaint = _lastPaintElapsed;
-    if (lastPaint != null &&
-        elapsed - lastPaint < lyricTransitionFrameInterval) {
-      return;
-    }
-    _lastPaintElapsed = elapsed;
     final tickDelta = _lastTickElapsed == Duration.zero
         ? Duration.zero
         : elapsed - _lastTickElapsed;
