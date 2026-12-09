@@ -2810,6 +2810,17 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
       (_playerState == PlayerState.stalled &&
           playback.nowPlayingChangedRecently);
 
+  /// 最小化/托盘/整窗被盖住时和 TickerMode 一样停表，恢复后再接上。
+  bool get _windowTickersEnabled {
+    final gate = WindowRenderGate.instance;
+    return gate.framesEnabled.value && !gate.backgroundIdle.value;
+  }
+
+  void _onWindowGateChanged() {
+    if (!mounted) return;
+    _syncRotation(immediate: false);
+  }
+
   void _onRotationValueChanged() {
     _PlaybackCoverRotationMemory.track(
       turns: _rotationController.value,
@@ -2833,6 +2844,8 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
     _rotationController.addListener(_onRotationValueChanged);
     _playerState = playback.playerStateNotifier.value;
     playback.playerStateNotifier.addListener(_onPlayerStateChanged);
+    WindowRenderGate.instance.framesEnabled.addListener(_onWindowGateChanged);
+    WindowRenderGate.instance.backgroundIdle.addListener(_onWindowGateChanged);
     _syncRotation(immediate: true);
   }
 
@@ -2854,7 +2867,7 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   }
 
   void _syncRotation({required bool immediate}) {
-    if (!widget.rotate || _reduceMotion) {
+    if (!widget.rotate || _reduceMotion || !_windowTickersEnabled) {
       _stopRotationTicker();
       _rotationController.stop(canceled: false);
       _isSettling = false;
@@ -2945,6 +2958,12 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   @override
   void dispose() {
     playback.playerStateNotifier.removeListener(_onPlayerStateChanged);
+    WindowRenderGate.instance.framesEnabled.removeListener(
+      _onWindowGateChanged,
+    );
+    WindowRenderGate.instance.backgroundIdle.removeListener(
+      _onWindowGateChanged,
+    );
     _stopRotationTicker();
     _rotationController.dispose();
     super.dispose();

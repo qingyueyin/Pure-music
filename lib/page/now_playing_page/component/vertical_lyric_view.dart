@@ -741,6 +741,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       _updateNextLyricLine,
     );
     WindowRenderGate.instance.framesEnabled.addListener(_onWindowFramesEnabled);
+    WindowRenderGate.instance.backgroundIdle.addListener(_onWindowGateChanged);
     _contentResyncListener = _queueContentResync;
     _positionResyncListener = _queuePositionResync;
     playbackService.nowPlayingNotifier.addListener(_contentResyncListener);
@@ -765,8 +766,11 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       widget.lyric.isWordByWord && widget.lyric.lines.isNotEmpty;
 
   void _syncSharedLyricTicker() {
+    final gate = WindowRenderGate.instance;
     final shouldRun =
         !_disposed &&
+        gate.framesEnabled.value &&
+        !gate.backgroundIdle.value &&
         _needsSharedLyricPosition &&
         playbackService.playerState == PlayerState.playing;
     if (!shouldRun) {
@@ -1013,6 +1017,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   }
 
   void _onWindowFramesEnabled() {
+    _syncSharedLyricTicker();
     if (!WindowRenderGate.instance.framesEnabled.value) {
       _stopPositionResyncWindow();
       _discardPendingLyricLineUpdates();
@@ -1028,6 +1033,10 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     _startPositionResyncWindow();
     lyricService.forceEmitCurrentLine();
     _syncToPlaybackPosition(duration: Duration.zero, forceScroll: true);
+  }
+
+  void _onWindowGateChanged() {
+    _syncSharedLyricTicker();
   }
 
   void _enqueueLyricLineUpdate(LyricLineUpdate update) {
@@ -3288,6 +3297,9 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     LyricManualOffset.instance.removeListener(_onManualOffset);
     WindowRenderGate.instance.framesEnabled.removeListener(
       _onWindowFramesEnabled,
+    );
+    WindowRenderGate.instance.backgroundIdle.removeListener(
+      _onWindowGateChanged,
     );
     lyricLineStreamSubscription.cancel();
     _stopSharedLyricTimer();
