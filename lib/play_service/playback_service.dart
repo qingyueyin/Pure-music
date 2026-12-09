@@ -165,6 +165,8 @@ class PlaybackService extends ChangeNotifier {
       'energy_crossfade' => '已交叉淡化',
       'beat_aligned' => '已按节拍对齐',
       'beat_matched' => '已按节拍对齐',
+      'beat_cut' => '已按拍点切入',
+      'tail_ride' => '已跟随尾部淡出',
       _ => null,
     };
   }

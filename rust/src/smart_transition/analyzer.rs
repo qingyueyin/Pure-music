@@ -12,9 +12,27 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use super::channel_fold::fold_frame;
-use super::config::{analysis_config_hash, validate_analysis_config, AnalysisConfig};
+use super::config::{
+    analysis_config_hash, validate_analysis_config, AnalysisConfig, PROFILE_SCHEMA_VERSION,
+};
 use super::model::{validate_track_profile, RegionProfile, TempoProfile, TrackProfile};
 use super::resample::{LinearResampler, LowPassState};
+
+/// 首尾能量斜率的统计窗口：前/后 8 秒（10 ms 能量窗）。
+const EDGE_SLOPE_WINDOW_MS: f64 = 8000.0;
+/// starts_hot / ends_hot 的统计窗口：首/尾 3 秒。
+const HOT_WINDOW_MS: f64 = 3000.0;
+/// 低于该 dBFS 的窗口视为数字静音，不参与斜率回归，避免 -160 地板拉爆斜率。
+const EDGE_SLOPE_FLOOR_DBFS: f64 = -90.0;
+/// 斜率回归至少需要的有效窗口数（10 ms 窗）。
+const EDGE_SLOPE_MIN_POINTS: usize = 4;
+/// 尾部单调性检查的分块宽度。
+const TAIL_MONOTONIC_BLOCK_MS: f64 = 1000.0;
+/// 尾部单调性允许的块间抖动。
+const TAIL_MONOTONIC_TOLERANCE_DB: f64 = 0.5;
+/// 空白块按该 dBFS 计入单调性（接近静音）。
+const SILENT_BLOCK_DBFS: f64 = -120.0;
+const HOT_RATIO_LIMIT: f64 = 100.0;
 
 #[derive(Debug)]
 pub enum AnalyzerError {
@@ -246,11 +264,48 @@ impl StreamingAnalysis {
             self.config.sample_rate_hz,
         );
 
+        let window_energies = window_energies_from(&self.energy_windows, self.config.sample_rate_hz);
+        let median_rms = median(
+            &window_energies
+                .iter()
+                .map(|window| window.rms)
+                .collect::<Vec<_>>(),
+        );
+        let median_db = amplitude_dbfs(median_rms);
+        let duration_f = duration_ms as f64;
+        let head_energy_slope_db_per_s = edge_energy_slope_db_per_s(
+            &window_energies,
+            0.0,
+            EDGE_SLOPE_WINDOW_MS.min(duration_f),
+            median_db,
+        );
+        let tail_energy_slope_db_per_s = edge_energy_slope_db_per_s(
+            &window_energies,
+            (duration_f - EDGE_SLOPE_WINDOW_MS).max(0.0),
+            duration_f,
+            median_db,
+        );
+        let starts_hot_ratio =
+            hot_window_ratio(&window_energies, 0.0, HOT_WINDOW_MS.min(duration_f), median_rms);
+        let ends_hot_ratio = hot_window_ratio(
+            &window_energies,
+            (duration_f - HOT_WINDOW_MS).max(0.0),
+            duration_f,
+            median_rms,
+        );
+        let tail_energy_monotonic = tail_energy_monotonic(&window_energies, duration_f);
+
         let profile = TrackProfile {
             profile_key,
+            schema_version: PROFILE_SCHEMA_VERSION,
             duration_ms,
             audible_start_ms: audible_start_ms.min(duration_ms),
             audible_end_ms: audible_end_ms.min(duration_ms),
+            head_energy_slope_db_per_s,
+            tail_energy_slope_db_per_s,
+            starts_hot_ratio,
+            ends_hot_ratio,
+            tail_energy_monotonic,
             integrated_rms_dbfs,
             peak_dbfs: peak_dbfs.max(integrated_rms_dbfs),
             tempo,
@@ -397,6 +452,134 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), AnalyzerError> {
     } else {
         Ok(())
     }
+}
+
+/// 10 ms 能量窗的派生量：起点（ms）、RMS dBFS、线性 RMS。
+#[derive(Clone, Copy)]
+struct WindowEnergy {
+    start_ms: f64,
+    db: f64,
+    rms: f64,
+}
+
+fn window_energies_from(windows: &[EnergyWindow], sample_rate: u32) -> Vec<WindowEnergy> {
+    let rate = sample_rate as f64;
+    windows
+        .iter()
+        .filter_map(|window| {
+            let samples = window.end_sample.saturating_sub(window.start_sample) as f64;
+            if samples <= 0.0 {
+                return None;
+            }
+            let rms = (window.sum_sq / samples).sqrt();
+            Some(WindowEnergy {
+                start_ms: window.start_sample as f64 * 1000.0 / rate,
+                db: amplitude_dbfs(rms),
+                rms,
+            })
+        })
+        .collect()
+}
+
+/// 最小二乘斜率，x 单位为秒，返回 dB/s；点数不足或 x 无方差时返回 0。
+fn regression_slope_db_per_s(points: &[(f64, f64)]) -> f64 {
+    if points.len() < EDGE_SLOPE_MIN_POINTS {
+        return 0.0;
+    }
+    let count = points.len() as f64;
+    let mean_x = points.iter().map(|(x, _)| x).sum::<f64>() / count;
+    let mean_y = points.iter().map(|(_, y)| y).sum::<f64>() / count;
+    let mut covariance = 0.0;
+    let mut variance = 0.0;
+    for (x, y) in points {
+        let dx = x - mean_x;
+        covariance += dx * (y - mean_y);
+        variance += dx * dx;
+    }
+    if variance <= 1e-9 {
+        0.0
+    } else {
+        covariance / variance
+    }
+}
+
+/// 指定时间窗内相对全曲中位能量的线性回归斜率（dB/s）。
+fn edge_energy_slope_db_per_s(
+    energies: &[WindowEnergy],
+    start_ms: f64,
+    end_ms: f64,
+    reference_db: f64,
+) -> f64 {
+    let points = energies
+        .iter()
+        .filter(|window| {
+            window.start_ms >= start_ms
+                && window.start_ms < end_ms
+                && window.db > EDGE_SLOPE_FLOOR_DBFS
+        })
+        .map(|window| (window.start_ms / 1000.0, window.db - reference_db))
+        .collect::<Vec<_>>();
+    regression_slope_db_per_s(&points)
+}
+
+/// 首/尾窗口的 RMS 相对全曲中位 RMS 的比值；中位为 0 时返回 0。
+fn hot_window_ratio(
+    energies: &[WindowEnergy],
+    start_ms: f64,
+    end_ms: f64,
+    median_rms: f64,
+) -> f64 {
+    if median_rms <= 1e-9 {
+        return 0.0;
+    }
+    let mut sum_sq = 0.0;
+    let mut count = 0.0;
+    for window in energies {
+        if window.start_ms >= start_ms && window.start_ms < end_ms {
+            sum_sq += window.rms * window.rms;
+            count += 1.0;
+        }
+    }
+    if count == 0.0 {
+        return 0.0;
+    }
+    (((sum_sq / count).sqrt() / median_rms) as f64).clamp(0.0, HOT_RATIO_LIMIT)
+}
+
+/// 尾部最后 8 秒按 1 秒分块，块均值逐块不上升（容忍 0.5 dB 抖动）。
+fn tail_energy_monotonic(energies: &[WindowEnergy], duration_ms: f64) -> bool {
+    let window_start = (duration_ms - EDGE_SLOPE_WINDOW_MS).max(0.0);
+    let span = duration_ms - window_start;
+    if span < 2000.0 {
+        return false;
+    }
+    let mut block_means = Vec::with_capacity(8);
+    let block_count = (span / TAIL_MONOTONIC_BLOCK_MS).ceil().max(1.0) as usize;
+    for index in 0..block_count {
+        let block_start = window_start + index as f64 * TAIL_MONOTONIC_BLOCK_MS;
+        let block_end =
+            (block_start + TAIL_MONOTONIC_BLOCK_MS).min(window_start + span);
+        let values = energies
+            .iter()
+            .filter(|window| {
+                window.start_ms >= block_start
+                    && window.start_ms < block_end
+                    && window.db > EDGE_SLOPE_FLOOR_DBFS
+            })
+            .map(|window| window.db)
+            .collect::<Vec<_>>();
+        block_means.push(if values.is_empty() {
+            SILENT_BLOCK_DBFS
+        } else {
+            values.iter().sum::<f64>() / values.len() as f64
+        });
+    }
+    if block_means[0] <= SILENT_BLOCK_DBFS + 10.0 {
+        return false;
+    }
+    block_means
+        .windows(2)
+        .all(|pair| pair[1] <= pair[0] + TAIL_MONOTONIC_TOLERANCE_DB)
 }
 
 fn amplitude_dbfs(value: f64) -> f64 {

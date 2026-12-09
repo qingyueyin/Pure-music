@@ -394,13 +394,16 @@ impl ProfileStore {
     }
 
     /// 严格 lookup：完整 UNIQUE key 匹配 + blob 校验。损坏/不兼容记录删除后返回 miss。
+    /// 旧 schema 行只在这一行被读取时按需淘汰，不做全库批量重算。
     pub fn lookup_profile(&mut self, key: &CacheKey) -> Result<Option<TrackProfile>, StoreError> {
-        let row: Option<(Vec<u8>, i64)> = self
+        let row: Option<(Vec<u8>, i64, i64)> = self
             .conn
             .query_row(
-                "SELECT profile_blob, profile_bytes FROM transition_profiles
+                "SELECT profile_blob, profile_bytes, profile_schema_version
+                 FROM transition_profiles
                  WHERE profile_key = ?1 AND source_modified_ns = ?2 AND source_size = ?3
-                   AND analysis_version = ?4 AND profile_schema_version = ?5 AND config_hash = ?6",
+                   AND analysis_version = ?4 AND profile_schema_version <= ?5 AND config_hash = ?6
+                 ORDER BY profile_schema_version DESC LIMIT 1",
                 params![
                     key.profile_key,
                     key.source_modified_ns,
@@ -409,13 +412,17 @@ impl ProfileStore {
                     PROFILE_SCHEMA_VERSION as i64,
                     key.config_hash
                 ],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(map_err)?;
-        let Some((blob, stored_bytes)) = row else {
+        let Some((blob, stored_bytes, stored_schema)) = row else {
             return Ok(None);
         };
+        if stored_schema != PROFILE_SCHEMA_VERSION as i64 {
+            self.delete_profile_row(key, stored_schema)?;
+            return Ok(None);
+        }
         let decoded = decode_profile_blob(&blob);
         let ok = stored_bytes >= 0
             && blob.len() == stored_bytes as usize
@@ -596,6 +603,10 @@ fn evict_in_tx(
 
 impl ProfileStore {
     fn delete_profile(&mut self, key: &CacheKey) -> Result<(), StoreError> {
+        self.delete_profile_row(key, PROFILE_SCHEMA_VERSION as i64)
+    }
+
+    fn delete_profile_row(&mut self, key: &CacheKey, schema_version: i64) -> Result<(), StoreError> {
         self.access_set.remove(key);
         self.conn
             .execute(
@@ -607,7 +618,7 @@ impl ProfileStore {
                     key.source_modified_ns,
                     key.source_size,
                     key.analysis_version as i64,
-                    PROFILE_SCHEMA_VERSION as i64,
+                    schema_version,
                     key.config_hash
                 ],
             )
@@ -638,20 +649,27 @@ fn decode_profile_blob(blob: &[u8]) -> Result<TrackProfile, StoreError> {
         .get("schemaVersion")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    if schema != PROFILE_SCHEMA_VERSION as u64 {
+    if schema == 0 || schema > PROFILE_SCHEMA_VERSION as u64 {
         return Err(StoreError::InvalidBlob(format!(
-            "schemaVersion {schema} != {PROFILE_SCHEMA_VERSION}"
+            "schemaVersion {schema} outside 1..={PROFILE_SCHEMA_VERSION}"
         )));
     }
     let profile: TrackProfile =
         serde_json::from_value(value.get("profile").cloned().unwrap_or_default())
             .map_err(|e| StoreError::InvalidBlob(format!("profile: {e}")))?;
+    if profile.schema_version as u64 != schema {
+        return Err(StoreError::InvalidBlob(format!(
+            "profile schema {} != envelope {schema}",
+            profile.schema_version
+        )));
+    }
     validate_track_profile(&profile).map_err(|e| StoreError::InvalidBlob(e.to_string()))?;
     Ok(profile)
 }
 
 fn profile_matches_key(profile: &TrackProfile, key: &CacheKey) -> bool {
     profile.profile_key == key.profile_key
+        && profile.schema_version == PROFILE_SCHEMA_VERSION
         && profile.analysis_version == key.analysis_version
         && profile.config_hash == key.config_hash
 }

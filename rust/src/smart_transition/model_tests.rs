@@ -34,9 +34,15 @@ fn region() -> RegionProfile {
 fn profile() -> TrackProfile {
     TrackProfile {
         profile_key: "test-key".to_string(),
+        schema_version: PROFILE_SCHEMA_VERSION,
         duration_ms: 240000,
         audible_start_ms: 200,
         audible_end_ms: 239000,
+        head_energy_slope_db_per_s: 0.0,
+        tail_energy_slope_db_per_s: 0.0,
+        starts_hot_ratio: 1.0,
+        ends_hot_ratio: 1.0,
+        tail_energy_monotonic: false,
         integrated_rms_dbfs: -14.0,
         peak_dbfs: -2.0,
         tempo: Some(tempo()),
@@ -79,6 +85,7 @@ fn gain_curve() -> Vec<GainPoint> {
 fn plan() -> TransitionPlan {
     TransitionPlan {
         mode: TransitionMode::EnergyCrossfade,
+        reason: "plain_blend: energy_crossfade fade=4500ms".to_string(),
         confidence: 0.9,
         confidence_tier: 2,
         outgoing_bpm: 120.0,
@@ -156,7 +163,7 @@ fn config_hash_is_canonical() {
     sorted.sort();
     assert_eq!(keys, sorted);
     assert_eq!(c.analysis_version, 1);
-    assert_eq!(PROFILE_SCHEMA_VERSION, 1);
+    assert_eq!(PROFILE_SCHEMA_VERSION, 2);
 }
 
 #[test]

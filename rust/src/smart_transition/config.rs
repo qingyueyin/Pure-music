@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROFILE_SCHEMA_VERSION: u32 = 1;
+/// profile 结构版本。v2 增加首尾能量斜率、starts_hot/ends_hot 与尾部单调性；
+/// 旧 v1 行不做批量重算，读取时按 miss 处理并在下次播放时按需重算。
+pub const PROFILE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisConfig {

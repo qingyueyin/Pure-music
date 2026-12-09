@@ -76,12 +76,16 @@ final class _PendingSmartTransition {
   double lastPositionSeconds = 0;
   Timer? startRecoveryTimer;
   Timer? completionRecoveryTimer;
+  Timer? mixerWaitTimer;
+  int mixerWaitElapsedMs = 0;
 
   void cancelTimers() {
     startRecoveryTimer?.cancel();
     startRecoveryTimer = null;
     completionRecoveryTimer?.cancel();
     completionRecoveryTimer = null;
+    mixerWaitTimer?.cancel();
+    mixerWaitTimer = null;
   }
 }
 
@@ -164,6 +168,7 @@ final class SmartTransitionCoordinator {
       'generation': _generation,
       'transitionId': _pending?.transitionId ?? _lastTransitionId,
       'plan': plan?['mode'],
+      'reason': plan?['reason'],
       'confidence': plan?['confidence'],
       'cue': {
         'outgoingMs': plan?['outgoing_cue_ms'],
@@ -191,11 +196,62 @@ final class SmartTransitionCoordinator {
       return;
     }
     if (!_player.canUseSmartTransition) {
-      _fallback(pending, 'mixer_unavailable');
+      // 上一段过渡还在收尾时 mixer 会暂时不可用；先排队重试，超时才降级。
+      _waitForMixer(pending);
       return;
     }
     if (!_hasRequiredCapabilities(pending)) return;
     unawaited(_analyzeOutgoing(pending));
+  }
+
+  static const _mixerWaitStepMs = 20;
+  static const _mixerWaitLimitMs = 80;
+
+  void _waitForMixer(_PendingSmartTransition pending) {
+    pending.mixerWaitTimer?.cancel();
+    pending.mixerWaitTimer = null;
+    if (_player.canUseSmartTransition) {
+      if (pending.mixerWaitElapsedMs > 0) {
+        AudioEchoLogRecorder.instance.mark(
+          'smart_transition_mixer_wait',
+          extra: {
+            'transitionId': pending.transitionId,
+            'generation': pending.generation,
+            'waitedMs': pending.mixerWaitElapsedMs,
+            'resolved': true,
+          },
+        );
+      }
+      _state = 'analyzing_outgoing';
+      if (!_hasRequiredCapabilities(pending)) return;
+      unawaited(_analyzeOutgoing(pending));
+      return;
+    }
+    if (pending.mixerWaitElapsedMs >= _mixerWaitLimitMs) {
+      AudioEchoLogRecorder.instance.mark(
+        'smart_transition_mixer_wait',
+        extra: {
+          'transitionId': pending.transitionId,
+          'generation': pending.generation,
+          'waitedMs': pending.mixerWaitElapsedMs,
+          'resolved': false,
+        },
+      );
+      _fallback(pending, 'mixer_unavailable: plan_late');
+      return;
+    }
+    if (pending.mixerWaitElapsedMs == 0) {
+      _state = 'waiting_mixer';
+    }
+    pending.mixerWaitElapsedMs += _mixerWaitStepMs;
+    pending.mixerWaitTimer = Timer(
+      const Duration(milliseconds: _mixerWaitStepMs),
+      () {
+        pending.mixerWaitTimer = null;
+        if (!_isCurrent(pending)) return;
+        _waitForMixer(pending);
+      },
+    );
   }
 
   _PendingSmartTransition _beginPendingTransition(
@@ -561,6 +617,7 @@ final class SmartTransitionCoordinator {
         'generation': pending.generation,
         'sourceGeneration': pending.sourceGeneration,
         'mode': plan['mode'],
+        'reason': plan['reason'],
         'confidence': plan['confidence'],
         'outgoingCueMs': plan['outgoing_cue_ms'],
         'incomingCueMs': plan['incoming_cue_ms'],

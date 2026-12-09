@@ -40,9 +40,15 @@ fn profile(
 ) -> TrackProfile {
     TrackProfile {
         profile_key: key.to_string(),
+        schema_version: 2,
         duration_ms: 240000,
         audible_start_ms: 200,
         audible_end_ms: 239000,
+        head_energy_slope_db_per_s: 0.0,
+        tail_energy_slope_db_per_s: 0.0,
+        starts_hot_ratio: 1.0,
+        ends_hot_ratio: 1.0,
+        tail_energy_monotonic: false,
         integrated_rms_dbfs: -14.0,
         peak_dbfs: -2.0,
         tempo: Some(tempo(bpm, stability, beat_conf, downbeat_conf)),
@@ -300,9 +306,15 @@ fn beat_cue_stays_in_analysis_region() {
     // target=237950 时 238000 边界会让淡出落界（238000+2050>240000），必须被过滤到 236000
     let out = TrackProfile {
         profile_key: "out-cue2".to_string(),
+        schema_version: 2,
         duration_ms: 240000,
         audible_start_ms: 200,
         audible_end_ms: 239000,
+        head_energy_slope_db_per_s: 0.0,
+        tail_energy_slope_db_per_s: 0.0,
+        starts_hot_ratio: 1.0,
+        ends_hot_ratio: 1.0,
+        tail_energy_monotonic: false,
         integrated_rms_dbfs: -14.0,
         peak_dbfs: -2.0,
         tempo: Some(tempo(120.0, 0.75, 0.8, 0.5)),
@@ -313,9 +325,15 @@ fn beat_cue_stays_in_analysis_region() {
     };
     let inc = TrackProfile {
         profile_key: "in-cue2".to_string(),
+        schema_version: 2,
         duration_ms: 240000,
         audible_start_ms: 200,
         audible_end_ms: 239000,
+        head_energy_slope_db_per_s: 0.0,
+        tail_energy_slope_db_per_s: 0.0,
+        starts_hot_ratio: 1.0,
+        ends_hot_ratio: 1.0,
+        tail_energy_monotonic: false,
         integrated_rms_dbfs: -14.0,
         peak_dbfs: -2.0,
         tempo: Some(tempo(123.0, 0.75, 0.8, 0.5)),
@@ -345,9 +363,15 @@ fn beat_incoming_cue_stays_in_entrance() {
     // 必须被过滤 → 无法 cue → 降级 energy（旧实现会给出落界的 BeatAligned 计划）
     let out = TrackProfile {
         profile_key: "out-inc".to_string(),
+        schema_version: 2,
         duration_ms: 240000,
         audible_start_ms: 200,
         audible_end_ms: 239000,
+        head_energy_slope_db_per_s: 0.0,
+        tail_energy_slope_db_per_s: 0.0,
+        starts_hot_ratio: 1.0,
+        ends_hot_ratio: 1.0,
+        tail_energy_monotonic: false,
         integrated_rms_dbfs: -14.0,
         peak_dbfs: -2.0,
         tempo: Some(tempo(120.0, 0.75, 0.8, 0.5)),
@@ -358,9 +382,15 @@ fn beat_incoming_cue_stays_in_entrance() {
     };
     let inc = TrackProfile {
         profile_key: "in-inc".to_string(),
+        schema_version: 2,
         duration_ms: 240000,
         audible_start_ms: 200,
         audible_end_ms: 239000,
+        head_energy_slope_db_per_s: 0.0,
+        tail_energy_slope_db_per_s: 0.0,
+        starts_hot_ratio: 1.0,
+        ends_hot_ratio: 1.0,
+        tail_energy_monotonic: false,
         integrated_rms_dbfs: -14.0,
         peak_dbfs: -2.0,
         tempo: Some(tempo(120.0, 0.75, 0.8, 0.5)),
@@ -712,4 +742,263 @@ fn energy_plan_scales_source_window_with_user_speed() {
         "outgoing source window must fit exit region"
     );
     assert!(source_window <= incoming.entrance.end_ms - incoming.entrance.start_ms + 1.0);
+}
+
+#[test]
+fn beat_cut_uses_last_beat_before_audible_end() {
+    let outgoing = profile("out-cut", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let mut incoming = profile("in-hot", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.starts_hot_ratio = 2.0;
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: false,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::BeatCut);
+    assert_eq!(plan.duration_ms, 35);
+    assert_eq!(plan.outgoing_cue_ms, 239_000);
+    assert_eq!(plan.incoming_cue_ms, incoming.audible_start_ms);
+    assert!(plan.reason.starts_with("beat_cut:"), "{}", plan.reason);
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn beat_cut_requires_hot_or_prefixless_incoming() {
+    let outgoing = profile("out-cut-gate", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let relationship = Relationship {
+        is_gapless_candidate: false,
+        is_same_album: true,
+    };
+    let mut incoming = profile("in-slow", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.starts_hot_ratio = 1.2;
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &relationship,
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_ne!(plan.mode, TransitionMode::BeatCut);
+
+    // 开头没有前奏（audible start < 50 ms）同样算 starts_hot。
+    incoming.audible_start_ms = 10;
+    incoming.entrance = region(10.0, 8010.0);
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &relationship,
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::BeatCut);
+}
+
+#[test]
+fn tail_ride_fades_along_the_tail_slope() {
+    let mut outgoing = profile("out-ride", 120.0, 0.75, 0.8, 0.6, full_exit());
+    outgoing.tail_energy_monotonic = true;
+    outgoing.tail_energy_slope_db_per_s = -2.0;
+    let incoming = profile("in-ride", 120.0, 0.75, 0.8, 0.6, full_exit());
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::TailRide);
+    // 8 秒的 exit/entrance 区域把插值结果截到最短 8 秒。
+    assert_eq!(plan.duration_ms, 8000);
+    assert_eq!(plan.outgoing_cue_ms, 232_000);
+    assert_eq!(plan.incoming_cue_ms, incoming.audible_start_ms);
+    assert!(plan.reason.starts_with("tail_ride:"), "{}", plan.reason);
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn tail_ride_extends_toward_twelve_seconds_on_gentle_slopes() {
+    let mut outgoing = profile(
+        "out-ride-long",
+        120.0,
+        0.75,
+        0.8,
+        0.6,
+        region(228_000.0, 240_000.0),
+    );
+    outgoing.tail_energy_monotonic = true;
+    outgoing.tail_energy_slope_db_per_s = -2.0;
+    let mut incoming = profile("in-ride-long", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.entrance = region(0.0, 24_000.0);
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::TailRide);
+    assert_eq!(plan.duration_ms, 9600);
+    assert_eq!(plan.outgoing_cue_ms, 230_400);
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn tail_ride_follows_shorter_tail_windows() {
+    let mut outgoing = profile(
+        "out-ride-7s",
+        120.0,
+        0.75,
+        0.8,
+        0.6,
+        region(233_000.0, 240_000.0),
+    );
+    outgoing.tail_energy_monotonic = true;
+    outgoing.tail_energy_slope_db_per_s = -2.0;
+    let mut incoming = profile("in-ride-7s", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.entrance = region(0.0, 7_000.0);
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    // 默认 7 秒边缘窗口：淡出跟到窗口长度，而不是被 8 秒上限下限拒绝。
+    assert_eq!(plan.mode, TransitionMode::TailRide);
+    assert_eq!(plan.duration_ms, 7000);
+    assert_eq!(plan.outgoing_cue_ms, 233_000);
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn tail_ride_skips_windows_shorter_than_four_seconds() {
+    let mut outgoing = profile(
+        "out-ride-3s",
+        120.0,
+        0.75,
+        0.8,
+        0.6,
+        region(237_000.0, 240_000.0),
+    );
+    outgoing.tail_energy_monotonic = true;
+    outgoing.tail_energy_slope_db_per_s = -2.0;
+    let mut incoming = profile("in-ride-3s", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.entrance = region(0.0, 3_000.0);
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_ne!(plan.mode, TransitionMode::TailRide);
+}
+
+#[test]
+fn tail_ride_is_skipped_when_incoming_starts_hot() {
+    let mut outgoing = profile("out-ride-hot", 120.0, 0.75, 0.8, 0.6, full_exit());
+    // 排除 beatCut，单独验证 tailRide 的入场条件。
+    outgoing.tempo = None;
+    outgoing.tail_energy_monotonic = true;
+    outgoing.tail_energy_slope_db_per_s = -2.0;
+    let mut incoming = profile("in-ride-hot", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.starts_hot_ratio = 2.0;
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_ne!(plan.mode, TransitionMode::TailRide);
+}
+
+#[test]
+fn natural_gapless_when_edges_touch() {
+    let mut outgoing = profile("out-natural", 120.0, 0.75, 0.8, 0.6, full_exit());
+    outgoing.audible_end_ms = 239_980;
+    let mut incoming = profile("in-natural", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.audible_start_ms = 20;
+    let plan = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(plan.mode, TransitionMode::Gapless);
+    assert_eq!(
+        plan.reason,
+        "gapless: same album, head/tail silence below 50ms"
+    );
+    assert_eq!(plan.duration_ms, 0);
+    validate_transition_plan(&plan).unwrap();
+}
+
+#[test]
+fn natural_gapless_requires_same_album_and_tight_edges() {
+    let mut outgoing = profile("out-natural-neg", 120.0, 0.75, 0.8, 0.6, full_exit());
+    outgoing.audible_end_ms = 239_980;
+    let mut incoming = profile("in-natural-neg", 120.0, 0.75, 0.8, 0.6, full_exit());
+    incoming.audible_start_ms = 20;
+    let cross_album = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: false,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_ne!(cross_album.mode, TransitionMode::Gapless);
+
+    outgoing.audible_end_ms = 239_940;
+    incoming.audible_start_ms = 60;
+    incoming.entrance = region(60.0, 8060.0);
+    let loose_edges = plan_transition(
+        &outgoing,
+        &incoming,
+        &Relationship {
+            is_gapless_candidate: false,
+            is_same_album: true,
+        },
+        &constraints(1.0, false),
+        &config(),
+    )
+    .unwrap();
+    assert_ne!(loose_edges.mode, TransitionMode::Gapless);
 }

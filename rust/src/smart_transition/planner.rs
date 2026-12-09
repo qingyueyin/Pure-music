@@ -1,7 +1,9 @@
 // 纯规划器。确定性分派：相同输入永远生成相同计划。
 // 规划阈值与规则固定（文档第 7 节），不读取文件、不查询播放列表或数据库。
 
-use crate::smart_transition::config::{validate_analysis_config, AnalysisConfig};
+use crate::smart_transition::config::{
+    validate_analysis_config, AnalysisConfig, PROFILE_SCHEMA_VERSION,
+};
 use crate::smart_transition::gain_curve::{
     build_gain_curve, intro_protection_of, GainInputs, PlanError,
 };
@@ -23,6 +25,22 @@ pub const DOWNBEAD_GRID_THRESHOLD: f64 = 0.58;
 pub const FOLD_CANDIDATES: [f64; 3] = [0.5, 1.0, 2.0];
 pub const RATIO_RANGE_MIN: f64 = 2.0 / 3.0;
 pub const RATIO_RANGE_MAX: f64 = 1.5;
+/// starts_hot / ends_hot 判定阈值；先固定 1.6，后续按真实日志调。
+pub const HOT_RATIO_THRESHOLD: f64 = 1.6;
+/// 拍点硬切的淡出长度，落在验收要求的 30–40 ms 内。
+pub const BEAT_CUT_FADE_MS: u64 = 35;
+/// tailRide 的淡出上限随斜率在 8–12 s 之间插值；实际长度还要受可用尾部窗口限制。
+pub const TAIL_RIDE_MIN_DURATION_MS: f64 = 8000.0;
+pub const TAIL_RIDE_MAX_DURATION_MS: f64 = 12000.0;
+/// 可用尾部窗口短于该值时不选 tailRide，交给 plainBlend。
+pub const TAIL_RIDE_MIN_AVAILABLE_MS: f64 = 4000.0;
+/// 尾部斜率弱于该值不触发 tailRide（dB/s）。
+pub const TAIL_RIDE_MIN_SLOPE_DB_PER_S: f64 = -0.5;
+/// 尾部斜率达到该值时取最短淡出（dB/s）。
+pub const TAIL_RIDE_FULL_SLOPE_DB_PER_S: f64 = -3.0;
+/// 同专辑、首尾静音都小于该值时走 Gapless（ms）。
+pub const GAPLESS_MAX_SILENCE_MS: f64 = 50.0;
+const BEAT_CUT_SEARCH_MS: f64 = 4000.0;
 
 #[derive(Debug, Clone)]
 pub struct Relationship {
@@ -61,6 +79,147 @@ fn flat_curve() -> Vec<GainPoint> {
     ]
 }
 
+/// 30–40 ms 拍点硬切用的线性淡出/淡入曲线。
+fn linear_fade_curve() -> Vec<GainPoint> {
+    (0..GAIN_CURVE_POINTS)
+        .map(|index| {
+            let position = index as f64 / (GAIN_CURVE_POINTS - 1) as f64;
+            GainPoint {
+                outgoing: 1.0 - position,
+                incoming: position,
+            }
+        })
+        .collect()
+}
+
+/// 入场曲开头没有缓冲：starts_hot 过阈值，或首段可听内容几乎贴着 0 ms。
+fn starts_hot(incoming: &TrackProfile) -> bool {
+    incoming.starts_hot_ratio >= HOT_RATIO_THRESHOLD
+        || incoming.audible_start_ms < GAPLESS_MAX_SILENCE_MS as u64
+}
+
+/// 规则型风格层：先 beatCut，再 tailRide，都不满足时返回 None 交给后续能量交叉淡化。
+/// 批内不引入 bassSwap。
+fn style_plan(
+    outgoing: &TrackProfile,
+    incoming: &TrackProfile,
+    constraints: &RuntimeConstraints,
+) -> Result<Option<TransitionPlan>, PlanError> {
+    if let Some(plan) = beat_cut_plan(outgoing, incoming, constraints) {
+        return Ok(Some(plan));
+    }
+    if let Some(plan) = tail_ride_plan(outgoing, incoming, constraints)? {
+        return Ok(Some(plan));
+    }
+    Ok(None)
+}
+
+fn beat_cut_plan(
+    outgoing: &TrackProfile,
+    incoming: &TrackProfile,
+    constraints: &RuntimeConstraints,
+) -> Option<TransitionPlan> {
+    let tempo = outgoing.tempo.as_ref()?;
+    if tempo.stability < BEAT_STABILITY_MIN
+        || tempo.beat_confidence < BEAT_CONFIDENCE_MIN
+        || !starts_hot(incoming)
+    {
+        return None;
+    }
+    let end_ms = outgoing.audible_end_ms as f64;
+    let search_start = (end_ms - BEAT_CUT_SEARCH_MS).max(0.0);
+    let beat_ms = *tempo
+        .beat_times_ms
+        .iter()
+        .rev()
+        .find(|&&time| time >= search_start && time <= end_ms)?;
+    // 给执行器留出至少 150 ms 的调度余量，避免刚出计划就 plan_late。
+    if beat_ms + BEAT_CUT_FADE_MS as f64 + 150.0 > outgoing.duration_ms as f64 {
+        return None;
+    }
+    let (outgoing_bpm, incoming_bpm, raw_ratio, matched_ratio, fold_factor) =
+        tempo_fields(outgoing, incoming);
+    // 两种入场证据分开记：能量比值高，或开头没有前奏（ audible_start < 50 ms）。
+    let hot_detail = if incoming.starts_hot_ratio >= HOT_RATIO_THRESHOLD {
+        format!("starts_hot_ratio={:.2}", incoming.starts_hot_ratio)
+    } else {
+        format!("no_intro={}ms", incoming.audible_start_ms)
+    };
+    Some(TransitionPlan {
+        mode: TransitionMode::BeatCut,
+        reason: format!(
+            "beat_cut: beat={beat_ms:.0}ms fade={BEAT_CUT_FADE_MS}ms {hot_detail}"
+        ),
+        confidence: tempo.beat_confidence,
+        confidence_tier: 2,
+        outgoing_bpm,
+        incoming_bpm,
+        outgoing_cue_ms: beat_ms.round() as u64,
+        incoming_cue_ms: incoming.audible_start_ms,
+        duration_ms: BEAT_CUT_FADE_MS,
+        raw_ratio,
+        matched_ratio,
+        fold_factor,
+        outgoing_effective_speed: constraints.user_speed,
+        bass_tempo_percent: 0.0,
+        gain_curve: linear_fade_curve(),
+        diagnostics: vec![diag("style", "beat_cut")],
+    })
+}
+
+fn tail_ride_plan(
+    outgoing: &TrackProfile,
+    incoming: &TrackProfile,
+    constraints: &RuntimeConstraints,
+) -> Result<Option<TransitionPlan>, PlanError> {
+    let slope = outgoing.tail_energy_slope_db_per_s;
+    if !outgoing.tail_energy_monotonic
+        || slope > TAIL_RIDE_MIN_SLOPE_DB_PER_S
+        || starts_hot(incoming)
+    {
+        return Ok(None);
+    }
+    let exit_len = outgoing.exit.end_ms - outgoing.exit.start_ms;
+    let entrance_len = incoming.entrance.end_ms - incoming.entrance.start_ms;
+    let available_duration_ms =
+        (exit_len / constraints.user_speed).min(entrance_len / constraints.user_speed);
+    if available_duration_ms < TAIL_RIDE_MIN_AVAILABLE_MS {
+        return Ok(None);
+    }
+    // 斜率越陡，尾部本身掉得越快，淡出越短；-0.5 dB/s -> 12 s，-3 dB/s -> 8 s。
+    let strength = ((slope - TAIL_RIDE_MIN_SLOPE_DB_PER_S)
+        / (TAIL_RIDE_FULL_SLOPE_DB_PER_S - TAIL_RIDE_MIN_SLOPE_DB_PER_S))
+        .clamp(0.0, 1.0);
+    let requested_ms = TAIL_RIDE_MAX_DURATION_MS
+        - strength * (TAIL_RIDE_MAX_DURATION_MS - TAIL_RIDE_MIN_DURATION_MS);
+    let duration_ms = requested_ms.min(available_duration_ms);
+    let outgoing_cue_ms = (outgoing.exit.end_ms - duration_ms * constraints.user_speed).max(0.0);
+    let gain_curve = build_gain_curve(&gain_inputs(outgoing, incoming, constraints))?.to_vec();
+    let (outgoing_bpm, incoming_bpm, raw_ratio, matched_ratio, fold_factor) =
+        tempo_fields(outgoing, incoming);
+    Ok(Some(TransitionPlan {
+        mode: TransitionMode::TailRide,
+        reason: format!(
+            "tail_ride: slope={slope:.2}dB/s fade={:.0}ms",
+            duration_ms.round()
+        ),
+        confidence: 0.8,
+        confidence_tier: 2,
+        outgoing_bpm,
+        incoming_bpm,
+        outgoing_cue_ms: outgoing_cue_ms.round() as u64,
+        incoming_cue_ms: incoming.audible_start_ms,
+        duration_ms: duration_ms.round() as u64,
+        raw_ratio,
+        matched_ratio,
+        fold_factor,
+        outgoing_effective_speed: constraints.user_speed,
+        bass_tempo_percent: 0.0,
+        gain_curve,
+        diagnostics: vec![diag("style", "tail_ride")],
+    }))
+}
+
 fn gain_inputs(
     outgoing: &TrackProfile,
     incoming: &TrackProfile,
@@ -93,8 +252,28 @@ pub fn plan_transition(
     validate_analysis_config(config)
         .map_err(|error| PlanError::InvalidInput(format!("analysis config: {error}")))?;
     validate_constraints(constraints)?;
-    if relationship.is_gapless_candidate {
-        return Ok(gapless_plan(outgoing, incoming, constraints));
+    if outgoing.schema_version != PROFILE_SCHEMA_VERSION
+        || incoming.schema_version != PROFILE_SCHEMA_VERSION
+    {
+        return Err(PlanError::InvalidInput(
+            "profile schema is stale; re-analyze before planning".to_string(),
+        ));
+    }
+    let natural_gapless = relationship.is_same_album
+        && (outgoing.duration_ms.saturating_sub(outgoing.audible_end_ms) as f64)
+            < GAPLESS_MAX_SILENCE_MS
+        && (incoming.audible_start_ms as f64) < GAPLESS_MAX_SILENCE_MS;
+    if relationship.is_gapless_candidate || natural_gapless {
+        let mut plan = gapless_plan(outgoing, incoming, constraints);
+        plan.reason = if relationship.is_gapless_candidate {
+            "gapless: caller candidate".to_string()
+        } else {
+            "gapless: same album, head/tail silence below 50ms".to_string()
+        };
+        return Ok(plan);
+    }
+    if let Some(plan) = style_plan(outgoing, incoming, constraints)? {
+        return Ok(plan);
     }
     if !relationship.is_same_album {
         // 跨专辑同样先走节拍准入；不满足时再退回 2–3 秒保守衔接。
@@ -163,6 +342,10 @@ fn conservative_cross_album_plan(
         .clamp(0.0, 1.0);
     Ok(TransitionPlan {
         mode: TransitionMode::EnergyCrossfade,
+        reason: format!(
+            "plain_blend: cross_album fade={:.0}ms",
+            duration_ms.round()
+        ),
         confidence,
         confidence_tier: 1,
         outgoing_bpm,
@@ -246,6 +429,7 @@ fn gapless_plan(
         tempo_fields(outgoing, incoming);
     TransitionPlan {
         mode: TransitionMode::Gapless,
+        reason: "gapless: caller candidate".to_string(),
         confidence: 1.0,
         confidence_tier: 3,
         outgoing_bpm,
@@ -273,6 +457,7 @@ fn silence_trim_plan(
         tempo_fields(outgoing, incoming);
     TransitionPlan {
         mode: TransitionMode::SilenceTrim,
+        reason: format!("silence_trim: {reason}"),
         confidence: 1.0,
         confidence_tier: 1,
         outgoing_bpm,
@@ -472,6 +657,10 @@ fn beat_transition_plan(
     let gain_curve = build_gain_curve(&gain_inputs(outgoing, incoming, constraints))?;
     let plan = TransitionPlan {
         mode,
+        reason: match mode {
+            TransitionMode::BeatMatched => format!("beat_matched: {outgoing_effective_speed:.4}x"),
+            _ => format!("beat_aligned: phase only at {:.2}bpm", inc_tempo.bpm),
+        },
         confidence,
         confidence_tier,
         outgoing_bpm: out_tempo.bpm,
@@ -625,6 +814,10 @@ fn energy_crossfade_plan(
         tempo_fields(outgoing, incoming);
     Ok(TransitionPlan {
         mode: TransitionMode::EnergyCrossfade,
+        reason: format!(
+            "plain_blend: energy_crossfade fade={:.0}ms",
+            duration_ms.round()
+        ),
         confidence,
         confidence_tier: 1,
         outgoing_bpm,

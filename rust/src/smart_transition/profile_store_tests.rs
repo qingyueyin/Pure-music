@@ -18,9 +18,15 @@ fn region(start_ms: f64, end_ms: f64) -> RegionProfile {
 fn sample_profile(profile_key: &str) -> TrackProfile {
     TrackProfile {
         profile_key: profile_key.to_string(),
+        schema_version: 2,
         duration_ms: 240000,
         audible_start_ms: 200,
         audible_end_ms: 239000,
+        head_energy_slope_db_per_s: 0.0,
+        tail_energy_slope_db_per_s: 0.0,
+        starts_hot_ratio: 1.0,
+        ends_hot_ratio: 1.0,
+        tail_energy_monotonic: false,
         integrated_rms_dbfs: -14.0,
         peak_dbfs: -2.0,
         tempo: Some(TempoProfile {
@@ -419,4 +425,25 @@ fn profile_key_migration_dedupes_and_rewrites_blob() {
         .raw_query("SELECT count(*) FROM transition_profiles")
         .unwrap();
     assert_eq!(count, 2);
+}
+
+#[test]
+fn lookup_evicts_stale_schema_row_on_demand() {
+    let mut store = ProfileStore::open_in_memory().unwrap();
+    let key = cache_key("stale", 7, 42);
+    // 旧版本（schema 1）行：只在被查询到时淘汰，不做全库重算。
+    store
+        .raw_exec(
+            "INSERT INTO transition_profiles
+               (profile_key, media_id, path, source_modified_ns, source_size,
+                analysis_version, config_hash, profile_schema_version,
+                profile_blob, profile_bytes, last_accessed_ms)
+             VALUES ('stale', NULL, 'C:/music/a.flac', 7, 42, 1, 'hash', 1, X'00', 1, 0)",
+        )
+        .unwrap();
+    assert!(store.lookup_profile(&key).unwrap().is_none());
+    let remaining: i64 = store
+        .raw_query("SELECT count(*) FROM transition_profiles")
+        .unwrap();
+    assert_eq!(remaining, 0);
 }

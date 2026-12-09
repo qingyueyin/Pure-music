@@ -233,6 +233,8 @@ mod windows_executor {
         transition_id: u64,
         source_generation: u64,
         state: &'static str,
+        plan_mode: &'static str,
+        plan_reason: String,
         incoming_handle: u32,
         outgoing_handle: u32,
         mixer_handle: u32,
@@ -287,6 +289,8 @@ mod windows_executor {
         incoming_handle: u32,
         incoming_path: String,
         incoming_replay_gain_db: Option<f64>,
+        plan_mode: &'static str,
+        plan_reason: String,
         overlap: bool,
         state: AtomicU8,
         quiescing: AtomicBool,
@@ -310,6 +314,8 @@ mod windows_executor {
                 transition_id: self.transition_id,
                 source_generation: self.source_generation,
                 state: state_name(self.state.load(Ordering::Acquire)),
+                plan_mode: self.plan_mode,
+                plan_reason: self.plan_reason.clone(),
                 incoming_handle: self.incoming_handle,
                 outgoing_handle: self.outgoing_handle,
                 mixer_handle: self.mixer_handle,
@@ -626,7 +632,11 @@ mod windows_executor {
             TransitionMode::EnergyCrossfade
                 | TransitionMode::BeatAligned
                 | TransitionMode::BeatMatched
+                | TransitionMode::BeatCut
+                | TransitionMode::TailRide
         );
+        let plan_mode = mode_name(request.plan.mode);
+        let plan_reason = request.plan.reason.clone();
         let context = Arc::new(Context {
             api: api.clone(),
             transition_id: request.transition_id,
@@ -636,6 +646,8 @@ mod windows_executor {
             incoming_handle: request.incoming_handle,
             incoming_path: request.incoming_path,
             incoming_replay_gain_db: request.incoming_replay_gain_db,
+            plan_mode,
+            plan_reason,
             overlap,
             state: AtomicU8::new(STATE_PREPARED),
             quiescing: AtomicBool::new(false),
@@ -1233,6 +1245,18 @@ mod windows_executor {
             error,
         })
         .unwrap_or_default()
+    }
+
+    fn mode_name(mode: TransitionMode) -> &'static str {
+        match mode {
+            TransitionMode::Gapless => "gapless",
+            TransitionMode::SilenceTrim => "silence_trim",
+            TransitionMode::EnergyCrossfade => "energy_crossfade",
+            TransitionMode::BeatAligned => "beat_aligned",
+            TransitionMode::BeatMatched => "beat_matched",
+            TransitionMode::BeatCut => "beat_cut",
+            TransitionMode::TailRide => "tail_ride",
+        }
     }
 
     fn state_name(state: u8) -> &'static str {

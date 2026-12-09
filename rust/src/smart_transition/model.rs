@@ -3,7 +3,17 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::smart_transition::config::PROFILE_SCHEMA_VERSION;
+
 pub const GAIN_CURVE_POINTS: usize = 33;
+
+fn default_profile_schema_version() -> u32 {
+    1
+}
+
+fn default_hot_ratio() -> f64 {
+    1.0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,6 +23,10 @@ pub enum TransitionMode {
     EnergyCrossfade,
     BeatAligned,
     BeatMatched,
+    /// 拍点硬切：30–40 ms 线性淡出防爆音。
+    BeatCut,
+    /// 跟随尾部能量斜率的淡出：上限 8–12 秒，实际受尾部窗口限制。
+    TailRide,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,9 +60,27 @@ pub struct RegionProfile {
 pub struct TrackProfile {
     /// 稳定媒体 ID，缺失时退化为规范化路径。
     pub profile_key: String,
+    /// profile 结构版本；v1 blob 缺省为 1，新分析写当前版本（2）。
+    #[serde(default = "default_profile_schema_version")]
+    pub schema_version: u32,
     pub duration_ms: u64,
     pub audible_start_ms: u64,
     pub audible_end_ms: u64,
+    /// 首部 8 秒相对全曲中位能量的线性回归斜率，单位 dB/s。
+    #[serde(default)]
+    pub head_energy_slope_db_per_s: f64,
+    /// 尾部 8 秒相对全曲中位能量的线性回归斜率，单位 dB/s（负值表示下降）。
+    #[serde(default)]
+    pub tail_energy_slope_db_per_s: f64,
+    /// 首 3 秒 RMS 相对全曲中位 RMS 的比值（线性幅度，1.0 = 持平）。
+    #[serde(default = "default_hot_ratio")]
+    pub starts_hot_ratio: f64,
+    /// 尾 3 秒 RMS 相对全曲中位 RMS 的比值（线性幅度，1.0 = 持平）。
+    #[serde(default = "default_hot_ratio")]
+    pub ends_hot_ratio: f64,
+    /// 尾部最后 8 秒按 1 秒分块后是否逐块不上升（容忍 0.5 dB 抖动）。
+    #[serde(default)]
+    pub tail_energy_monotonic: bool,
     /// 整首歌 RMS dBFS，不是 LUFS。
     pub integrated_rms_dbfs: f64,
     pub peak_dbfs: f64,
@@ -74,6 +106,9 @@ pub struct TransitionDiagnostic {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransitionPlan {
     pub mode: TransitionMode,
+    /// 规则选择依据，固定 snake_case 前缀，便于日志聚合；不参与执行。
+    #[serde(default)]
+    pub reason: String,
     pub confidence: f64,
     pub confidence_tier: u8,
     pub outgoing_bpm: f64,
@@ -238,6 +273,29 @@ pub fn validate_track_profile(p: &TrackProfile) -> Result<(), ValidationError> {
             reason: "duration, analysis version, and config hash must be present".to_string(),
         });
     }
+    if p.schema_version == 0 || p.schema_version > PROFILE_SCHEMA_VERSION {
+        return Err(ValidationError::InvalidValue {
+            field: "schema_version".to_string(),
+            reason: format!(
+                "must be in [1, {PROFILE_SCHEMA_VERSION}], got {}",
+                p.schema_version
+            ),
+        });
+    }
+    check_range(
+        p.head_energy_slope_db_per_s,
+        "head_energy_slope_db_per_s",
+        -60.0,
+        60.0,
+    )?;
+    check_range(
+        p.tail_energy_slope_db_per_s,
+        "tail_energy_slope_db_per_s",
+        -60.0,
+        60.0,
+    )?;
+    check_range(p.starts_hot_ratio, "starts_hot_ratio", 0.0, 100.0)?;
+    check_range(p.ends_hot_ratio, "ends_hot_ratio", 0.0, 100.0)?;
     check_range(p.integrated_rms_dbfs, "integrated_rms_dbfs", -160.0, 24.0)?;
     check_range(p.peak_dbfs, "peak_dbfs", -160.0, 24.0)?;
     if p.peak_dbfs < p.integrated_rms_dbfs {
@@ -379,6 +437,19 @@ pub fn validate_transition_plan(p: &TransitionPlan) -> Result<(), ValidationErro
             return Err(ValidationError::InvalidValue {
                 field: "duration_ms".to_string(),
                 reason: "overlap modes must be in 2000..=12000 ms".to_string(),
+            });
+        }
+        TransitionMode::BeatCut if !(30..=40).contains(&p.duration_ms) => {
+            return Err(ValidationError::InvalidValue {
+                field: "duration_ms".to_string(),
+                reason: "beat cut fade must be in 30..=40 ms".to_string(),
+            });
+        }
+        // 淡出可随尾部窗口缩短（下限 4 s）；上限 8–12 s 由规划器按斜率插值。
+        TransitionMode::TailRide if !(4000..=12000).contains(&p.duration_ms) => {
+            return Err(ValidationError::InvalidValue {
+                field: "duration_ms".to_string(),
+                reason: "tail ride must be in 4000..=12000 ms".to_string(),
             });
         }
         _ => {}
