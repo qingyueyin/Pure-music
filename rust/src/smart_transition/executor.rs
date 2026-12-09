@@ -1220,6 +1220,8 @@ mod windows_executor {
             "deferredReclaims": executor().deferred_reclaims.load(Ordering::Acquire),
             "active": active,
             "tempoAtCue": false,
+            // profile 缓存命中计数：进程启动以来的累计值，字段只增不改。
+            "profileCache": crate::api::smart_transition::profile_cache_stats_json(),
         }))
         .unwrap_or_default()
     }

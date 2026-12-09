@@ -298,3 +298,125 @@ fn sqlite_error_categories_are_typed() {
         StoreError::ReadOnly
     );
 }
+
+#[test]
+fn verbatim_prefix_is_normalized_away() {
+    assert_eq!(
+        normalize_profile_key(None, r"\\?\E:\Music\Track.flac"),
+        "path:e:/music/track.flac"
+    );
+    assert_eq!(
+        normalize_profile_key(None, r"\\?\E:\Music\Track.flac"),
+        normalize_profile_key(None, r"E:\Music\Track.flac")
+    );
+    assert_eq!(
+        normalize_profile_key(None, "//?/E:/Music/Track.flac"),
+        "path:e:/music/track.flac"
+    );
+    assert_eq!(
+        normalize_profile_key(None, r"\\?\UNC\server\share\Track.flac"),
+        normalize_profile_key(None, r"\\server\share\Track.flac")
+    );
+}
+
+#[test]
+fn media_id_is_resolved_from_audios_path() {
+    let store = ProfileStore::open_in_memory().unwrap();
+    store
+        .raw_exec("CREATE TABLE audios (path TEXT PRIMARY KEY, media_id TEXT)")
+        .unwrap();
+    store
+        .raw_exec(
+            "INSERT INTO audios(path, media_id)
+             VALUES ('E:/Music/A.flac', 'win:1:aa'), ('E:/Music/B.flac', '')",
+        )
+        .unwrap();
+    assert_eq!(
+        store.lookup_media_id_by_path("E:/Music/A.flac").unwrap(),
+        Some("win:1:aa".to_string())
+    );
+    // verbatim 写法回落到规范化路径扫描。
+    assert_eq!(
+        store
+            .lookup_media_id_by_path(r"\\?\E:\Music\A.flac")
+            .unwrap(),
+        Some("win:1:aa".to_string())
+    );
+    assert_eq!(
+        store.lookup_media_id_by_path("E:/Music/B.flac").unwrap(),
+        None
+    );
+    assert_eq!(
+        store.lookup_media_id_by_path("E:/Music/C.flac").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn profile_key_migration_dedupes_and_rewrites_blob() {
+    let mut store = ProfileStore::open_in_memory().unwrap();
+    let mut old = cache_key(r"path:\\?\E:\Music\Dup.flac", 100, 1000);
+    old.media_id = None;
+    old.path = r"\\?\E:\Music\Dup.flac".to_string();
+    store
+        .upsert_profile(&old, &sample_profile(&old.profile_key))
+        .unwrap();
+    let mut new = old.clone();
+    new.profile_key = "path:e:/music/dup.flac".to_string();
+    new.path = r"E:\Music\Dup.flac".to_string();
+    store
+        .upsert_profile(&new, &sample_profile(&new.profile_key))
+        .unwrap();
+    store
+        .raw_exec(
+            r"UPDATE transition_profiles SET last_accessed_ms = 5000
+              WHERE profile_key = 'path:\\?\E:\Music\Dup.flac'",
+        )
+        .unwrap();
+    store
+        .raw_exec(
+            "UPDATE transition_profiles SET last_accessed_ms = 9000
+             WHERE profile_key = 'path:e:/music/dup.flac'",
+        )
+        .unwrap();
+    store.reset_profile_key_migration_for_test();
+    store.ensure_schema().unwrap();
+    let count: i64 = store
+        .raw_query("SELECT count(*) FROM transition_profiles")
+        .unwrap();
+    assert_eq!(count, 1, "同一 UNIQUE key 只保留最近访问的一行");
+    let kept: String = store
+        .raw_query("SELECT profile_key FROM transition_profiles")
+        .unwrap();
+    assert_eq!(kept, "path:e:/music/dup.flac");
+    let path: String = store
+        .raw_query("SELECT path FROM transition_profiles")
+        .unwrap();
+    assert_eq!(path, r"E:\Music\Dup.flac");
+    let version: String = store
+        .raw_query("SELECT value FROM transition_profile_meta WHERE key = 'profile_key_migration'")
+        .unwrap();
+    assert_eq!(version, "1");
+    assert!(store.lookup_profile(&new).unwrap().is_some());
+
+    // 单行也要规范化，blob 内的 profile_key 必须同步改写。
+    let mut single = cache_key(r"path:\\?\E:\Music\Only.flac", 200, 2000);
+    single.media_id = None;
+    single.path = r"\\?\E:\Music\Only.flac".to_string();
+    store
+        .upsert_profile(&single, &sample_profile(&single.profile_key))
+        .unwrap();
+    store.reset_profile_key_migration_for_test();
+    store.ensure_schema().unwrap();
+    let mut normalized = single.clone();
+    normalized.profile_key = "path:e:/music/only.flac".to_string();
+    normalized.path = r"E:\Music\Only.flac".to_string();
+    assert!(store.lookup_profile(&normalized).unwrap().is_some());
+
+    // 版本已写入，重复 ensure_schema 不再处理。
+    store.ensure_schema().unwrap();
+    let count: i64 = store
+        .raw_query("SELECT count(*) FROM transition_profiles")
+        .unwrap();
+    assert_eq!(count, 2);
+}

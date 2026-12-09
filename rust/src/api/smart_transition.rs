@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -13,7 +13,9 @@ use crate::smart_transition::analyzer::analyze_file;
 use crate::smart_transition::config::{analysis_config_hash, AnalysisConfig};
 use crate::smart_transition::model::TrackProfile;
 use crate::smart_transition::planner::{plan_transition, Relationship, RuntimeConstraints};
-use crate::smart_transition::profile_store::{normalize_profile_key, CacheKey, ProfileStore};
+use crate::smart_transition::profile_store::{
+    normalize_profile_key, strip_verbatim_prefix, CacheKey, ProfileStore,
+};
 
 const MEMORY_PROFILE_LIMIT: usize = 64;
 const MEMORY_BYTES_LIMIT: usize = 32 * 1024 * 1024;
@@ -210,6 +212,28 @@ pub fn smart_transition_diagnostics_json() -> String {
     crate::smart_transition::executor::diagnostics_json()
 }
 
+/// 缓存计数：内存命中 / SQLite 命中 / 未命中，供诊断 JSON 输出。
+#[derive(Default)]
+struct ProfileCacheStats {
+    memory_hits: AtomicU64,
+    sqlite_hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+fn profile_cache_stats() -> &'static ProfileCacheStats {
+    static STATS: OnceLock<ProfileCacheStats> = OnceLock::new();
+    STATS.get_or_init(ProfileCacheStats::default)
+}
+
+pub(crate) fn profile_cache_stats_json() -> serde_json::Value {
+    let stats = profile_cache_stats();
+    serde_json::json!({
+        "memoryHits": stats.memory_hits.load(Ordering::Relaxed),
+        "sqliteHits": stats.sqlite_hits.load(Ordering::Relaxed),
+        "misses": stats.misses.load(Ordering::Relaxed),
+    })
+}
+
 fn analyze_with_cache(
     path: &str,
     media_id: Option<&str>,
@@ -225,25 +249,40 @@ fn analyze_with_cache(
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64)
         .unwrap_or(0);
-    let absolute_path = fs::canonicalize(path)
-        .unwrap_or_else(|_| Path::new(path).to_path_buf())
-        .to_string_lossy()
-        .into_owned();
+    // canonicalize 在 Windows 上会加 \\?\ 前缀，先去掉，保证与 audios.path 同形。
+    let absolute_path = strip_verbatim_prefix(
+        &fs::canonicalize(path)
+            .unwrap_or_else(|_| Path::new(path).to_path_buf())
+            .to_string_lossy(),
+    );
+    let database_path = Path::new(library_root).join("library.sqlite");
+    let mut store = database_path
+        .to_str()
+        .and_then(|database_path| ProfileStore::open(database_path).ok());
+    // 调用方未传 media_id 时按路径从 audios 表解析；传入值优先。
+    let resolved_media_id = media_id
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            store
+                .as_ref()
+                .and_then(|store| store.lookup_media_id_by_path(path).ok().flatten())
+        });
     let key = CacheKey {
-        profile_key: normalize_profile_key(media_id, &absolute_path),
-        media_id: media_id.map(str::to_string),
+        profile_key: normalize_profile_key(resolved_media_id.as_deref(), &absolute_path),
+        media_id: resolved_media_id,
         path: absolute_path,
         source_modified_ns: modified_ns,
         source_size: metadata.len().min(i64::MAX as u64) as i64,
         analysis_version: config.analysis_version,
         config_hash,
     };
-    let database_path = Path::new(library_root).join("library.sqlite");
-    if let Some(database_path) = database_path.to_str() {
-        if let Ok(mut store) = ProfileStore::open(database_path) {
-            if let Ok(Some(profile)) = store.lookup_profile(&key) {
-                return Ok(profile);
-            }
+    if let Some(store) = store.as_mut() {
+        if let Ok(Some(profile)) = store.lookup_profile(&key) {
+            profile_cache_stats()
+                .sqlite_hits
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(profile);
         }
     }
     if let Some(profile) = memory_cache()
@@ -251,18 +290,20 @@ fn analyze_with_cache(
         .unwrap_or_else(|error| error.into_inner())
         .get(&key)
     {
+        profile_cache_stats()
+            .memory_hits
+            .fetch_add(1, Ordering::Relaxed);
         return Ok(profile);
     }
+    profile_cache_stats().misses.fetch_add(1, Ordering::Relaxed);
     let profile = analyze_file(path, key.profile_key.clone(), &config, cancelled)
         .map_err(|error| error.to_string())?;
     if cancelled.load(Ordering::Acquire) {
         return Err("analysis cancelled".to_string());
     }
     let mut persisted = false;
-    if let Some(database_path) = database_path.to_str() {
-        if let Ok(mut store) = ProfileStore::open(database_path) {
-            persisted = store.upsert_profile(&key, &profile).is_ok();
-        }
+    if let Some(store) = store.as_mut() {
+        persisted = store.upsert_profile(&key, &profile).is_ok();
     }
     if !persisted {
         memory_cache()

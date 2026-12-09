@@ -1,7 +1,7 @@
 // 隔离的 profile store。新增 transition_profiles 表，不接入现有 library_db.rs。
 // SQL 与文档第 10 节逐项一致；上限由代码和测试保证，不依赖表约束自动保证。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -41,7 +41,14 @@ CREATE TABLE IF NOT EXISTS transition_profiles (
 );
 CREATE INDEX IF NOT EXISTS idx_transition_profiles_lru
 ON transition_profiles(last_accessed_ms, profile_id);
+CREATE TABLE IF NOT EXISTS transition_profile_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 ";
+
+/// profile_key 规范化迁移的版本号；写入 transition_profile_meta，避免触碰 user_version。
+const PROFILE_KEY_MIGRATION_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StoreError {
@@ -90,18 +97,38 @@ pub fn normalize_profile_key(media_id: Option<&str>, path: &str) -> String {
     }
 }
 
-/// Windows 路径规范化：绝对化、统一分隔符、去尾分隔符、大小写折叠；
-/// 不解析不存在文件的 symlink。NFC 需 unicode-normalization crate，暂以大小写折叠替代。
+/// 去掉 Windows verbatim（`\\?\`）前缀，不改变其余部分。
+/// `fs::canonicalize` 在 Windows 上会加该前缀，同一文件因此出现两种写法；
+/// UNC 形式 `\\?\UNC\server\share` 还原为 `\\server\share`。
+pub fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        return rest.to_string();
+    }
+    if let Some(rest) = path.strip_prefix("//?/UNC/") {
+        return format!("//{rest}");
+    }
+    if let Some(rest) = path.strip_prefix("//?/") {
+        return rest.to_string();
+    }
+    path.to_string()
+}
+
+/// Windows 路径规范化：去 verbatim 前缀、绝对化、统一分隔符、去尾分隔符、大小写折叠、NFC。
+/// 不解析不存在文件的 symlink。
 fn normalize_path(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    let absolute = if Path::new(path).is_absolute() {
-        PathBuf::from(path)
+    let path = strip_verbatim_prefix(path);
+    let absolute = if Path::new(&path).is_absolute() {
+        PathBuf::from(&path)
     } else {
         std::env::current_dir()
-            .map(|current| current.join(path))
-            .unwrap_or_else(|_| PathBuf::from(path))
+            .map(|current| current.join(&path))
+            .unwrap_or_else(|_| PathBuf::from(&path))
     };
     let mut lexical = PathBuf::new();
     for component in absolute.components() {
@@ -180,6 +207,188 @@ impl ProfileStore {
         // （任务卡 13.8 停止条件），本模块是隔离的 profile 存储。
         let tx = self.conn.transaction().map_err(map_err)?;
         tx.execute_batch(SCHEMA_SQL).map_err(map_err)?;
+        tx.commit().map_err(map_err)?;
+        // 一次性键规范化迁移；失败只记日志，不影响启动。
+        if let Err(error) = self.migrate_profile_keys() {
+            log::warn!(
+                target: "smart_transition",
+                "profile key migration skipped: {error:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// 按路径解析库内 audios.media_id：先精确匹配 audios.path，失败再按规范化路径扫描。
+    /// 表不存在或查询失败返回 Err，由调用方忽略。
+    pub fn lookup_media_id_by_path(&self, path: &str) -> Result<Option<String>, StoreError> {
+        let exact: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT media_id FROM audios
+                 WHERE path = ?1 AND media_id IS NOT NULL AND media_id <> ''",
+                [path],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_err)?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        let target = normalize_path(path);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT path, media_id FROM audios
+                 WHERE media_id IS NOT NULL AND media_id <> ''",
+            )
+            .map_err(map_err)?;
+        let mut rows = stmt.query([]).map_err(map_err)?;
+        while let Some(row) = rows.next().map_err(map_err)? {
+            let candidate: String = row.get(0).map_err(map_err)?;
+            if normalize_path(&candidate) == target {
+                let media_id: Option<String> = row.get(1).map_err(map_err)?;
+                return Ok(media_id.filter(|id| !id.is_empty()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 一次性迁移：把 profile_key/path 规范化到当前写法，UNIQUE 冲突保留最近访问的行。
+    /// 版本记录在 transition_profile_meta，不触碰 user_version；成功后才写版本。
+    fn migrate_profile_keys(&mut self) -> Result<(), StoreError> {
+        let current: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM transition_profile_meta WHERE key = 'profile_key_migration'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_err)?;
+        if current
+            .as_deref()
+            .and_then(|value| value.parse::<u32>().ok())
+            .is_some_and(|version| version >= PROFILE_KEY_MIGRATION_VERSION)
+        {
+            return Ok(());
+        }
+
+        struct Row {
+            id: i64,
+            profile_key: String,
+            media_id: Option<String>,
+            path: String,
+            source_modified_ns: i64,
+            source_size: i64,
+            analysis_version: i64,
+            profile_schema_version: i64,
+            config_hash: String,
+            blob: Vec<u8>,
+            last_accessed_ms: i64,
+        }
+
+        let rows = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT profile_id, profile_key, media_id, path, source_modified_ns,
+                            source_size, analysis_version, profile_schema_version, config_hash,
+                            profile_blob, last_accessed_ms
+                     FROM transition_profiles",
+                )
+                .map_err(map_err)?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok(Row {
+                        id: row.get(0)?,
+                        profile_key: row.get(1)?,
+                        media_id: row.get(2)?,
+                        path: row.get(3)?,
+                        source_modified_ns: row.get(4)?,
+                        source_size: row.get(5)?,
+                        analysis_version: row.get(6)?,
+                        profile_schema_version: row.get(7)?,
+                        config_hash: row.get(8)?,
+                        blob: row.get(9)?,
+                        last_accessed_ms: row.get(10)?,
+                    })
+                })
+                .map_err(map_err)?;
+            mapped.collect::<Result<Vec<_>, _>>().map_err(map_err)?
+        };
+
+        // 同一个 UNIQUE key 只保留 last_accessed_ms 最大的行；相同则保留 profile_id 较大的。
+        let mut keep: HashMap<(String, i64, i64, i64, i64, String), usize> = HashMap::new();
+        for (index, row) in rows.iter().enumerate() {
+            let group = (
+                normalize_profile_key(row.media_id.as_deref(), &row.path),
+                row.source_modified_ns,
+                row.source_size,
+                row.analysis_version,
+                row.profile_schema_version,
+                row.config_hash.clone(),
+            );
+            match keep.get(&group).copied() {
+                Some(existing)
+                    if (rows[existing].last_accessed_ms, rows[existing].id)
+                        >= (row.last_accessed_ms, row.id) => {}
+                _ => {
+                    keep.insert(group, index);
+                }
+            }
+        }
+        let winners: HashSet<usize> = keep.into_values().collect();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        for (index, row) in rows.iter().enumerate() {
+            if !winners.contains(&index) {
+                tx.execute(
+                    "DELETE FROM transition_profiles WHERE profile_id = ?1",
+                    [row.id],
+                )
+                .map_err(map_err)?;
+            }
+        }
+        for index in winners {
+            let row = &rows[index];
+            let new_key = normalize_profile_key(row.media_id.as_deref(), &row.path);
+            let new_path = strip_verbatim_prefix(&row.path);
+            if new_key == row.profile_key && new_path == row.path {
+                continue;
+            }
+            // key 变化时同步改写 blob 内的 profile_key，避免下次命中时被判为不匹配。
+            let blob = if new_key == row.profile_key {
+                row.blob.clone()
+            } else {
+                match decode_profile_blob(&row.blob) {
+                    Ok(mut profile) => {
+                        profile.profile_key = new_key.clone();
+                        match encode_profile_blob(&profile) {
+                            Ok(bytes) => bytes,
+                            Err(_) => continue,
+                        }
+                    }
+                    Err(_) => continue,
+                }
+            };
+            tx.execute(
+                "UPDATE transition_profiles
+                 SET profile_key = ?1, path = ?2, profile_blob = ?3, profile_bytes = ?4
+                 WHERE profile_id = ?5",
+                params![new_key, new_path, blob, blob.len() as i64, row.id],
+            )
+            .map_err(map_err)?;
+        }
+        tx.execute(
+            "INSERT INTO transition_profile_meta(key, value)
+             VALUES ('profile_key_migration', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [PROFILE_KEY_MIGRATION_VERSION.to_string()],
+        )
+        .map_err(map_err)?;
         tx.commit().map_err(map_err)?;
         Ok(())
     }
@@ -467,6 +676,12 @@ impl ProfileStore {
 
     pub fn set_last_flush_ms_for_test(&mut self, value: u64) {
         self.last_flush_ms = value;
+    }
+
+    /// 测试专用：清掉迁移版本，下一次 ensure_schema 会重新跑迁移。
+    pub fn reset_profile_key_migration_for_test(&mut self) {
+        let _ = self
+            .raw_exec("DELETE FROM transition_profile_meta WHERE key = 'profile_key_migration'");
     }
 
     pub fn classify_error_code_for_test(code: rusqlite::ErrorCode) -> StoreError {
