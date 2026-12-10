@@ -699,11 +699,18 @@ class _MiniTimeTextState extends State<_MiniTimeText> {
     playbackService.nowPlayingNotifier.addListener(_onNowPlayingChanged);
     playbackService.positionSyncNotifier.addListener(_onPositionSync);
     WindowRenderGate.instance.framesEnabled.addListener(_syncTimer);
+    WindowRenderGate.instance.backgroundIdle.addListener(_syncTimer);
     _syncTimer();
   }
 
+  /// 位置定时器不吃 TickerMode：最小化/托盘靠 framesEnabled，整窗被盖住靠
+  /// backgroundIdle，两条都要停。
+  bool get _driversEnabled =>
+      WindowRenderGate.instance.framesEnabled.value &&
+      !WindowRenderGate.instance.backgroundIdle.value;
+
   void _syncTimer() {
-    if (!WindowRenderGate.instance.framesEnabled.value) {
+    if (!_driversEnabled) {
       _positionTimer?.cancel();
       _positionTimer = null;
       return;
@@ -775,7 +782,7 @@ class _MiniTimeTextState extends State<_MiniTimeText> {
 
   void _onPositionSync() {
     // 窗口看不见时不排帧，回到可见由 _syncTimer 补一次。
-    if (!WindowRenderGate.instance.framesEnabled.value) return;
+    if (!_driversEnabled) return;
     _syncNativePosition();
   }
 
@@ -793,6 +800,7 @@ class _MiniTimeTextState extends State<_MiniTimeText> {
     playbackService.nowPlayingNotifier.removeListener(_onNowPlayingChanged);
     playbackService.positionSyncNotifier.removeListener(_onPositionSync);
     WindowRenderGate.instance.framesEnabled.removeListener(_syncTimer);
+    WindowRenderGate.instance.backgroundIdle.removeListener(_syncTimer);
     _positionTimer?.cancel();
     super.dispose();
   }

@@ -741,7 +741,9 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       _updateNextLyricLine,
     );
     WindowRenderGate.instance.framesEnabled.addListener(_onWindowFramesEnabled);
-    WindowRenderGate.instance.backgroundIdle.addListener(_onWindowGateChanged);
+    WindowRenderGate.instance.backgroundIdle.addListener(
+      _onWindowFramesEnabled,
+    );
     _contentResyncListener = _queueContentResync;
     _positionResyncListener = _queuePositionResync;
     playbackService.nowPlayingNotifier.addListener(_contentResyncListener);
@@ -765,12 +767,17 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   bool get _needsSharedLyricPosition =>
       widget.lyric.isWordByWord && widget.lyric.lines.isNotEmpty;
 
-  void _syncSharedLyricTicker() {
+  /// 定时器不吃 TickerMode：最小化/托盘靠 framesEnabled，整窗被盖住靠
+  /// backgroundIdle，两条都要认。
+  bool get _windowTickersEnabled {
     final gate = WindowRenderGate.instance;
+    return gate.framesEnabled.value && !gate.backgroundIdle.value;
+  }
+
+  void _syncSharedLyricTicker() {
     final shouldRun =
         !_disposed &&
-        gate.framesEnabled.value &&
-        !gate.backgroundIdle.value &&
+        _windowTickersEnabled &&
         _needsSharedLyricPosition &&
         playbackService.playerState == PlayerState.playing;
     if (!shouldRun) {
@@ -974,7 +981,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     if (_disposed || !mounted) return;
     // 隐藏期写 _sharedLyricPositionMs 会触发整页重绘，和换出节奏对打。
     if (!shouldAcceptLyricUiUpdate(
-      windowFramesEnabled: WindowRenderGate.instance.shouldRender,
+      windowFramesEnabled: _windowTickersEnabled,
     )) {
       _discardPendingLyricLineUpdates();
       return;
@@ -1018,7 +1025,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
 
   void _onWindowFramesEnabled() {
     _syncSharedLyricTicker();
-    if (!WindowRenderGate.instance.framesEnabled.value) {
+    if (!_windowTickersEnabled) {
       _stopPositionResyncWindow();
       _discardPendingLyricLineUpdates();
       return;
@@ -1033,10 +1040,6 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     _startPositionResyncWindow();
     lyricService.forceEmitCurrentLine();
     _syncToPlaybackPosition(duration: Duration.zero, forceScroll: true);
-  }
-
-  void _onWindowGateChanged() {
-    _syncSharedLyricTicker();
   }
 
   void _enqueueLyricLineUpdate(LyricLineUpdate update) {
@@ -2718,7 +2721,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
 
   void _startPositionResyncWindow() {
     if (!shouldRunLyricPositionResyncTimer(
-      windowFramesEnabled: WindowRenderGate.instance.framesEnabled.value,
+      windowFramesEnabled: _windowTickersEnabled,
       disposed: _disposed,
     )) {
       return;
@@ -2751,7 +2754,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
 
   void _resyncFromPositionTick(double position) {
     if (!shouldAcceptLyricUiUpdate(
-      windowFramesEnabled: WindowRenderGate.instance.shouldRender,
+      windowFramesEnabled: _windowTickersEnabled,
     )) {
       return;
     }
@@ -3299,7 +3302,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       _onWindowFramesEnabled,
     );
     WindowRenderGate.instance.backgroundIdle.removeListener(
-      _onWindowGateChanged,
+      _onWindowFramesEnabled,
     );
     lyricLineStreamSubscription.cancel();
     _stopSharedLyricTimer();

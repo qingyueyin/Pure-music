@@ -164,7 +164,8 @@ class _RectangleProgressIndicatorState
 
   void _onPositionSync() {
     // 窗口看不见时不排帧，回到可见由 _onWindowFramesChanged 补一次。
-    if (!WindowRenderGate.instance.framesEnabled.value) return;
+    final gate = WindowRenderGate.instance;
+    if (!gate.framesEnabled.value || gate.backgroundIdle.value) return;
     _syncNativeProgress();
   }
 
