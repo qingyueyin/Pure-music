@@ -1985,7 +1985,6 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
   Timer? _progressTimer;
   final Stopwatch _progressClock = Stopwatch();
   Duration _lastProgressTickElapsed = Duration.zero;
-  Duration _lastProcessedElapsed = Duration.zero;
   static const _progressTickInterval = Duration(milliseconds: 50); // ~20fps
   int _lastPositionMs = -1;
   bool _tickerModeEnabled = true;
@@ -2020,7 +2019,6 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
       // 窗口看不见时播放位置同步不改画面，跳掉以免每秒排一次帧。
       if (!_progressDriversEnabled) return;
       _lastProgressTickElapsed = Duration.zero;
-      _lastProcessedElapsed = Duration.zero;
       _lastWavyTick = null;
       _syncFromNative(force: true);
     };
@@ -2049,7 +2047,6 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     _tickerModeEnabled = tickerModeEnabled;
     if (!tickerModeEnabled) return;
     _lastProgressTickElapsed = Duration.zero;
-    _lastProcessedElapsed = Duration.zero;
     _lastWavyTick = null;
     _syncFromNative(force: true);
     _syncWavyAnimation(_playbackService.playerState);
@@ -2065,7 +2062,7 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     final enabled = AppSettings.instance.wavyBarEnabledModes.contains(
       widget.mode,
     );
-    // 波浪不再自己跑 ticker，改由进度 ticker 按 30fps 推进相位
+    // 波浪不再自己跑 ticker，改由进度 ticker 按 ~20fps 推进相位
     final shouldRun = enabled && state == PlayerState.playing;
     if (shouldRun == _wavyActive) return;
     _wavyActive = shouldRun;
@@ -2098,7 +2095,6 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
   void _startProgressTicker() {
     if (_progressTimer != null) return;
     _lastProgressTickElapsed = Duration.zero;
-    _lastProcessedElapsed = Duration.zero;
     _lastWavyTick = null;
     _progressClock
       ..reset()
@@ -2120,17 +2116,14 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     _advanceWavyBar(elapsed);
     if (isDragging.value) {
       _lastProgressTickElapsed = elapsed;
-      _lastProcessedElapsed = elapsed;
       return;
     }
     if (_lastProgressTickElapsed == Duration.zero) {
       _lastProgressTickElapsed = elapsed;
-      _lastProcessedElapsed = elapsed;
       return;
     }
-    // ~30fps 节流，跳过间隔过短的帧
-    if (elapsed - _lastProcessedElapsed < _progressTickInterval) return;
-    _lastProcessedElapsed = elapsed;
+    // 定时器本身就按 ~20fps 触发，再叠加一次间隔过滤会把一半 tick 丢掉，
+    // 进度按 47/94ms 交替跳。这里只用真实间隔推进位置。
     final delta = elapsed - _lastProgressTickElapsed;
     _lastProgressTickElapsed = elapsed;
     if (delta <= Duration.zero) return;
@@ -2142,8 +2135,7 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
   void _advanceWavyBar(Duration elapsed) {
     if (!_wavyActive) return;
     final last = _lastWavyTick;
-    if (last != null && elapsed - last < _progressTickInterval) return;
-    final delta = last == null ? Duration.zero : elapsed - last;
+    final delta = last == null ? _progressTickInterval : elapsed - last;
     _lastWavyTick = elapsed;
     if (delta <= Duration.zero) return;
     final step = delta.inMicroseconds / _wavyCycle.inMicroseconds;
@@ -2801,6 +2793,7 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
   static const _pauseSettleDuration = Duration(milliseconds: 180);
   static const _pauseSettleTurns = 0.018;
   // 旋转是慢速装饰动画，30fps 推进即可，不必按屏幕刷新率跑
+  // Windows 上定时器按 15.625ms 粒度落点，33ms 请求实际约 31.25ms
   static const _rotationTickInterval = Duration(milliseconds: 33);
   // 窗口调整、后台超过 30 秒会停掉 ticker；恢复后不把停掉的时间一次补进来
   static const _rotationMaxStep = Duration(milliseconds: 200);
@@ -2933,8 +2926,9 @@ class _PlaybackCoverMotionState extends State<_PlaybackCoverMotion>
 
   void _onRotationTick(Duration elapsed) {
     final last = _lastRotationTick;
-    if (last != null && elapsed - last < _rotationTickInterval) return;
-    var delta = last == null ? Duration.zero : elapsed - last;
+    // 定时器本身就按间隔触发，再拿 33ms 门槛过滤只会把一半 tick 丢掉，
+    // 圆盘变成 31/62ms 交替推进。直接按真实间隔走，转完一圈用时不漂。
+    var delta = last == null ? _rotationTickInterval : elapsed - last;
     _lastRotationTick = elapsed;
     if (delta <= Duration.zero) return;
     if (delta > _rotationMaxStep) delta = _rotationTickInterval;
