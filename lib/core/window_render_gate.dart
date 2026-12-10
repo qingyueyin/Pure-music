@@ -90,9 +90,12 @@ class WindowRenderGate with WidgetsBindingObserver {
   bool _pauseScheduled = false;
   bool _attached = false;
   Timer? _backgroundIdleTimer;
+  bool _backgroundIdleChecking = false;
 
   static const _backgroundIdleDelay = Duration(seconds: 30);
-  static const _backgroundIdleRecheck = Duration(seconds: 15);
+  // 判断依赖「前台窗口有没有真盖住本窗口」，被遮挡的窗口让开后不会再有
+  // 焦点事件，只能靠复查发现；5 秒一次，露出后最多白停 5 秒。
+  static const _backgroundIdleRecheck = Duration(seconds: 5);
 
   /// 压测用：窗口不抢焦点时也保持渲染，避免 30 秒后进入 backgroundIdle。
   static final bool _perfKeepAwake =
@@ -219,35 +222,54 @@ class WindowRenderGate with WidgetsBindingObserver {
       }
       return;
     }
+    if (backgroundIdle.value) {
+      // 已经停在闲时状态：这次状态变化可能就是窗口重新露出来了（托盘/最小化
+      // 回到桌面），撤掉排着的复查直接核一次，不等下一拍。
+      _backgroundIdleTimer?.cancel();
+      _backgroundIdleTimer = null;
+      log.window.info('legacy', '[focus] idle-recheck now');
+      _checkBackgroundIdle();
+      return;
+    }
     if (_backgroundIdleTimer != null) return;
     log.window.info('legacy', '[focus] idle-timer start');
     _backgroundIdleTimer = Timer(_backgroundIdleDelay, _checkBackgroundIdle);
   }
 
   Future<void> _checkBackgroundIdle() async {
+    // _syncBackgroundIdle 现在会直接触发复核，和定时器撞上时只留一次在飞。
+    if (_backgroundIdleChecking) return;
+    _backgroundIdleChecking = true;
     _backgroundIdleTimer = null;
-    if (!_attached || _windowFocused || _trayHidden || _windowMinimized) {
-      return;
-    }
-    final covered = await isWindowCoveredByForeground();
-    if (!_attached || _windowFocused || _trayHidden || _windowMinimized) {
-      return;
-    }
-    if (covered != backgroundIdle.value) {
-      backgroundIdle.value = covered;
-      log.window.info(
-        'legacy',
-        '[focus] idle=$covered focused=$_windowFocused '
-        'tray=$_trayHidden min=$_windowMinimized',
-      );
-      if (!covered &&
-          shouldRender &&
-          !WidgetsBinding.instance.hasScheduledFrame) {
-        WidgetsBinding.instance.scheduleFrame();
+    try {
+      if (!_attached || _windowFocused || _trayHidden || _windowMinimized) {
+        return;
       }
+      final covered = await isWindowCoveredByForeground();
+      if (!_attached || _windowFocused || _trayHidden || _windowMinimized) {
+        return;
+      }
+      if (covered != backgroundIdle.value) {
+        backgroundIdle.value = covered;
+        log.window.info(
+          'legacy',
+          '[focus] idle=$covered focused=$_windowFocused '
+          'tray=$_trayHidden min=$_windowMinimized',
+        );
+        if (!covered &&
+            shouldRender &&
+            !WidgetsBinding.instance.hasScheduledFrame) {
+          WidgetsBinding.instance.scheduleFrame();
+        }
+      }
+      // 遮挡状态变化不一定再给焦点事件，继续复查；露出后立即恢复渲染。
+      _backgroundIdleTimer = Timer(
+        _backgroundIdleRecheck,
+        _checkBackgroundIdle,
+      );
+    } finally {
+      _backgroundIdleChecking = false;
     }
-    // 遮挡状态变化不一定再给焦点事件，继续复查；露出后立即恢复渲染。
-    _backgroundIdleTimer = Timer(_backgroundIdleRecheck, _checkBackgroundIdle);
   }
 
   void _sync({bool forceFrame = false}) {

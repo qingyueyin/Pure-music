@@ -89,18 +89,23 @@ final _getCurrentProcessId = _kernel32
 
 /// 查一次前台窗口是否真的挡住了本窗口。拿不到窗口信息时按未遮挡处理，
 /// 宁可多渲染也不要把副屏上正在看的窗口停掉。
+/// 只看矩形不够：置顶的播放器压在普通窗口之上，矩形再重合也看得见。
 Future<bool> isWindowCoveredByForeground() async {
   if (!Platform.isWindows) return false;
   final Rect bounds;
   final double pixelRatio;
+  final bool alwaysOnTop;
   try {
     bounds = await windowManager.getBounds();
     // getBounds 返回逻辑像素，Win32 的窗口矩形是物理像素。
     pixelRatio = windowManager.getDevicePixelRatio();
+    alwaysOnTop = await windowManager.isAlwaysOnTop();
   } catch (_) {
     return false;
   }
   if (bounds.isEmpty) return false;
+  // 置顶窗口在前台窗口之上，不存在被它挡住的情况。
+  if (alwaysOnTop) return false;
   final windowBounds = Rect.fromLTRB(
     bounds.left * pixelRatio,
     bounds.top * pixelRatio,
