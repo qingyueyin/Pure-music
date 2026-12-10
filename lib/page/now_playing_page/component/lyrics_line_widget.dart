@@ -152,7 +152,7 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
   // 淡入淡出只推绘制层透明度，不参与 painter 参数，避免每帧重建 painter。
   late final AnimationController _opacityController;
   final ValueNotifier<double> _opacityNotifier = ValueNotifier<double>(1.0);
-  // 淡入淡出期间颜色每帧变化，字形缓存要用它回避
+  // 只有过渡期间才开图层；稳态时由 painter 直接按固定透明度画，避免每行常驻离屏。
   final ValueNotifier<bool> _opacityAnimating = ValueNotifier<bool>(false);
   double _opacityFrom = 1.0;
   double _opacityTarget = 1.0;
@@ -781,8 +781,21 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
       ..forward(from: 0.0);
   }
 
+  /// 过渡期间 painter 按两端较大的透明度画（颜色全程不变，字形缓存能命中），
+  /// 剩下的差额交给外层 Opacity 图层；稳态直接返回目标值，根本没有图层。
+  double get _paintOpacity {
+    if (!_opacityAnimating.value) return _opacityTarget;
+    return _opacityFrom > _opacityTarget ? _opacityFrom : _opacityTarget;
+  }
+
   void _onOpacityStatus(AnimationStatus status) {
-    _opacityAnimating.value = status == AnimationStatus.forward;
+    if (status == AnimationStatus.forward) {
+      _opacityAnimating.value = true;
+      return;
+    }
+    _opacityAnimating.value = false;
+    // 过渡结束重算一次参数：painter 回到稳态透明度，图层撤掉。
+    if (mounted) setState(() {});
   }
 
   void _onOpacityTick() {
@@ -1212,9 +1225,10 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
       usesAuthoredTiming: widget.usesAuthoredTiming,
       accelerateTailHighlight: widget.accelerateTailHighlight,
       useMaterialYouColor: useMaterialYouColor,
-      opacity: effectiveOpacity,
-      opacityListenable: _opacityNotifier,
-      opacityAnimatingListenable: _opacityAnimating,
+      // 过渡期间按两端较大的透明度画，颜色全程恒定，字形缓存能命中；
+      // 差额由外层 Opacity 图层补，稳态没有图层。
+      opacity: _paintOpacity,
+      opacityAnimating: false,
       translationRevealListenable: hasTranslationContent
           ? _translationReveal
           : null,
@@ -1297,9 +1311,24 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
               child: SizedBox(
                 width: lineWidth,
                 height: paintHeight,
-                child: CustomPaint(
-                  painter: _cachedPainter,
-                  size: Size(lineWidth, paintHeight),
+                // 行淡入淡出交给图层透明度：painter 里的颜色保持恒定，
+                // 只在过渡期间开图层：稳态时 _paintOpacity == 实时透明度，
+                // 比值恒为 1，RenderOpacity 不再建离屏。
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _opacityNotifier,
+                  child: CustomPaint(
+                    painter: _cachedPainter,
+                    size: Size(lineWidth, paintHeight),
+                  ),
+                  builder: (context, value, child) {
+                    final base = _paintOpacity;
+                    return Opacity(
+                      opacity: base <= 0
+                          ? 0.0
+                          : (value / base).clamp(0.0, 1.0),
+                      child: child,
+                    );
+                  },
                 ),
               ),
             ),
