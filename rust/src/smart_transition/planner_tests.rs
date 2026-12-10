@@ -942,7 +942,7 @@ fn tail_ride_is_skipped_when_incoming_starts_hot() {
 }
 
 #[test]
-fn natural_gapless_when_edges_touch() {
+fn same_album_tight_edges_no_longer_auto_gapless() {
     let mut outgoing = profile("out-natural", 120.0, 0.75, 0.8, 0.6, full_exit());
     outgoing.audible_end_ms = 239_980;
     let mut incoming = profile("in-natural", 120.0, 0.75, 0.8, 0.6, full_exit());
@@ -958,17 +958,12 @@ fn natural_gapless_when_edges_touch() {
         &config(),
     )
     .unwrap();
-    assert_eq!(plan.mode, TransitionMode::Gapless);
-    assert_eq!(
-        plan.reason,
-        "gapless: same album, head/tail silence below 50ms"
-    );
-    assert_eq!(plan.duration_ms, 0);
+    assert_ne!(plan.mode, TransitionMode::Gapless);
     validate_transition_plan(&plan).unwrap();
 }
 
 #[test]
-fn natural_gapless_requires_same_album_and_tight_edges() {
+fn tight_edges_alone_never_select_gapless() {
     let mut outgoing = profile("out-natural-neg", 120.0, 0.75, 0.8, 0.6, full_exit());
     outgoing.audible_end_ms = 239_980;
     let mut incoming = profile("in-natural-neg", 120.0, 0.75, 0.8, 0.6, full_exit());

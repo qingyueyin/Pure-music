@@ -259,18 +259,8 @@ pub fn plan_transition(
             "profile schema is stale; re-analyze before planning".to_string(),
         ));
     }
-    let natural_gapless = relationship.is_same_album
-        && (outgoing.duration_ms.saturating_sub(outgoing.audible_end_ms) as f64)
-            < GAPLESS_MAX_SILENCE_MS
-        && (incoming.audible_start_ms as f64) < GAPLESS_MAX_SILENCE_MS;
-    if relationship.is_gapless_candidate || natural_gapless {
-        let mut plan = gapless_plan(outgoing, incoming, constraints);
-        plan.reason = if relationship.is_gapless_candidate {
-            "gapless: caller candidate".to_string()
-        } else {
-            "gapless: same album, head/tail silence below 50ms".to_string()
-        };
-        return Ok(plan);
+    if relationship.is_gapless_candidate {
+        return Ok(gapless_plan(outgoing, incoming, constraints));
     }
     if let Some(plan) = style_plan(outgoing, incoming, constraints)? {
         return Ok(plan);
