@@ -110,6 +110,24 @@ function Write-Utf8NoBom([string]$path, [string]$content) {
     [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))
 }
 
+# 不依赖 Get-FileHash：长时间构建后 PowerShell 5.1 偶发找不到该命令。
+function Get-Sha256Hex([string]$path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($path)
+        try {
+            $bytes = $sha.ComputeHash($stream)
+        }
+        finally {
+            $stream.Dispose()
+        }
+    }
+    finally {
+        $sha.Dispose()
+    }
+    return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
 function Get-InnoSetupCompilerPath() {
     foreach ($candidate in @(
         "D:\App\Inno Setup 7\ISCC.exe",
@@ -613,7 +631,7 @@ function Write-PortableIntegrityFiles([string]$artifactRoot, [string]$version) {
     Get-ChildItem -LiteralPath $artifactRoot -Recurse -File | Sort-Object FullName | ForEach-Object {
         if ($excludedNames -contains $_.Name) { return }
         $relativePath = $_.FullName.Substring($artifactRoot.Length).TrimStart('\').Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = Get-Sha256Hex $_.FullName
         $manifestEntries += [ordered]@{
             path = $relativePath
             size = $_.Length
@@ -766,7 +784,7 @@ function New-PortablePackage([string]$version, [bool]$buildFirst, [bool]$makeZip
                     throw "Portable zip was not created: $publishedZip"
                 }
                 Set-ZipPortableSupportHidden $publishedZip
-                $hash = (Get-FileHash -LiteralPath $publishedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+                $hash = Get-Sha256Hex $publishedZip
                 Write-Utf8NoBom $publishedChecksum (
                     "{0} *{1}`n" -f $hash, [System.IO.Path]::GetFileName($publishedZip)
                 )
@@ -858,7 +876,7 @@ function New-InstallerPackage([string]$version, [bool]$buildFirst) {
             }
             Move-Item -LiteralPath $compiledInstaller -Destination $publishedInstaller
 
-            $hash = (Get-FileHash -LiteralPath $publishedInstaller -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hash = Get-Sha256Hex $publishedInstaller
             Write-Utf8NoBom $publishedChecksum ("{0} *{1}`n" -f $hash, [System.IO.Path]::GetFileName($publishedInstaller))
         }
     }
