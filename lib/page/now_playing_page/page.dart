@@ -2018,7 +2018,7 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     };
     _positionSyncListener = () {
       // 窗口看不见时播放位置同步不改画面，跳掉以免每秒排一次帧。
-      if (!WindowRenderGate.instance.framesEnabled.value) return;
+      if (!_progressDriversEnabled) return;
       _lastProgressTickElapsed = Duration.zero;
       _lastProcessedElapsed = Duration.zero;
       _lastWavyTick = null;
@@ -2027,12 +2027,19 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     _playbackService.nowPlayingNotifier.addListener(_nowPlayingListener);
     _playbackService.positionSyncNotifier.addListener(_positionSyncListener);
     WindowRenderGate.instance.framesEnabled.addListener(_onWindowFramesChanged);
+    WindowRenderGate.instance.backgroundIdle.addListener(_onWindowFramesChanged);
   }
 
   void _onWindowFramesChanged() {
     _syncWavyAnimation(_playbackService.playerState);
     _syncProgressDriver(_playbackService.playerState);
   }
+
+  /// 进度条这两个定时器不吃 TickerMode：最小化/托盘靠 framesEnabled，
+  /// 整窗被盖住靠 backgroundIdle，两条都要停。
+  bool get _progressDriversEnabled =>
+      WindowRenderGate.instance.framesEnabled.value &&
+      !WindowRenderGate.instance.backgroundIdle.value;
 
   @override
   void didChangeDependencies() {
@@ -2066,7 +2073,7 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
   }
 
   void _syncProgressDriver(PlayerState state) {
-    if (!WindowRenderGate.instance.framesEnabled.value) {
+    if (!_progressDriversEnabled) {
       _positionSyncTimer?.cancel();
       _positionSyncTimer = null;
       _stopProgressTimer();
@@ -2169,6 +2176,9 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     _playbackService.nowPlayingNotifier.removeListener(_nowPlayingListener);
     _playbackService.positionSyncNotifier.removeListener(_positionSyncListener);
     WindowRenderGate.instance.framesEnabled.removeListener(_onWindowFramesChanged);
+    WindowRenderGate.instance.backgroundIdle.removeListener(
+      _onWindowFramesChanged,
+    );
     dragPosition.dispose();
     livePosition.dispose();
     livePositionSeconds.dispose();
