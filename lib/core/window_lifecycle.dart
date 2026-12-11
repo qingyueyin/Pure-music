@@ -218,6 +218,11 @@ class WindowLifecycleService with WindowListener, TrayListener {
       ),
       MenuItem(key: 'next', label: '下一曲', disabled: !hasSession),
       MenuItem.separator(),
+      MenuItem(
+        key: 'toggle_aggressive_memory_trim',
+        label: '省内存模式',
+        checked: AppSettings.instance.aggressiveMemoryTrim,
+      ),
       MenuItem(key: 'exit_app', label: '退出'),
       ],
     );
@@ -661,6 +666,13 @@ class WindowLifecycleService with WindowListener, TrayListener {
         return;
       case 'next':
         PlayService.instance.playbackService.nextAudio();
+        return;
+      case 'toggle_aggressive_memory_trim':
+        final settings = AppSettings.instance;
+        final enabled = !settings.aggressiveMemoryTrim;
+        settings.aggressiveMemoryTrim = enabled;
+        menuItem.checked = enabled;
+        await settings.saveSettings();
         return;
       case 'exit_app':
         await exitApp();
