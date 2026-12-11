@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show Platform;
 import 'dart:math';
 
 import 'package:pure_music/core/app_fonts.dart';
@@ -74,6 +75,19 @@ Duration _smoothStaggerDelay(int dist) =>
 /// 逐字高亮 60fps 足够：窗口不再每个 vsync 都出帧，高刷屏省一半以上合成。
 @visibleForTesting
 const lyricLineFrameInterval = Duration(milliseconds: 16);
+
+/// 歌词位置跟随 vsync：位置每帧都前进，144Hz 屏上步长约 6.9ms，
+/// 不会出现 16ms 定时器那种可见台阶。
+/// 紧急回退：设置 PURE_MUSIC_EXPERIMENT_LYRIC_VSYNC=0 走 16ms Timer 旧路径。
+final bool _lyricVsyncExperiment =
+    Platform.environment['PURE_MUSIC_EXPERIMENT_LYRIC_VSYNC'] != '0';
+final Duration _lyricVsyncInterval = Duration(
+  milliseconds:
+      int.tryParse(
+        Platform.environment['PURE_MUSIC_EXPERIMENT_LYRIC_VSYNC_MS'] ?? '',
+      ) ??
+      6,
+);
 
 bool alwaysShowLyricViewControls = false;
 
@@ -617,6 +631,8 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   final _userScrollTracker = LyricUserScrollTracker();
   late final ValueNotifier<double> _sharedLyricPositionMs;
   Timer? _sharedLyricPositionTimer;
+  Ticker? _sharedLyricPositionTicker;
+  Duration? _sharedLyricLastPaint;
   final Stopwatch _sharedLyricClock = Stopwatch();
   Duration _sharedLyricLastTick = Duration.zero;
   // 逐字高亮 60fps 足够，高刷屏上不必每帧都去取播放位置
@@ -781,11 +797,20 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
         _needsSharedLyricPosition &&
         playbackService.playerState == PlayerState.playing;
     if (!shouldRun) {
-      if (_sharedLyricPositionTimer != null) {
+      if (_sharedLyricPositionTimer != null ||
+          _sharedLyricPositionTicker?.isActive == true) {
         _resumeSharedLyricFromFrozen = true;
       }
       _stopSharedLyricTimer();
       _sharedLyricLastTick = Duration.zero;
+      _sharedLyricLastPaint = null;
+      return;
+    }
+    if (_lyricVsyncExperiment) {
+      if (_sharedLyricPositionTicker != null) return;
+      _sharedLyricLastTick = Duration.zero;
+      _sharedLyricLastPaint = null;
+      _sharedLyricPositionTicker = createTicker(_onSharedLyricTick)..start();
       return;
     }
     if (_sharedLyricPositionTimer != null) return;
@@ -802,11 +827,20 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   void _stopSharedLyricTimer() {
     _sharedLyricPositionTimer?.cancel();
     _sharedLyricPositionTimer = null;
+    _sharedLyricPositionTicker?.dispose();
+    _sharedLyricPositionTicker = null;
     _sharedLyricClock.stop();
   }
 
   void _onSharedLyricTick(Duration elapsed) {
     if (_disposed || !mounted) return;
+    if (_lyricVsyncExperiment) {
+      final lastPaint = _sharedLyricLastPaint;
+      if (lastPaint != null && elapsed - lastPaint < _lyricVsyncInterval) {
+        return;
+      }
+      _sharedLyricLastPaint = elapsed;
+    }
     if (_resumeSharedLyricFromFrozen) {
       _resumeSharedLyricFromFrozen = false;
       _sharedLyricLastTick = elapsed;
@@ -3281,6 +3315,8 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       }
     }
     _stopScrollTicker();
+    _sharedLyricPositionTicker?.dispose();
+    _sharedLyricPositionTicker = null;
     _lineKeys.clear();
     _ensureVisibleTimer?.cancel();
     _userScrollHoldTimer?.cancel();
