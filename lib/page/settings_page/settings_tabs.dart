@@ -2753,7 +2753,7 @@ class _AggressiveMemoryTrimControlState
   Widget build(BuildContext context) {
     return SettingsTile(
       description: '省内存模式',
-      subtitle: '最小化或进托盘 5 分钟后强制清理并换出工作集（2.3.5 行为）；回到前台会重新读盘，恢复稍慢',
+      subtitle: '最小化、托盘或被挡住 1 分钟后清理并换出工作集，切歌后也会换出；回到前台会重新读盘，恢复稍慢',
       action: Switch(
         value: settings.aggressiveMemoryTrim,
         onChanged: (v) {

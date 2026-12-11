@@ -48,6 +48,8 @@ class MemoryMonitorService {
   Timer? _hiddenWatchdogTimer;
   Timer? _hiddenDeepCleanTimer;
   Timer? _backgroundIdleRestoreTimer;
+  Timer? _backgroundIdleDeepCleanTimer;
+  Timer? _backgroundIdleTrimTimer;
   bool _hiddenWatchdogBusy = false;
   int _hiddenTrimTicks = 0;
   int _hiddenEpoch = 0;
@@ -64,6 +66,9 @@ class MemoryMonitorService {
 
   /// 短时间最小化保持热状态，超过这个时长才深度清理并换出工作集。
   static const _hiddenDeepCleanDelay = Duration(minutes: 5);
+
+  /// 省内存模式：隐藏（最小化/托盘/被挡住）1 分钟就清理，比普通模式激进。
+  static const _aggressiveDeepCleanDelay = Duration(minutes: 1);
   Listenable? _hiddenNowPlaying;
   String? _hiddenSongPath;
   DateTime? _lastTier1CleanupAt;
@@ -188,19 +193,24 @@ class MemoryMonitorService {
 
   void _scheduleDeepClean() {
     _hiddenDeepCleanTimer?.cancel();
-    _hiddenDeepCleanTimer = Timer(_hiddenDeepCleanDelay, () {
+    final delay = AppSettings.instance.aggressiveMemoryTrim
+        ? _aggressiveDeepCleanDelay
+        : _hiddenDeepCleanDelay;
+    _hiddenDeepCleanTimer = Timer(delay, () {
       _hiddenDeepCleanTimer = null;
       if (WindowRenderGate.instance.framesEnabled.value) return;
       _runDeepClean();
     });
   }
 
-  void _runDeepClean() {
+  void _runDeepClean({bool covered = false}) {
     final playingPath = PlayService.existingPlaybackService?.nowPlaying?.path;
     final aggressive = AppSettings.instance.aggressiveMemoryTrim;
     log.memory.info(
       'legacy',
-      '[mem] hidden deep clean aggressive=$aggressive',
+      covered
+          ? '[mem] covered deep clean aggressive=$aggressive'
+          : '[mem] hidden deep clean aggressive=$aggressive',
     );
     AudioLibrary.instance.evictAllCoversExcept(
       playingPath,
@@ -212,10 +222,18 @@ class MemoryMonitorService {
     LyricsLinePainter.trimPool();
     LyricsLineWidget.clearBlurFilterCache();
     if (aggressive || _systemMemoryIsTight()) {
-      PaintingBinding.instance.imageCache.clear();
+      // 被挡住时界面树还在，留着解码后的图片，露出后不用重新解码；
+      // 工作集换出已经足够把任务管理器的「内存」压下去。
+      if (!covered) {
+        PaintingBinding.instance.imageCache.clear();
+      }
       _trimWorkingSet();
-      _scheduleHiddenTrim();
-    } else {
+      if (covered) {
+        _scheduleBackgroundIdleTrim();
+      } else {
+        _scheduleHiddenTrim();
+      }
+    } else if (!covered) {
       _watchHiddenMemoryPressure();
     }
   }
@@ -420,10 +438,12 @@ class MemoryMonitorService {
         (_) => _trimBackgroundIdle(),
       );
       log.memory.info('legacy', '[mem] background idle trim');
+      _scheduleBackgroundIdleDeepClean();
       return;
     }
     _backgroundIdleRestoreTimer?.cancel();
     _backgroundIdleRestoreTimer = null;
+    _cancelBackgroundIdleDeepClean();
   }
 
   void _trimBackgroundIdle() {
@@ -438,6 +458,39 @@ class MemoryMonitorService {
     AudioLibrary.instance.trimCollectionThumbnailRetention(64);
     CoverImageCache.instance.trimSmall(keepEntries: 64);
     _logMemoryDetail('background idle');
+  }
+
+  /// 省内存模式：被别的窗口挡住超过 1 分钟就深度清理并换出工作集，
+  /// 之后每 15 秒保持；窗口露出立即停。普通模式只回收缓存。
+  void _scheduleBackgroundIdleDeepClean() {
+    _backgroundIdleDeepCleanTimer?.cancel();
+    _backgroundIdleDeepCleanTimer = null;
+    if (!AppSettings.instance.aggressiveMemoryTrim) return;
+    _backgroundIdleDeepCleanTimer = Timer(_aggressiveDeepCleanDelay, () {
+      _backgroundIdleDeepCleanTimer = null;
+      if (!WindowRenderGate.instance.backgroundIdle.value) return;
+      if (!AppSettings.instance.aggressiveMemoryTrim) return;
+      _runDeepClean(covered: true);
+    });
+  }
+
+  void _cancelBackgroundIdleDeepClean() {
+    _backgroundIdleDeepCleanTimer?.cancel();
+    _backgroundIdleDeepCleanTimer = null;
+    _backgroundIdleTrimTimer?.cancel();
+    _backgroundIdleTrimTimer = null;
+  }
+
+  void _scheduleBackgroundIdleTrim() {
+    _backgroundIdleTrimTimer?.cancel();
+    _backgroundIdleTrimTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!WindowRenderGate.instance.backgroundIdle.value) {
+        _backgroundIdleTrimTimer?.cancel();
+        _backgroundIdleTrimTimer = null;
+        return;
+      }
+      _trimWorkingSet();
+    });
   }
 
   void _checkMemoryPressure() {
@@ -590,6 +643,7 @@ class MemoryMonitorService {
     );
     _backgroundIdleRestoreTimer?.cancel();
     _backgroundIdleRestoreTimer = null;
+    _cancelBackgroundIdleDeepClean();
     stopHiddenTrim();
   }
 
@@ -599,6 +653,17 @@ class MemoryMonitorService {
     AudioLibrary.instance.trimCollectionThumbnailRetention(64);
     CoverImageCache.instance.trimMemory(keepPath: playingPath);
     CoverImageCache.instance.trimSmall(keepEntries: 64);
+    // 省内存模式：切歌后的 8 秒是自然空档，这时把工作集还给系统，
+    // 实测 60 分钟 12 切歌能稳在 203/299MB（不开是 382/470）。
+    // 代价是要重新触页（磁盘 I/O），属于「用 I/O 换内存」。
+    if (AppSettings.instance.aggressiveMemoryTrim) {
+      final dropped = _trimWorkingSet();
+      log.memory.info(
+        'legacy',
+        '[mem] ws-trim after song change dropped=${dropped ~/ (1024 * 1024)}MB',
+      );
+    }
+
     // 保留歌词排版/发光缓存：切歌后大量汉字还会复用，清了只是把同样的
     // 排版工作再做一遍，内存收益有限。缓存本身有上限。
   }
