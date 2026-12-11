@@ -7,6 +7,8 @@ param(
     [int]$Mode = 0,
     [switch]$NonInteractive,
     [switch]$Clean,
+    # 清理构建目录时保住 Rust 编译缓存（cargokit 的 cargo target），省掉一次全量 cargo 重编
+    [switch]$KeepRustCache,
     # 只跑产物文件校验，不编译：-CheckKeyFiles <应用目录>
     [string]$CheckKeyFiles = "",
     # 性能排查构建：带 --dart-define=PERF_PROBE=true。压测脚本靠它自动进播放页、
@@ -451,9 +453,34 @@ function Invoke-Build([string]$version, [bool]$isPortable) {
                 Assert-PathWithin $pluginSymlinkDir $PSScriptRoot
                 Remove-Item -LiteralPath $pluginSymlinkDir -Recurse -Force -ErrorAction SilentlyContinue
             }
+            $rustCacheDir = Join-Path $buildRoot "x64\plugins\rust_lib_pure_music\cargokit_build"
+            $rustCacheKeep = Join-Path $PSScriptRoot "build\.cargokit_cache"
+            if ($KeepRustCache.IsPresent -and (Test-Path $rustCacheDir)) {
+                if (Test-Path $rustCacheKeep) {
+                    Remove-Item -LiteralPath $rustCacheKeep -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                try {
+                    Move-Item -LiteralPath $rustCacheDir -Destination $rustCacheKeep -Force -ErrorAction Stop
+                    Write-Host "Kept Rust build cache for reuse." -ForegroundColor Yellow
+                }
+                catch {
+                    Write-Warning "Could not keep Rust build cache: $($_.Exception.Message)"
+                }
+            }
             if (Test-Path $buildRoot) {
                 Assert-PathWithin $buildRoot $PSScriptRoot
                 Remove-Item -LiteralPath $buildRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if ($KeepRustCache.IsPresent -and (Test-Path $rustCacheKeep)) {
+                $rustCacheParent = Split-Path -Parent $rustCacheDir
+                New-Item -ItemType Directory -Force -Path $rustCacheParent | Out-Null
+                try {
+                    Move-Item -LiteralPath $rustCacheKeep -Destination $rustCacheDir -Force -ErrorAction Stop
+                    Write-Host "Restored Rust build cache." -ForegroundColor Yellow
+                }
+                catch {
+                    Write-Warning "Could not restore Rust build cache: $($_.Exception.Message)"
+                }
             }
         }
         else {
