@@ -218,7 +218,8 @@ class WindowLifecycleService with WindowListener, TrayListener {
       ),
       MenuItem(key: 'next', label: '下一曲', disabled: !hasSession),
       MenuItem.separator(),
-      MenuItem(
+      // 必须是 checkbox 类型，Windows 原生菜单才会显示勾选标记
+      MenuItem.checkbox(
         key: 'toggle_aggressive_memory_trim',
         label: '省内存模式',
         checked: AppSettings.instance.aggressiveMemoryTrim,
