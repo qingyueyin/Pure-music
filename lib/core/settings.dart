@@ -417,6 +417,8 @@ class AppSettings {
   bool windowCloseBehaviorChosen = false;
   bool windowAlwaysOnTop = false;
   bool preventSleepOnNowPlaying = false;
+  // 2.3.5 的激进内存管理：最小化/托盘 5 分钟后无条件换出工作集。
+  bool aggressiveMemoryTrim = false;
   bool rememberPlaybackPosition = false;
 
   String? midiSoundfontPath;
@@ -1059,6 +1061,10 @@ class AppSettings {
       settingsMap['PreventSleepOnNowPlaying'],
       defaultValue: false,
     );
+    _instance.aggressiveMemoryTrim = normalizedBoolSetting(
+      settingsMap['AggressiveMemoryTrim'],
+      defaultValue: false,
+    );
     _instance.rememberPlaybackPosition = normalizedBoolSetting(
       settingsMap['RememberPlaybackPosition'],
       defaultValue: false,
@@ -1491,6 +1497,7 @@ class AppSettings {
     'LyricFontFamily': lyricFontFamily,
     'LyricFontPath': lyricFontPath,
     'PreventSleepOnNowPlaying': preventSleepOnNowPlaying,
+    'AggressiveMemoryTrim': aggressiveMemoryTrim,
     'RememberPlaybackPosition': rememberPlaybackPosition,
     'MidiSoundfontPath': midiSoundfontPath,
   };

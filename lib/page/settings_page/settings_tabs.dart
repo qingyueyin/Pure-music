@@ -2737,6 +2737,34 @@ class _WindowCloseBehaviorControl extends StatefulWidget {
       _WindowCloseBehaviorControlState();
 }
 
+class _AggressiveMemoryTrimControl extends StatefulWidget {
+  const _AggressiveMemoryTrimControl();
+
+  @override
+  State<_AggressiveMemoryTrimControl> createState() =>
+      _AggressiveMemoryTrimControlState();
+}
+
+class _AggressiveMemoryTrimControlState
+    extends State<_AggressiveMemoryTrimControl> {
+  final settings = AppSettings.instance;
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsTile(
+      description: '省内存模式',
+      subtitle: '最小化或进托盘 5 分钟后强制清理并换出工作集（2.3.5 行为）；回到前台会重新读盘，恢复稍慢',
+      action: Switch(
+        value: settings.aggressiveMemoryTrim,
+        onChanged: (v) {
+          setState(() => settings.aggressiveMemoryTrim = v);
+          settings.saveSettings();
+        },
+      ),
+    );
+  }
+}
+
 class _PreventSleepOnNowPlayingControl extends StatefulWidget {
   const _PreventSleepOnNowPlayingControl();
 
@@ -3818,7 +3846,7 @@ const _settingsGroups = <String, _SettingsGroupDesc>{
   'desktop-color': _SettingsGroupDesc('颜色', '主题色或自定义', _DesktopColorGroup()),
   'advanced-system': _SettingsGroupDesc(
     '系统行为',
-    '关闭窗口、防休眠与日志',
+    '关闭窗口、防休眠、内存与日志',
     _AdvancedSystemGroup(),
   ),
   'advanced-custom': _SettingsGroupDesc(
@@ -5309,6 +5337,8 @@ class _AdvancedSystemGroup extends StatelessWidget {
         _WindowAlwaysOnTopControl(),
         SizedBox(height: 16.0),
         _PreventSleepOnNowPlayingControl(),
+        SizedBox(height: 16.0),
+        _AggressiveMemoryTrimControl(),
         SizedBox(height: 16.0),
         AudioEchoLogRecordControl(),
       ],

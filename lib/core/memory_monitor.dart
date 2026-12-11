@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:pure_music/core/cache.dart';
+import 'package:pure_music/core/settings.dart';
 import 'package:pure_music/core/utils.dart';
 import 'package:pure_music/core/window_frame_probe.dart';
 import 'package:pure_music/core/window_render_gate.dart';
@@ -196,7 +197,11 @@ class MemoryMonitorService {
 
   void _runDeepClean() {
     final playingPath = PlayService.existingPlaybackService?.nowPlaying?.path;
-    log.memory.info('legacy', '[mem] hidden deep clean');
+    final aggressive = AppSettings.instance.aggressiveMemoryTrim;
+    log.memory.info(
+      'legacy',
+      '[mem] hidden deep clean aggressive=$aggressive',
+    );
     AudioLibrary.instance.evictAllCoversExcept(
       playingPath,
       includeCollectionCovers: true,
@@ -206,7 +211,7 @@ class MemoryMonitorService {
     CoverImageCache.instance.trimSmall(keepEntries: 48);
     LyricsLinePainter.trimPool();
     LyricsLineWidget.clearBlurFilterCache();
-    if (_systemMemoryIsTight()) {
+    if (aggressive || _systemMemoryIsTight()) {
       PaintingBinding.instance.imageCache.clear();
       _trimWorkingSet();
       _scheduleHiddenTrim();
@@ -222,7 +227,10 @@ class MemoryMonitorService {
     _hiddenTrimTicks = 0;
     _hiddenTrimTimer = Timer.periodic(const Duration(seconds: 30), (timer) {
       if (WindowRenderGate.instance.framesEnabled.value) return;
-      if (!_systemMemoryIsTight()) return;
+      if (!AppSettings.instance.aggressiveMemoryTrim &&
+          !_systemMemoryIsTight()) {
+        return;
+      }
       _trimWorkingSet();
       _scheduleHiddenTrim();
     });
