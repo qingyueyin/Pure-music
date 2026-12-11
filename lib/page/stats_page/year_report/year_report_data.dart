@@ -36,6 +36,28 @@ class YearReportAlbum {
   final int plays;
 }
 
+/// 播放最多的一天：日期、次数、当天最常听的一首。
+class YearReportDay {
+  const YearReportDay({
+    required this.day,
+    required this.plays,
+    required this.trackCount,
+    required this.topTrack,
+    required this.topTrackPlays,
+    required this.lastPlayedAt,
+    required this.lastAudio,
+  });
+
+  final DateTime day;
+  final int plays;
+  final int trackCount;
+  final YearReportTrack? topTrack;
+  final int topTrackPlays;
+  final DateTime? lastPlayedAt;
+  final Audio? lastAudio;
+}
+
+/// 一次具体的播放，用来记录「最晚的一次」。
 class YearReportMoment {
   const YearReportMoment(this.playedAt, this.audio);
 
@@ -43,16 +65,34 @@ class YearReportMoment {
   final Audio audio;
 }
 
+/// 单曲循环：同一天里同一首歌播放次数最多的一次。
+class YearReportLoop {
+  const YearReportLoop(this.day, this.track);
+
+  final DateTime day;
+  final YearReportTrack track;
+}
+
 class YearReport {
   const YearReport({
     required this.year,
     required this.totalPlays,
     required this.totalSeconds,
-    required this.song,
-    required this.artist,
-    required this.album,
-    required this.moment,
+    required this.activeDays,
+    required this.trackCount,
+    required this.artistCount,
+    required this.albumCount,
+    required this.maxStreakDays,
+    required this.topTracks,
+    required this.topArtists,
+    required this.topAlbums,
+    required this.busiestDay,
+    required this.latestNight,
+    required this.loop,
     required this.firstPlayedAt,
+    required this.firstAudio,
+    required this.monthlyPlays,
+    required this.hourlyPlays,
   });
 
   final int year;
@@ -60,13 +100,57 @@ class YearReport {
 
   /// 按曲目时长累加的预估收听时长（秒）。
   final int totalSeconds;
-  final YearReportTrack? song;
-  final YearReportArtist? artist;
-  final YearReportAlbum? album;
-  final YearReportMoment? moment;
+
+  /// 有播放记录的天数。
+  final int activeDays;
+
+  /// 听过的不同歌曲、歌手、专辑数量。
+  final int trackCount;
+  final int artistCount;
+  final int albumCount;
+
+  /// 最长连续收听天数。
+  final int maxStreakDays;
+
+  final List<YearReportTrack> topTracks;
+  final List<YearReportArtist> topArtists;
+  final List<YearReportAlbum> topAlbums;
+  final YearReportDay? busiestDay;
+  final YearReportMoment? latestNight;
+  final YearReportLoop? loop;
   final DateTime? firstPlayedAt;
+  final Audio? firstAudio;
+
+  /// 12 个月、24 个小时的播放次数。
+  final List<int> monthlyPlays;
+  final List<int> hourlyPlays;
+
+  YearReportTrack? get song => topTracks.isEmpty ? null : topTracks.first;
+  YearReportArtist? get artist => topArtists.isEmpty ? null : topArtists.first;
+  YearReportAlbum? get album => topAlbums.isEmpty ? null : topAlbums.first;
 
   bool get isEmpty => totalPlays == 0;
+
+  /// 第一次播放发生在当年 1 月之后：报告只覆盖一年中的一段。
+  bool get isPartialYear =>
+      firstPlayedAt != null &&
+      firstPlayedAt!.year == year &&
+      firstPlayedAt!.month > 1;
+
+  /// 播放最多的那个小时。
+  int get peakHour {
+    var best = 0;
+    for (var i = 1; i < hourlyPlays.length; i++) {
+      if (hourlyPlays[i] > hourlyPlays[best]) best = i;
+    }
+    return best;
+  }
+
+  /// 总时长折合多少天，用于「相当于连续听了 X 天」。
+  double get totalDays => totalSeconds / 86400;
+
+  double get averagePlaysPerActiveDay =>
+      activeDays == 0 ? 0 : totalPlays / activeDays;
 }
 
 /// 按年份聚合播放流水；未在曲库中找到的曲目跳过。
@@ -78,7 +162,7 @@ YearReport buildYearReport({
   final startAt = DateTime(year, 1, 1).millisecondsSinceEpoch ~/ 1000;
   final endAt = DateTime(year + 1, 1, 1).millisecondsSinceEpoch ~/ 1000;
   final trackPlays = <String, int>{};
-  final trackTitles = <String, String>{};
+  final trackAudios = <String, Audio>{};
   final artistPlays = <String, int>{};
   final artistAudios = <String, Audio>{};
   final albumPlays = <String, int>{};
@@ -87,10 +171,17 @@ YearReport buildYearReport({
   final albumAudios = <String, Audio>{};
   final dayPlays = <String, int>{};
   final dayTrackPlays = <String, Map<String, int>>{};
-  final dayTrackLastAt = <String, Map<String, int>>{};
+  final dayLastAt = <String, int>{};
+  final dayLastTrack = <String, String>{};
+  final monthlyPlays = List<int>.filled(12, 0);
+  final hourlyPlays = List<int>.filled(24, 0);
   var totalPlays = 0;
   var totalSeconds = 0;
   var firstPlayedAt = 0;
+  Audio? firstAudio;
+  var latestNightScore = -1;
+  var latestNightAt = 0;
+  Audio? latestNightAudio;
 
   for (final record in history) {
     final audio = audioOf(record.path);
@@ -102,9 +193,24 @@ YearReport buildYearReport({
       totalSeconds += audio.duration;
       if (firstPlayedAt == 0 || playedAt < firstPlayedAt) {
         firstPlayedAt = playedAt;
+        firstAudio = audio;
       }
+      final time = DateTime.fromMillisecondsSinceEpoch(playedAt * 1000);
+      monthlyPlays[time.month - 1]++;
+      hourlyPlays[time.hour]++;
+
+      final score = _nightScore(time);
+      if (score > latestNightScore ||
+          (score == latestNightScore &&
+              score >= 0 &&
+              playedAt > latestNightAt)) {
+        latestNightScore = score;
+        latestNightAt = playedAt;
+        latestNightAudio = audio;
+      }
+
       trackPlays.update(record.path, (count) => count + 1, ifAbsent: () => 1);
-      trackTitles.putIfAbsent(record.path, () => audio.title);
+      trackAudios.putIfAbsent(record.path, () => audio);
       final artists = audio.splitedArtists.isEmpty
           ? <String>[audio.artist]
           : audio.splitedArtists;
@@ -115,17 +221,15 @@ YearReport buildYearReport({
         artistAudios.putIfAbsent(name, () => audio);
       }
       final albumName = audio.album.trim();
-      if (albumName.isNotEmpty) {
-        final albumArtist = (audio.albumArtist ?? '').trim().isEmpty
-            ? audio.artist.trim()
-            : audio.albumArtist!.trim();
-        final key = '$albumName\u0000$albumArtist';
-        albumPlays.update(key, (count) => count + 1, ifAbsent: () => 1);
-        albumNames[key] = albumName;
-        albumArtists[key] = albumArtist;
-        albumAudios.putIfAbsent(key, () => audio);
-      }
-      final time = DateTime.fromMillisecondsSinceEpoch(playedAt * 1000);
+      final albumArtist = (audio.albumArtist?.trim().isNotEmpty ?? false)
+          ? audio.albumArtist!.trim()
+          : audio.artist.trim();
+      final key = '$albumName\u0000$albumArtist';
+      albumPlays.update(key, (count) => count + 1, ifAbsent: () => 1);
+      albumNames[key] = albumName;
+      albumArtists[key] = albumArtist;
+      albumAudios.putIfAbsent(key, () => audio);
+
       final day =
           '${time.year}-'
           '${time.month.toString().padLeft(2, '0')}-'
@@ -134,93 +238,173 @@ YearReport buildYearReport({
       dayTrackPlays
           .putIfAbsent(day, () => <String, int>{})
           .update(record.path, (count) => count + 1, ifAbsent: () => 1);
-      dayTrackLastAt
-          .putIfAbsent(day, () => <String, int>{})
-          .update(
-            record.path,
-            (last) => playedAt > last ? playedAt : last,
-            ifAbsent: () => playedAt,
-          );
+      dayLastAt.update(
+        day,
+        (last) => playedAt > last ? playedAt : last,
+        ifAbsent: () => playedAt,
+      );
+      if (playedAt >= (dayLastAt[day] ?? 0)) {
+        dayLastTrack[day] = record.path;
+      }
     }
   }
 
-  final topTrackPath = _topKey(trackPlays, (path) => trackTitles[path] ?? '');
-  final topArtist = _topKey(artistPlays, (name) => name);
-  final topAlbum = _topKey(albumPlays, (key) => albumNames[key] ?? key);
-  final topAudio = topTrackPath == null ? null : audioOf(topTrackPath);
-  final moment = _buildMoment(
-    dayPlays: dayPlays,
-    dayTrackPlays: dayTrackPlays,
-    dayTrackLastAt: dayTrackLastAt,
-    trackTitles: trackTitles,
-    audioOf: audioOf,
+  final topTracks = _topTracks(trackPlays, trackAudios);
+  final topArtists = _topArtists(artistPlays, artistAudios);
+  final topAlbums = _topAlbums(
+    albumPlays,
+    albumNames,
+    albumArtists,
+    albumAudios,
   );
-  final topTrackPlays = topTrackPath == null
-      ? 0
-      : trackPlays[topTrackPath] ?? 0;
-  final topArtistPlays = topArtist == null ? 0 : artistPlays[topArtist] ?? 0;
-  final topAlbumPlays = topAlbum == null ? 0 : albumPlays[topAlbum] ?? 0;
+
+  final dayKeys = dayPlays.keys.toList()..sort();
+  var maxStreak = 0;
+  var streak = 0;
+  DateTime? previousDay;
+  for (final key in dayKeys) {
+    final day = DateTime.parse(key);
+    if (previousDay != null && day.difference(previousDay).inDays == 1) {
+      streak++;
+    } else {
+      streak = 1;
+    }
+    if (streak > maxStreak) maxStreak = streak;
+    previousDay = day;
+  }
+
+  YearReportDay? busiestDay;
+  if (dayPlays.isNotEmpty) {
+    var bestDay = dayPlays.keys.first;
+    for (final key in dayPlays.keys) {
+      if (dayPlays[key]! > dayPlays[bestDay]!) bestDay = key;
+    }
+    final dayTracks = dayTrackPlays[bestDay] ?? const <String, int>{};
+    var bestTrack = '';
+    var bestTrackPlays = 0;
+    for (final entry in dayTracks.entries) {
+      if (entry.value > bestTrackPlays) {
+        bestTrack = entry.key;
+        bestTrackPlays = entry.value;
+      }
+    }
+    final lastAt = dayLastAt[bestDay];
+    final lastPath = dayLastTrack[bestDay];
+    busiestDay = YearReportDay(
+      day: DateTime.parse(bestDay),
+      plays: dayPlays[bestDay]!,
+      trackCount: dayTracks.length,
+      topTrack: bestTrack.isEmpty
+          ? null
+          : YearReportTrack(trackAudios[bestTrack]!, bestTrackPlays),
+      topTrackPlays: bestTrackPlays,
+      lastPlayedAt: lastAt == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(lastAt * 1000),
+      lastAudio: lastPath == null ? null : trackAudios[lastPath],
+    );
+  }
+
+  YearReportLoop? loop;
+  for (final dayEntry in dayTrackPlays.entries) {
+    for (final trackEntry in dayEntry.value.entries) {
+      final plays = trackEntry.value;
+      if (loop == null || plays > loop.track.plays) {
+        loop = YearReportLoop(
+          DateTime.parse(dayEntry.key),
+          YearReportTrack(trackAudios[trackEntry.key]!, plays),
+        );
+      }
+    }
+  }
+
   return YearReport(
     year: year,
     totalPlays: totalPlays,
     totalSeconds: totalSeconds,
-    song: topAudio == null ? null : YearReportTrack(topAudio, topTrackPlays),
-    artist: topArtist == null
+    activeDays: dayKeys.length,
+    trackCount: trackPlays.length,
+    artistCount: artistPlays.length,
+    albumCount: albumPlays.length,
+    maxStreakDays: maxStreak,
+    topTracks: topTracks,
+    topArtists: topArtists,
+    topAlbums: topAlbums,
+    busiestDay: busiestDay,
+    latestNight: latestNightAudio == null
         ? null
-        : YearReportArtist(topArtist, artistAudios[topArtist], topArtistPlays),
-    album: topAlbum == null
-        ? null
-        : YearReportAlbum(
-            albumNames[topAlbum] ?? '',
-            albumArtists[topAlbum] ?? '',
-            albumAudios[topAlbum],
-            topAlbumPlays,
+        : YearReportMoment(
+            DateTime.fromMillisecondsSinceEpoch(latestNightAt * 1000),
+            latestNightAudio,
           ),
-    moment: moment,
+    loop: loop,
     firstPlayedAt: firstPlayedAt == 0
         ? null
         : DateTime.fromMillisecondsSinceEpoch(firstPlayedAt * 1000),
+    firstAudio: firstAudio,
+    monthlyPlays: monthlyPlays,
+    hourlyPlays: hourlyPlays,
   );
 }
 
-/// 特别一次：全年播放最多的一天，取那天循环最多的那首歌，用它的最后一次播放时刻。
-YearReportMoment? _buildMoment({
-  required Map<String, int> dayPlays,
-  required Map<String, Map<String, int>> dayTrackPlays,
-  required Map<String, Map<String, int>> dayTrackLastAt,
-  required Map<String, String> trackTitles,
-  required Audio? Function(String path) audioOf,
-}) {
-  if (dayPlays.isEmpty) return null;
-  final day = _topKey(dayPlays, (key) => key);
-  if (day == null) return null;
-  final path = _topKey(
-    dayTrackPlays[day] ?? const <String, int>{},
-    (key) => trackTitles[key] ?? key,
-  );
-  if (path == null) return null;
-  final audio = audioOf(path);
-  final lastAt = dayTrackLastAt[day]?[path];
-  if (audio == null || lastAt == null) return null;
-  return YearReportMoment(
-    DateTime.fromMillisecondsSinceEpoch(lastAt * 1000),
-    audio,
-  );
+List<YearReportTrack> _topTracks(
+  Map<String, int> plays,
+  Map<String, Audio> audios,
+) {
+  final entries = plays.entries.toList()
+    ..sort((a, b) {
+      final byPlays = b.value.compareTo(a.value);
+      if (byPlays != 0) return byPlays;
+      return (audios[a.key]?.title ?? '').compareTo(audios[b.key]?.title ?? '');
+    });
+  return [
+    for (final entry in entries.take(3))
+      YearReportTrack(audios[entry.key]!, entry.value),
+  ];
 }
 
-/// 取播放次数最多的 key；并列时按展示名排序，保证结果稳定。
-String? _topKey(Map<String, int> counts, String Function(String key) label) {
-  String? best;
-  for (final entry in counts.entries) {
-    if (best == null) {
-      best = entry.key;
-      continue;
-    }
-    final difference = entry.value.compareTo(counts[best]!);
-    if (difference > 0 ||
-        (difference == 0 && label(entry.key).compareTo(label(best)) < 0)) {
-      best = entry.key;
-    }
-  }
-  return best;
+List<YearReportArtist> _topArtists(
+  Map<String, int> plays,
+  Map<String, Audio> audios,
+) {
+  final entries = plays.entries.toList()
+    ..sort((a, b) {
+      final byPlays = b.value.compareTo(a.value);
+      if (byPlays != 0) return byPlays;
+      return a.key.compareTo(b.key);
+    });
+  return [
+    for (final entry in entries.take(3))
+      YearReportArtist(entry.key, audios[entry.key], entry.value),
+  ];
+}
+
+List<YearReportAlbum> _topAlbums(
+  Map<String, int> plays,
+  Map<String, String> names,
+  Map<String, String> artists,
+  Map<String, Audio> audios,
+) {
+  final entries = plays.entries.toList()
+    ..sort((a, b) {
+      final byPlays = b.value.compareTo(a.value);
+      if (byPlays != 0) return byPlays;
+      return (names[a.key] ?? '').compareTo(names[b.key] ?? '');
+    });
+  return [
+    for (final entry in entries.take(3))
+      YearReportAlbum(
+        names[entry.key] ?? '',
+        artists[entry.key] ?? '',
+        audios[entry.key],
+        entry.value,
+      ),
+  ];
+}
+
+/// 晚上 18 点后开始算「夜里」；过了午夜算更晚。
+int _nightScore(DateTime time) {
+  if (time.hour < 6) return 24 * 60 + time.hour * 60 + time.minute;
+  if (time.hour >= 18) return time.hour * 60 + time.minute - 18 * 60;
+  return -1;
 }

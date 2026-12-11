@@ -1,5 +1,10 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -7,6 +12,7 @@ import 'package:pure_music/component/motion.dart';
 import 'package:pure_music/core/design_tokens.dart';
 import 'package:pure_music/core/paths.dart' as app_paths;
 import 'package:pure_music/core/settings.dart';
+import 'package:pure_music/core/utils.dart';
 import 'package:pure_music/core/window_render_gate.dart';
 import 'package:pure_music/library/audio_library.dart';
 import 'package:pure_music/page/stats_page/stats_shared.dart';
@@ -16,10 +22,12 @@ import 'package:pure_music/remote/remote_library.dart';
 import 'package:pure_music/services/native/playback_stats_service.dart';
 
 enum _Chapter {
-  overview('概览', Symbols.dashboard),
-  podium('年度三甲', Symbols.emoji_events),
-  moment('特别一次', Symbols.auto_awesome),
-  summary('年度总结', Symbols.summarize);
+  overview('序章', Symbols.auto_stories),
+  rhythm('节奏', Symbols.graphic_eq),
+  podium('三甲', Symbols.emoji_events),
+  moment('特别一天', Symbols.auto_awesome),
+  habits('习惯', Symbols.nights_stay),
+  summary('证书', Symbols.workspace_premium);
 
   const _Chapter(this.label, this.icon);
 
@@ -44,6 +52,7 @@ class _YearReportPageState extends State<YearReportPage>
     with SingleTickerProviderStateMixin {
   final ScrollController _scroll = ScrollController();
   final GlobalKey _viewportKey = GlobalKey();
+  final GlobalKey _certKey = GlobalKey();
   final List<GlobalKey> _sectionKeys = List.generate(
     _Chapter.values.length,
     (_) => GlobalKey(),
@@ -53,26 +62,22 @@ class _YearReportPageState extends State<YearReportPage>
   late final AnimationController _intro = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1100),
-  )..value = 1;
+    value: 1,
+  );
 
-  /// 已经播过入场动画的章节：滚动进视口才播，不重复播。
-  final Set<int> _revealed = {0};
-  bool _revealScheduled = false;
-  double _viewportWidth = 0;
-  double _viewportHeight = 0;
-
+  late final int _year = widget.year ?? yearReportYear(DateTime.now());
   YearReport? _report;
   bool _loading = true;
   bool _failed = false;
+  bool _saving = false;
   int _activeChapter = 0;
-  int? _pendingChapter;
-  bool _chapterUpdateScheduled = false;
-
-  int get _year => widget.year ?? yearReportYear(DateTime.now());
+  double _viewportWidth = 0;
+  double _viewportHeight = 0;
+  final Set<int> _revealed = {0};
 
   bool get _reduceMotion =>
-      MediaQuery.disableAnimationsOf(context) ||
-      !AppSettings.instance.enableContentTransitionMotion;
+      !AppSettings.instance.enableContentTransitionMotion ||
+      MediaQuery.disableAnimationsOf(context);
 
   @override
   void initState() {
@@ -96,7 +101,6 @@ class _YearReportPageState extends State<YearReportPage>
           for (final entry in remote.entries)
             PlayHistoryRecord(path: entry.key, playedAt: entry.value),
         ],
-        // audioByPath 已通过 remoteAudioResolver 覆盖远程曲目
         audioOf: AudioLibrary.instance.audioByPath,
       );
       if (!mounted) return;
@@ -131,7 +135,6 @@ class _YearReportPageState extends State<YearReportPage>
     _intro.forward();
   }
 
-  /// 视口尺寸变化（窗口缩放、首帧布局）后重新判断哪些章节该露出来。
   void _syncViewport(double width, double height) {
     if (width == _viewportWidth && height == _viewportHeight) return;
     _viewportWidth = width;
@@ -141,57 +144,25 @@ class _YearReportPageState extends State<YearReportPage>
     });
   }
 
-  void _scheduleReveal() {
-    if (_revealScheduled) return;
-    _revealScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _revealScheduled = false;
-      if (mounted) setState(() {});
-    });
-  }
-
   void _handleScroll() {
-    if (!mounted || !_scroll.hasClients) return;
-    final viewport = _viewportKey.currentContext?.findRenderObject();
-    if (viewport is! RenderBox || !viewport.hasSize) return;
-    final viewportTop = viewport.localToGlobal(Offset.zero).dy;
-    final threshold = viewportTop + 120;
-    final revealLine = viewportTop + viewport.size.height * 0.82;
-    var revealedNew = false;
-    for (var i = 0; i < _sectionKeys.length; i++) {
-      if (_revealed.contains(i)) continue;
-      final box = _sectionKeys[i].currentContext?.findRenderObject();
-      if (box is! RenderBox || !box.hasSize) continue;
-      if (box.localToGlobal(Offset.zero).dy <= revealLine) {
-        _revealed.add(i);
-        revealedNew = true;
-      }
-    }
-    if (revealedNew) _scheduleReveal();
+    if (!_scroll.hasClients || _viewportHeight <= 0) return;
+    final height = _viewportHeight;
     var active = 0;
+    var changed = false;
     for (var i = 0; i < _sectionKeys.length; i++) {
-      final box = _sectionKeys[i].currentContext?.findRenderObject();
-      if (box is! RenderBox || !box.hasSize) continue;
-      if (box.localToGlobal(Offset.zero).dy <= threshold) active = i;
-    }
-    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 8) {
-      active = _sectionKeys.length - 1;
+      final context = _sectionKeys[i].currentContext;
+      if (context == null) continue;
+      final box = context.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero).dy;
+      if (top < height * 0.45) active = i;
+      if (top < height * 0.82 && _revealed.add(i)) changed = true;
     }
     if (active != _activeChapter) {
-      // 滚动位置的通知可能发生在布局阶段，延到帧末再改状态。
-      _pendingChapter = active;
-      if (_chapterUpdateScheduled) return;
-      _chapterUpdateScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _chapterUpdateScheduled = false;
-        final next = _pendingChapter;
-        _pendingChapter = null;
-        if (!mounted || next == null || next == _activeChapter) return;
-        setState(() => _activeChapter = next);
-      });
-    } else {
-      _pendingChapter = null;
+      _activeChapter = active;
+      changed = true;
     }
+    if (changed) setState(() {});
   }
 
   void _jumpTo(int index) {
@@ -259,6 +230,40 @@ class _YearReportPageState extends State<YearReportPage>
     return KeyEventResult.ignored;
   }
 
+  Future<void> _saveCertificate() async {
+    if (_saving) return;
+    final boundary = _certKey.currentContext?.findRenderObject();
+    if (boundary is! RenderRepaintBoundary) return;
+    setState(() => _saving = true);
+    try {
+      final image = await boundary.toImage(pixelRatio: 2.5);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (data == null) throw StateError('生成图片失败');
+      final target = await FilePicker.platform.saveFile(
+        dialogTitle: '保存年度报告',
+        fileName: 'Pure Music ${_report?.year ?? _year} 年度报告.png',
+        type: FileType.custom,
+        allowedExtensions: ['png'],
+      );
+      if (target == null) return;
+      final path = target.toLowerCase().endsWith('.png')
+          ? target
+          : '$target.png';
+      await File(path).writeAsBytes(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        flush: true,
+      );
+      if (!mounted) return;
+      showTextOnSnackBar('已保存年度报告', variant: ToastVariant.success);
+    } catch (error) {
+      if (!mounted) return;
+      showTextOnSnackBar('保存失败：$error', variant: ToastVariant.error);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   void dispose() {
     _scroll.removeListener(_handleScroll);
@@ -280,9 +285,7 @@ class _YearReportPageState extends State<YearReportPage>
         child: Stack(
           children: [
             Positioned.fill(
-              child: _ReportBackground(
-                audio: report?.song?.audio ?? report?.album?.audio,
-              ),
+              child: _ReportBackground(audio: _backgroundAudio(report)),
             ),
             Positioned.fill(
               child: SafeArea(
@@ -310,7 +313,7 @@ class _YearReportPageState extends State<YearReportPage>
                             )
                           : report == null || report.isEmpty
                           ? _messageView(
-                              icon: Symbols.nightlife,
+                              icon: Symbols.music_off,
                               title: '$_year 年还没有收听记录',
                               subtitle: '播放几首歌之后再回来看看',
                             )
@@ -320,18 +323,43 @@ class _YearReportPageState extends State<YearReportPage>
                 ),
               ),
             ),
-            if (report != null && !report.isEmpty && !closed)
+            if (report != null && !closed && !_failed && !report.isEmpty)
               Positioned.fill(
-                child: _IntroVeil(
-                  animation: _intro,
-                  year: _year,
-                  onSkip: () => _intro.value = 1,
+                child: IgnorePointer(
+                  ignoring: _intro.value >= 1,
+                  child: _IntroVeil(
+                    animation: _intro,
+                    year: report.year,
+                    subtitle: _introSubtitle(report),
+                    onSkip: () => _intro.value = 1,
+                  ),
                 ),
               ),
           ],
         ),
       ),
     );
+  }
+
+  Audio? _backgroundAudio(YearReport? report) {
+    if (report == null) return null;
+    return switch (_Chapter.values[_activeChapter]) {
+      _Chapter.overview => report.song?.audio ?? report.album?.audio,
+      _Chapter.rhythm => report.song?.audio ?? report.album?.audio,
+      _Chapter.podium => report.artist?.audio ?? report.song?.audio,
+      _Chapter.moment =>
+        report.busiestDay?.topTrack?.audio ?? report.song?.audio,
+      _Chapter.habits => report.latestNight?.audio ?? report.song?.audio,
+      _Chapter.summary => report.album?.audio ?? report.song?.audio,
+    };
+  }
+
+  String _introSubtitle(YearReport report) {
+    final first = report.firstPlayedAt;
+    if (report.isPartialYear && first != null) {
+      return '故事从 ${first.month} 月 ${first.day} 日开始';
+    }
+    return '这一年的声音，都在这里';
   }
 
   Widget _topBar(ColorScheme scheme) {
@@ -400,220 +428,185 @@ class _YearReportPageState extends State<YearReportPage>
   }
 
   Widget _scrollView(YearReport report) {
-    return KeyedSubtree(
-      key: _viewportKey,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          _syncViewport(constraints.maxWidth, constraints.maxHeight);
-          // 一章一屏：内容在章节里垂直居中，滚动节奏自然放慢。
-          final sectionHeight = (constraints.maxHeight - Spacing.xl * 2).clamp(
-            320.0,
-            820.0,
-          );
-          return Scrollbar(
-            controller: _scroll,
-            child: SingleChildScrollView(
-              controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(
-                Spacing.lg,
-                Spacing.sm,
-                Spacing.lg,
-                Spacing.xl,
-              ),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 880),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _section(0, sectionHeight, _overviewSection(report)),
-                      _section(1, sectionHeight, _podiumSection(report)),
-                      _section(2, sectionHeight, _momentSection(report)),
-                      _section(3, sectionHeight, _summarySection(report)),
-                    ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _syncViewport(constraints.maxWidth, constraints.maxHeight);
+        final minHeight = (constraints.maxHeight - 48).clamp(0.0, 820.0);
+        return SingleChildScrollView(
+          key: _viewportKey,
+          controller: _scroll,
+          padding: const EdgeInsets.fromLTRB(
+            Spacing.lg,
+            Spacing.sm,
+            Spacing.lg,
+            Spacing.xl * 2,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 880),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _section(
+                    0,
+                    minHeight,
+                    _Reveal(
+                      show: _revealed.contains(0),
+                      child: _overviewSection(report),
+                    ),
                   ),
-                ),
+                  _section(
+                    1,
+                    minHeight,
+                    _Reveal(
+                      show: _revealed.contains(1),
+                      child: _rhythmSection(report),
+                    ),
+                  ),
+                  _section(
+                    2,
+                    minHeight,
+                    _Reveal(
+                      show: _revealed.contains(2),
+                      child: _podiumSection(report),
+                    ),
+                  ),
+                  _section(
+                    3,
+                    minHeight,
+                    _Reveal(
+                      show: _revealed.contains(3),
+                      child: _momentSection(report),
+                    ),
+                  ),
+                  _section(
+                    4,
+                    minHeight,
+                    _Reveal(
+                      show: _revealed.contains(4),
+                      child: _habitsSection(report),
+                    ),
+                  ),
+                  _section(
+                    5,
+                    minHeight,
+                    _Reveal(
+                      show: _revealed.contains(5),
+                      child: _summarySection(report),
+                    ),
+                  ),
+                ],
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
   Widget _section(int index, double minHeight, Widget child) {
-    return KeyedSubtree(
+    return Container(
       key: _sectionKeys[index],
-      child: _Reveal(
-        show: _revealed.contains(index),
-        reduceMotion: _reduceMotion,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: minHeight),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: Spacing.lg),
-                child: child,
-              ),
-            ],
-          ),
-        ),
-      ),
+      constraints: BoxConstraints(minHeight: minHeight),
+      padding: const EdgeInsets.symmetric(vertical: Spacing.xl),
+      child: Center(child: child),
     );
   }
+
+  // ---------------------------------------------------------------------------
+  // 序章
+  // ---------------------------------------------------------------------------
 
   Widget _overviewSection(YearReport report) {
     final scheme = Theme.of(context).colorScheme;
-    final firstPlayedAt = report.firstPlayedAt;
-    final partialYear =
-        firstPlayedAt != null &&
-        firstPlayedAt.year == report.year &&
-        firstPlayedAt.month > 1;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _hero(report),
-        const SizedBox(height: Spacing.lg),
-        buildMetricGrid(
-          context,
-          columnsFor: (modeWidth) =>
-              modeWidth >= 840 ? 3 : (modeWidth >= 520 ? 2 : 1),
-          tiles: (width) => [
-            buildMetricTile(
-              context,
-              width: width,
-              icon: Symbols.play_arrow,
-              color: scheme.primary,
-              label: '总播放',
-              value: '${formatCount(report.totalPlays)} 次',
-            ),
-            buildMetricTile(
-              context,
-              width: width,
-              icon: Symbols.schedule,
-              color: scheme.tertiary,
-              label: '预估收听时长',
-              value: formatDuration(report.totalSeconds),
-            ),
-            buildMetricTile(
-              context,
-              width: width,
-              icon: Symbols.calendar_month,
-              color: scheme.secondary,
-              label: '首次播放',
-              value: firstPlayedAt == null
-                  ? '—'
-                  : '${firstPlayedAt.year}.'
-                        '${firstPlayedAt.month.toString().padLeft(2, '0')}.'
-                        '${firstPlayedAt.day.toString().padLeft(2, '0')}',
-            ),
-          ],
-        ),
-        if (partialYear) ...[
-          const SizedBox(height: Spacing.sm),
-          Text(
-            '数据自 ${report.year} 年 ${firstPlayedAt.month} 月起统计',
-            style: TextStyle(
-              fontSize: AppType.caption,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _hero(YearReport report) {
-    final scheme = Theme.of(context).colorScheme;
+    final first = report.firstPlayedAt;
     final song = report.song;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final stacked = width < 820;
-        final coverSize = width >= 840
-            ? 280.0
-            : width >= 640
-            ? 200.0
-            : 160.0;
+        final wide = constraints.maxWidth >= 760;
         final text = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '年度收听报告',
+              'PURE MUSIC · 年度收听报告',
               style: TextStyle(
                 fontSize: AppType.microlabel,
-                letterSpacing: 6,
+                letterSpacing: 5,
                 fontWeight: AppType.weightSemibold,
-                color: scheme.onSurfaceVariant,
+                color: scheme.primary.withValues(alpha: 0.9),
               ),
             ),
             const SizedBox(height: Spacing.md),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '${report.year}',
+                  style: TextStyle(
+                    fontSize: AppType.display * 2.8,
+                    height: 1,
+                    fontWeight: AppType.weightBold,
+                    letterSpacing: -2,
+                    color: scheme.onSurface,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8, left: 4),
+                  child: Text(
+                    '年',
+                    style: TextStyle(
+                      fontSize: AppType.hero,
+                      fontWeight: AppType.weightSemibold,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: Spacing.md),
             Text(
-              '${report.year}',
+              report.isPartialYear && first != null
+                  ? '故事从 ${first.month} 月 ${first.day} 日开始'
+                  : '这一年的声音，都在这里',
               style: TextStyle(
-                fontSize: stacked ? 56 : 76,
-                height: 0.95,
-                fontWeight: AppType.weightBold,
-                letterSpacing: -2,
+                fontSize: AppType.hero,
+                height: 1.3,
+                fontWeight: AppType.weightSemibold,
                 color: scheme.onSurface,
               ),
             ),
             const SizedBox(height: Spacing.md),
-            Container(
-              width: 56,
-              height: 2,
-              decoration: BoxDecoration(
-                color: scheme.primary.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(1),
-              ),
-            ),
-            const SizedBox(height: Spacing.lg),
-            Text.rich(
-              TextSpan(
-                children: [
-                  const TextSpan(text: '这一年，你播放了 '),
-                  TextSpan(
-                    text: '${formatCount(report.totalPlays)} 次',
-                    style: TextStyle(
-                      fontWeight: AppType.weightSemibold,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  const TextSpan(text: '，累计 '),
-                  TextSpan(
-                    text: formatDuration(report.totalSeconds),
-                    style: TextStyle(
-                      fontWeight: AppType.weightSemibold,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  const TextSpan(text: '。'),
-                ],
-              ),
+            Text(
+              '${formatCount(report.totalPlays)} 次播放，'
+              '${formatDuration(report.totalSeconds)}。'
+              '音乐陪你走过了 ${report.activeDays} 天。',
               style: TextStyle(
-                fontSize: AppType.body,
-                height: 1.7,
+                fontSize: AppType.subtitle,
+                height: 1.6,
                 color: scheme.onSurfaceVariant,
               ),
             ),
+            const SizedBox(height: Spacing.xl),
+            _heroStats(report, scheme),
           ],
         );
-        final cover = _ReportCover(
-          audio: song?.audio,
-          size: coverSize,
-          shadow: true,
-        );
-        if (stacked) {
+        final cover = song == null
+            ? null
+            : _BigCover(
+                audio: song.audio,
+                size: wide ? 220 : 150,
+                label: '年度歌曲',
+              );
+        if (!wide) {
           return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               text,
-              const SizedBox(height: Spacing.lg),
-              cover,
+              if (cover != null) ...[
+                const SizedBox(height: Spacing.xl),
+                Center(child: cover),
+              ],
             ],
           );
         }
@@ -622,36 +615,234 @@ class _YearReportPageState extends State<YearReportPage>
           children: [
             Expanded(child: text),
             const SizedBox(width: Spacing.xl),
-            cover,
+            cover ?? const SizedBox.shrink(),
           ],
         );
       },
     );
   }
 
+  Widget _heroStats(YearReport report, ColorScheme scheme) {
+    return Wrap(
+      spacing: Spacing.xl,
+      runSpacing: Spacing.md,
+      children: [
+        _HeroStat(
+          value: _CountUp(
+            value: report.totalPlays,
+            show: _revealed.contains(0),
+            style: TextStyle(
+              fontSize: AppType.display * 1.1,
+              height: 1,
+              fontWeight: AppType.weightBold,
+              color: scheme.onSurface,
+            ),
+          ),
+          label: '次播放',
+        ),
+        _HeroStat(
+          value: Text(
+            formatDuration(report.totalSeconds),
+            style: TextStyle(
+              fontSize: AppType.display * 1.1,
+              height: 1,
+              fontWeight: AppType.weightBold,
+              color: scheme.onSurface,
+            ),
+          ),
+          label: '收听时长',
+        ),
+        _HeroStat(
+          value: _CountUp(
+            value: report.activeDays,
+            show: _revealed.contains(0),
+            suffix: ' 天',
+            style: TextStyle(
+              fontSize: AppType.display * 1.1,
+              height: 1,
+              fontWeight: AppType.weightBold,
+              color: scheme.onSurface,
+            ),
+          ),
+          label: '有音乐的日子',
+        ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 第一章：节奏
+  // ---------------------------------------------------------------------------
+
+  Widget _rhythmSection(YearReport report) {
+    final scheme = Theme.of(context).colorScheme;
+    final show = _revealed.contains(1);
+    final months = report.monthlyPlays;
+    final maxMonth = months.fold<int>(
+      0,
+      (max, value) => value > max ? value : max,
+    );
+    final peakMonth = months.indexOf(maxMonth) + 1;
+    final peakHour = report.peakHour;
+    final firstMonth = months.indexWhere((value) => value > 0) + 1;
+    final lastMonth = months.lastIndexWhere((value) => value > 0) + 1;
+    final span = firstMonth == 0
+        ? '这一年'
+        : firstMonth == lastMonth
+        ? '$firstMonth 月'
+        : '$firstMonth 月到 $lastMonth 月';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _ChapterHeader(index: 0, title: '节奏', subtitle: '一年十二个月，一天二十四小时'),
+        const SizedBox(height: Spacing.lg),
+        Text(
+          '$span，你最常在${_hourLabel(peakHour)}听歌。',
+          style: TextStyle(
+            fontSize: AppType.hero,
+            height: 1.4,
+            fontWeight: AppType.weightSemibold,
+            color: scheme.onSurface,
+          ),
+        ),
+        const SizedBox(height: Spacing.lg),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 760;
+            final monthly = _chartCard(
+              title: '月度播放',
+              subtitle: maxMonth == 0 ? '还没有数据' : '$peakMonth 月最多',
+              child: _MonthlyChart(
+                values: months,
+                show: show,
+                peakMonth: peakMonth,
+              ),
+            );
+            final hourly = _chartCard(
+              title: '时段分布',
+              subtitle: '${_hourLabel(peakHour)}最多',
+              child: _HourlyChart(
+                values: report.hourlyPlays,
+                show: show,
+                peakHour: peakHour,
+              ),
+            );
+            if (!wide) {
+              return Column(
+                children: [
+                  monthly,
+                  const SizedBox(height: Spacing.md),
+                  hourly,
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 3, child: monthly),
+                const SizedBox(width: Spacing.md),
+                Expanded(flex: 2, child: hourly),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _chartCard({
+    required String title,
+    required String subtitle,
+    required Widget child,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return statsCard(
+      context,
+      padding: const EdgeInsets.fromLTRB(
+        Spacing.md,
+        Spacing.md,
+        Spacing.md,
+        Spacing.sm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    fontWeight: AppType.weightSemibold,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: AppType.caption,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Spacing.md),
+          child,
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 第二章：年度三甲
+  // ---------------------------------------------------------------------------
+
   Widget _podiumSection(YearReport report) {
-    final entries = [
-      _PodiumEntry(
+    final groups = <Widget>[
+      _PodiumGroup(
         label: '年度歌曲',
         icon: Symbols.music_note,
-        audio: report.song?.audio,
-        name: report.song?.audio.title ?? '—',
-        plays: report.song?.plays,
+        rows: [
+          for (var i = 0; i < report.topTracks.length; i++)
+            _PodiumRow(
+              rank: i + 1,
+              title: report.topTracks[i].audio.title,
+              subtitle: report.topTracks[i].audio.artist,
+              plays: report.topTracks[i].plays,
+              audio: report.topTracks[i].audio,
+            ),
+        ],
       ),
-      _PodiumEntry(
+      _PodiumGroup(
         label: '年度歌手',
         icon: Symbols.person,
-        audio: report.artist?.audio,
-        name: report.artist?.name ?? '—',
-        plays: report.artist?.plays,
-        circle: true,
+        rows: [
+          for (var i = 0; i < report.topArtists.length; i++)
+            _PodiumRow(
+              rank: i + 1,
+              title: report.topArtists[i].name,
+              subtitle: '歌手',
+              plays: report.topArtists[i].plays,
+              audio: report.topArtists[i].audio,
+              circle: true,
+            ),
+        ],
       ),
-      _PodiumEntry(
+      _PodiumGroup(
         label: '年度专辑',
         icon: Symbols.album,
-        audio: report.album?.audio,
-        name: report.album?.name ?? '—',
-        plays: report.album?.plays,
+        rows: [
+          for (var i = 0; i < report.topAlbums.length; i++)
+            _PodiumRow(
+              rank: i + 1,
+              title: report.topAlbums[i].name,
+              subtitle: report.topAlbums[i].artist,
+              plays: report.topAlbums[i].plays,
+              audio: report.topAlbums[i].audio,
+            ),
+        ],
       ),
     ];
     return Column(
@@ -662,22 +853,13 @@ class _YearReportPageState extends State<YearReportPage>
         LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth >= 840) {
-              final cardWidth = (constraints.maxWidth - Spacing.md * 2) / 3;
-              final coverSize = cardWidth - Spacing.md * 2;
               return IntrinsicHeight(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (var i = 0; i < entries.length; i++) ...[
+                    for (var i = 0; i < groups.length; i++) ...[
                       if (i > 0) const SizedBox(width: Spacing.md),
-                      Expanded(
-                        child: _PodiumCard(
-                          entry: entries[i],
-                          rank: i + 1,
-                          vertical: true,
-                          coverSize: coverSize,
-                        ),
-                      ),
+                      Expanded(child: groups[i]),
                     ],
                   ],
                 ),
@@ -685,14 +867,9 @@ class _YearReportPageState extends State<YearReportPage>
             }
             return Column(
               children: [
-                for (var i = 0; i < entries.length; i++) ...[
-                  if (i > 0) const SizedBox(height: Spacing.sm),
-                  _PodiumCard(
-                    entry: entries[i],
-                    rank: i + 1,
-                    vertical: false,
-                    coverSize: 96,
-                  ),
+                for (var i = 0; i < groups.length; i++) ...[
+                  if (i > 0) const SizedBox(height: Spacing.md),
+                  groups[i],
                 ],
               ],
             );
@@ -702,254 +879,372 @@ class _YearReportPageState extends State<YearReportPage>
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // 第三章：特别的一天
+  // ---------------------------------------------------------------------------
+
   Widget _momentSection(YearReport report) {
     final scheme = Theme.of(context).colorScheme;
-    final moment = report.moment;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const _ChapterHeader(index: 2, title: '特别一次', subtitle: '播放最多的一天'),
-        const SizedBox(height: Spacing.lg),
-        if (moment == null)
-          statsCard(
-            context,
-            child: statsMessage(
-              context,
-              icon: Symbols.auto_awesome,
-              text: '这一年还没有足够的数据',
-            ),
-          )
-        else
-          statsSplitRow(
-            context,
-            minWidth: 760,
-            leadingFlex: 4,
-            trailingFlex: 6,
-            leading: statsCard(
-              context,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '${moment.playedAt.year} 年 '
-                    '${moment.playedAt.month} 月 '
-                    '${moment.playedAt.day} 日',
-                    style: TextStyle(
-                      fontSize: AppType.subtitle,
-                      fontWeight: AppType.weightMedium,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: Spacing.sm),
-                  Text(
-                    '${moment.playedAt.hour.toString().padLeft(2, '0')}:'
-                    '${moment.playedAt.minute.toString().padLeft(2, '0')}',
-                    style: TextStyle(
-                      fontSize: AppType.display * 1.5,
-                      height: 1,
-                      fontWeight: AppType.weightBold,
-                      letterSpacing: -1,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: Spacing.sm),
-                  Text(
-                    '那可能是很特别的一天',
-                    style: TextStyle(
-                      fontSize: AppType.caption,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            trailing: statsCard(
-              context,
-              child: Row(
-                children: [
-                  _ReportCover(audio: moment.audio, size: 72),
-                  const SizedBox(width: Spacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '收听了',
-                          style: TextStyle(
-                            fontSize: AppType.caption,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: Spacing.xs),
-                        Text(
-                          _momentLabel(moment.audio),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AppType.subtitle,
-                            color: scheme.onSurface,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+    final day = report.busiestDay;
+    final loop = report.loop;
+    if (day == null) {
+      return _emptySection(
+        index: 2,
+        title: '特别的一天',
+        subtitle: '播放最多的一天',
+        text: '这一年还没有足够的数据',
+      );
+    }
+    final dayCard = statsCard(
+      context,
+      padding: const EdgeInsets.all(Spacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${day.day.month} 月 ${day.day.day} 日',
+            style: TextStyle(
+              fontSize: AppType.display * 2,
+              height: 1.05,
+              fontWeight: AppType.weightBold,
+              color: scheme.onSurface,
             ),
           ),
-      ],
+          const SizedBox(height: Spacing.xs),
+          Text(
+            weekdayLabel(day.day.weekday),
+            style: TextStyle(
+              fontSize: AppType.body,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: Spacing.lg),
+          Divider(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+          const SizedBox(height: Spacing.md),
+          Text(
+            '这一天，你播放了 ${day.plays} 次',
+            style: TextStyle(
+              fontSize: AppType.hero,
+              fontWeight: AppType.weightSemibold,
+              color: scheme.onSurface,
+            ),
+          ),
+          if (day.lastPlayedAt != null) ...[
+            const SizedBox(height: Spacing.xs),
+            Text(
+              '${day.trackCount} 首歌，一直听到 ${_clock(day.lastPlayedAt!)}',
+              style: TextStyle(
+                fontSize: AppType.body,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: Spacing.xs),
+            Text(
+              '${day.trackCount} 首歌',
+              style: TextStyle(
+                fontSize: AppType.body,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
-  }
-
-  Widget _summarySection(YearReport report) {
-    final scheme = Theme.of(context).colorScheme;
-    final moment = report.moment;
-    final momentLabel = moment == null
-        ? '—'
-        : '${moment.playedAt.month} 月 ${moment.playedAt.day} 日 '
-              '${moment.playedAt.hour.toString().padLeft(2, '0')}:'
-              '${moment.playedAt.minute.toString().padLeft(2, '0')}';
-    final rows = [
-      ('年度歌曲', report.song?.audio.title ?? '—'),
-      ('年度歌手', report.artist?.name ?? '—'),
-      ('年度专辑', report.album?.name ?? '—'),
-      ('特别一次', momentLabel),
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _ChapterHeader(
-          index: 3,
-          title: '年度总结',
-          subtitle: '${report.year} 年的声音档案',
-        ),
-        const SizedBox(height: Spacing.lg),
-        Container(
-          padding: const EdgeInsets.all(Spacing.xl),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow.withValues(alpha: 0.72),
-            borderRadius: AppRadius.mdCircular,
-            border: Border.all(color: scheme.primary.withValues(alpha: 0.22)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '年度收听证书 · ${report.year}',
-                      style: TextStyle(
-                        fontSize: AppType.microlabel,
-                        letterSpacing: 3,
-                        fontWeight: AppType.weightSemibold,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  _YearSeal(year: report.year),
-                ],
+    final loopTrack = day.topTrackPlays >= 2 ? day.topTrack : null;
+    final spotlight = loopTrack?.audio ?? day.lastAudio;
+    final trackCard = statsCard(
+      context,
+      padding: const EdgeInsets.all(Spacing.lg),
+      child: spotlight == null
+          ? Text(
+              '这一天没有留下完整的曲目记录',
+              style: TextStyle(
+                fontSize: AppType.body,
+                color: scheme.onSurfaceVariant,
               ),
-              const SizedBox(height: Spacing.lg),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final heading = Column(
+            )
+          : Row(
+              children: [
+                _CoverThumb(audio: spotlight, size: 72),
+                const SizedBox(width: Spacing.lg),
+                Expanded(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${report.year}',
+                        loopTrack != null ? '当天循环最多' : '那天最后听的是',
                         style: TextStyle(
-                          fontSize: AppType.display * 1.6,
-                          height: 1,
-                          fontWeight: AppType.weightBold,
-                          letterSpacing: -1,
+                          fontSize: AppType.microlabel,
+                          letterSpacing: 3,
+                          fontWeight: AppType.weightSemibold,
+                          color: scheme.primary.withValues(alpha: 0.9),
+                        ),
+                      ),
+                      const SizedBox(height: Spacing.xs),
+                      Text(
+                        spotlight.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppType.hero,
+                          height: 1.2,
+                          fontWeight: AppType.weightSemibold,
                           color: scheme.onSurface,
                         ),
                       ),
-                      const SizedBox(height: Spacing.md),
+                      const SizedBox(height: Spacing.xs),
                       Text(
-                        '这一年，你把音乐留在了这些时刻。',
+                        loopTrack != null
+                            ? '${spotlight.artist} · '
+                                  '${day.topTrackPlays} 遍'
+                            : '${spotlight.artist} · '
+                                  '当天共 ${day.trackCount} 首歌',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: AppType.body,
-                          height: 1.6,
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
                     ],
-                  );
-                  final list = Column(
-                    children: [
-                      for (var i = 0; i < rows.length; i++) ...[
-                        if (i > 0)
-                          Divider(
-                            height: 1,
-                            color: scheme.outlineVariant.withValues(
-                              alpha: 0.45,
-                            ),
-                          ),
-                        _SummaryRow(label: rows[i].$1, value: rows[i].$2),
-                      ],
-                    ],
-                  );
-                  if (constraints.maxWidth < 720) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        heading,
-                        const SizedBox(height: Spacing.lg),
-                        list,
-                      ],
-                    );
-                  }
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(flex: 4, child: heading),
-                      const SizedBox(width: Spacing.xl),
-                      Expanded(flex: 6, child: list),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: Spacing.lg),
-              Divider(
-                height: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-              const SizedBox(height: Spacing.md),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'PURE MUSIC · ${report.year} 年度收听报告',
-                      style: TextStyle(
-                        fontSize: AppType.microlabel,
-                        letterSpacing: 2,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
                   ),
-                  Text(
-                    '本地统计',
+                ),
+              ],
+            ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _ChapterHeader(index: 2, title: '特别的一天', subtitle: '播放最多的一天'),
+        const SizedBox(height: Spacing.lg),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth >= 760) {
+              return IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(flex: 2, child: dayCard),
+                    const SizedBox(width: Spacing.md),
+                    Expanded(flex: 3, child: trackCard),
+                  ],
+                ),
+              );
+            }
+            return Column(
+              children: [
+                dayCard,
+                const SizedBox(height: Spacing.md),
+                trackCard,
+              ],
+            );
+          },
+        ),
+        if (loop != null) ...[
+          const SizedBox(height: Spacing.md),
+          statsCard(
+            context,
+            padding: const EdgeInsets.all(Spacing.lg),
+            child: Row(
+              children: [
+                Icon(Symbols.repeat, size: 24, color: scheme.primary),
+                const SizedBox(width: Spacing.md),
+                Expanded(
+                  child: Text(
+                    _loopSentence(loop, day),
                     style: TextStyle(
-                      fontSize: AppType.caption,
-                      color: scheme.onSurfaceVariant,
+                      fontSize: AppType.body,
+                      height: 1.6,
+                      color: scheme.onSurface,
                     ),
                   ),
-                ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 第四章：听歌习惯
+  // ---------------------------------------------------------------------------
+
+  Widget _habitsSection(YearReport report) {
+    final scheme = Theme.of(context).colorScheme;
+    final first = report.firstPlayedAt;
+    final latest = report.latestNight;
+    final loop = report.loop;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _ChapterHeader(index: 3, title: '听歌习惯', subtitle: '那些只有数据记得的事'),
+        const SizedBox(height: Spacing.lg),
+        buildMetricGrid(
+          context,
+          columnsFor: (width) => width >= 840 ? 3 : (width >= 520 ? 2 : 1),
+          tiles: (width) => [
+            buildMetricTile(
+              context,
+              width: width,
+              icon: Symbols.calendar_month,
+              color: scheme.primary,
+              label: '活跃天数',
+              value: '${report.activeDays} 天',
+            ),
+            buildMetricTile(
+              context,
+              width: width,
+              icon: Symbols.local_fire_department,
+              color: scheme.tertiary,
+              label: '最长连续',
+              value: '${report.maxStreakDays} 天',
+            ),
+            buildMetricTile(
+              context,
+              width: width,
+              icon: Symbols.bedtime,
+              color: scheme.secondary,
+              label: '最晚一次',
+              value: latest == null ? '—' : _clock(latest.playedAt),
+            ),
+            buildMetricTile(
+              context,
+              width: width,
+              icon: Symbols.repeat,
+              color: scheme.primary,
+              label: '单曲循环',
+              value: loop == null ? '—' : '${loop.track.plays} 遍',
+            ),
+            buildMetricTile(
+              context,
+              width: width,
+              icon: Symbols.music_note,
+              color: scheme.tertiary,
+              label: '听过歌曲',
+              value: '${report.trackCount} 首',
+            ),
+            buildMetricTile(
+              context,
+              width: width,
+              icon: Symbols.person,
+              color: scheme.secondary,
+              label: '听过歌手',
+              value: '${report.artistCount} 位',
+            ),
+            buildMetricTile(
+              context,
+              width: width,
+              icon: Symbols.album,
+              color: scheme.primary,
+              label: '听过专辑',
+              value: '${report.albumCount} 张',
+            ),
+          ],
+        ),
+        const SizedBox(height: Spacing.lg),
+        statsCard(
+          context,
+          padding: const EdgeInsets.all(Spacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (first != null)
+                _FactRow(
+                  icon: Symbols.play_circle,
+                  text:
+                      '第一次播放是 ${_monthDay(first)} ${_clock(first)}，'
+                      '听的是《${report.firstAudio?.title ?? '—'}》。',
+                ),
+              if (latest != null)
+                _FactRow(
+                  icon: Symbols.nightlight,
+                  text:
+                      '最晚的一次是 ${_monthDay(latest.playedAt)} '
+                      '${_clock(latest.playedAt)}，'
+                      '还在听《${latest.audio.title}》。',
+                ),
+              _FactRow(
+                icon: Symbols.speed,
+                text:
+                    '平均每个有音乐的日子，你播放了 '
+                    '${report.averagePlaysPerActiveDay.toStringAsFixed(1)} 次。',
+              ),
+              _FactRow(
+                icon: Symbols.hourglass_top,
+                text:
+                    '把总时长连起来，相当于 '
+                    '${report.totalDays.toStringAsFixed(1)} 天。',
               ),
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 第五章：年度证书
+  // ---------------------------------------------------------------------------
+
+  Widget _summarySection(YearReport report) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _ChapterHeader(index: 4, title: '年度证书', subtitle: '把这一年收好'),
+        const SizedBox(height: Spacing.lg),
+        RepaintBoundary(
+          key: _certKey,
+          child: Container(
+            color: scheme.surface,
+            padding: const EdgeInsets.all(Spacing.md),
+            child: _Certificate(report: report),
+          ),
+        ),
+        const SizedBox(height: Spacing.lg),
+        Wrap(
+          spacing: Spacing.md,
+          runSpacing: Spacing.sm,
+          alignment: WrapAlignment.center,
+          children: [
+            FilledButton.icon(
+              onPressed: _saving ? null : _saveCertificate,
+              icon: Icon(
+                _saving ? Symbols.hourglass_top : Symbols.download,
+                size: 18,
+              ),
+              label: Text(_saving ? '正在保存…' : '保存为图片'),
+            ),
+            TextButton.icon(
+              onPressed: _close,
+              icon: const Icon(Symbols.arrow_back, size: 18),
+              label: const Text('返回统计'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _emptySection({
+    required int index,
+    required String title,
+    required String subtitle,
+    required String text,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _ChapterHeader(index: index, title: title, subtitle: subtitle),
         const SizedBox(height: Spacing.lg),
         Text(
-          '统计数据均在本地运算 · 明年见',
-          textAlign: TextAlign.center,
+          text,
           style: TextStyle(
-            fontSize: AppType.caption,
+            fontSize: AppType.body,
             color: scheme.onSurfaceVariant,
           ),
         ),
@@ -964,157 +1259,244 @@ class _YearReportPageState extends State<YearReportPage>
   }) {
     final scheme = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(Spacing.xl),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 44,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 40, color: scheme.onSurfaceVariant),
+          const SizedBox(height: Spacing.md),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: AppType.hero,
+              fontWeight: AppType.weightSemibold,
+              color: scheme.onSurface,
             ),
-            const SizedBox(height: Spacing.lg),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: AppType.sectionTitle,
-                fontWeight: AppType.weightSemibold,
-                color: scheme.onSurface,
-              ),
+          ),
+          const SizedBox(height: Spacing.xs),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: AppType.body,
+              color: scheme.onSurfaceVariant,
             ),
-            const SizedBox(height: Spacing.sm),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: AppType.caption,
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
+
+  String _loopSentence(YearReportLoop loop, YearReportDay day) {
+    final sameDay =
+        loop.day.year == day.day.year &&
+        loop.day.month == day.day.month &&
+        loop.day.day == day.day.day;
+    final prefix = sameDay ? '就是这一天，' : '${_monthDay(loop.day)}，';
+    return '$prefix你把《${loop.track.audio.title}》听了 '
+        '${loop.track.plays} 遍。';
+  }
 }
 
-/// 开场遮幕：先让年份单独站一会儿，再把页面淡出来。点一下直接跳过。
-class _IntroVeil extends StatelessWidget {
-  const _IntroVeil({
-    required this.animation,
-    required this.year,
-    required this.onSkip,
-  });
+// -----------------------------------------------------------------------------
+// 共享小组件
+// -----------------------------------------------------------------------------
 
-  final Animation<double> animation;
-  final int year;
-  final VoidCallback onSkip;
+class _HeroStat extends StatelessWidget {
+  const _HeroStat({required this.value, required this.label});
+
+  final Widget value;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: animation,
-      builder: (context, _) {
-        final t = animation.value;
-        if (t >= 1) return const SizedBox.shrink();
-        final contentIn = Curves.easeOutCubic.transform(
-          (t / 0.3).clamp(0.0, 1.0),
-        );
-        final veilOut = Curves.easeInOutCubic.transform(
-          ((t - 0.52) / 0.48).clamp(0.0, 1.0),
-        );
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onSkip,
-          child: ColoredBox(
-            color: scheme.surface.withValues(alpha: 1 - veilOut),
-            child: Center(
-              child: Opacity(
-                opacity: (1 - veilOut) * contentIn,
-                child: Transform.translate(
-                  offset: Offset(0, (1 - contentIn) * 18 - veilOut * 26),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '年度收听报告',
-                        style: TextStyle(
-                          fontSize: AppType.microlabel,
-                          letterSpacing: 6,
-                          fontWeight: AppType.weightSemibold,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: Spacing.lg),
-                      Text(
-                        '$year',
-                        style: TextStyle(
-                          fontSize: AppType.display * 2.6,
-                          height: 0.95,
-                          fontWeight: AppType.weightBold,
-                          letterSpacing: -2,
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: Spacing.lg),
-                      Container(
-                        width: 72,
-                        height: 2,
-                        decoration: BoxDecoration(
-                          color: scheme.primary.withValues(alpha: 0.6),
-                          borderRadius: BorderRadius.circular(1),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        value,
+        const SizedBox(height: Spacing.xs),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: AppType.caption,
+            color: scheme.onSurfaceVariant,
           ),
-        );
-      },
+        ),
+      ],
     );
   }
 }
 
-/// 章节入场：滚进视口才淡入上浮，播一次就停。关掉内容动效时直接显示。
-class _Reveal extends StatelessWidget {
-  const _Reveal({
+class _CountUp extends StatelessWidget {
+  const _CountUp({
+    required this.value,
     required this.show,
-    required this.reduceMotion,
-    required this.child,
+    required this.style,
+    this.suffix = '',
   });
 
+  final int value;
   final bool show;
-  final bool reduceMotion;
-  final Widget child;
+  final TextStyle style;
+  final String suffix;
 
   @override
   Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: show ? 1 : 0),
+      tween: Tween<double>(begin: 0, end: show ? value.toDouble() : 0),
       duration: reduceMotion ? Duration.zero : MotionDuration.xSlow,
       curve: Curves.easeOutCubic,
-      builder: (context, value, child) {
-        final v = value.clamp(0.0, 1.0);
-        if (v >= 1) return child!;
-        return Opacity(
-          opacity: v,
-          child: Transform.translate(
-            offset: Offset(0, 24 * (1 - v)),
-            child: child,
-          ),
-        );
+      builder: (context, animated, _) {
+        return Text('${animated.round()}$suffix', style: style);
       },
-      child: child,
     );
   }
 }
 
-/// 章节抬头：第几章、标题、副题，用字号和主色把节奏立起来。
+class _BigCover extends StatelessWidget {
+  const _BigCover({
+    required this.audio,
+    required this.size,
+    required this.label,
+  });
+
+  final Audio audio;
+  final double size;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            borderRadius: AppRadius.mdCircular,
+            boxShadow: [
+              BoxShadow(
+                color: scheme.shadow.withValues(alpha: 0.18),
+                blurRadius: 28,
+                offset: const Offset(0, 12),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: _CoverThumb(audio: audio, size: size, radius: AppRadius.md),
+        ),
+        const SizedBox(height: Spacing.md),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: AppType.microlabel,
+            letterSpacing: 4,
+            fontWeight: AppType.weightSemibold,
+            color: scheme.primary.withValues(alpha: 0.9),
+          ),
+        ),
+        const SizedBox(height: Spacing.xs),
+        Text(
+          audio.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: AppType.body,
+            fontWeight: AppType.weightSemibold,
+            color: scheme.onSurface,
+          ),
+        ),
+        Text(
+          audio.artist,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: AppType.caption,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CoverThumb extends StatefulWidget {
+  const _CoverThumb({
+    required this.audio,
+    required this.size,
+    this.circle = false,
+    this.radius = AppRadius.sm,
+  });
+
+  final Audio? audio;
+  final double size;
+  final bool circle;
+  final double radius;
+
+  @override
+  State<_CoverThumb> createState() => _CoverThumbState();
+}
+
+class _CoverThumbState extends State<_CoverThumb> {
+  Future<ImageProvider?>? _cover;
+
+  @override
+  void initState() {
+    super.initState();
+    _cover = widget.audio?.mediumCover;
+  }
+
+  @override
+  void didUpdateWidget(_CoverThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.audio?.path == widget.audio?.path) return;
+    _cover = widget.audio?.mediumCover;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final size = widget.size;
+    final fallback = ColoredBox(
+      color: scheme.surfaceContainerHighest,
+      child: Icon(
+        Symbols.music_note,
+        size: size * 0.4,
+        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+      ),
+    );
+    final future = _cover;
+    final child = future == null
+        ? fallback
+        : FutureBuilder<ImageProvider?>(
+            future: future,
+            builder: (context, snapshot) {
+              final provider = snapshot.data;
+              if (provider == null) return fallback;
+              return Image(
+                image: provider,
+                width: size,
+                height: size,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) => fallback,
+              );
+            },
+          );
+    return ClipRRect(
+      borderRadius: widget.circle
+          ? BorderRadius.circular(size / 2)
+          : BorderRadius.circular(widget.radius),
+      child: SizedBox(width: size, height: size, child: child),
+    );
+  }
+}
+
 class _ChapterHeader extends StatelessWidget {
   const _ChapterHeader({
     required this.index,
@@ -1126,7 +1508,7 @@ class _ChapterHeader extends StatelessWidget {
   final String title;
   final String subtitle;
 
-  static const _numerals = ['一', '二', '三', '四'];
+  static const _numerals = ['一', '二', '三', '四', '五'];
 
   @override
   Widget build(BuildContext context) {
@@ -1171,7 +1553,6 @@ class _ChapterHeader extends StatelessWidget {
   }
 }
 
-/// 年度总结卡上的圆形年份印章。
 class _YearSeal extends StatelessWidget {
   const _YearSeal({required this.year});
 
@@ -1181,38 +1562,664 @@ class _YearSeal extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      width: 58,
-      height: 58,
-      alignment: Alignment.center,
+      width: 64,
+      height: 64,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         border: Border.all(
-          color: scheme.primary.withValues(alpha: 0.45),
+          color: scheme.primary.withValues(alpha: 0.55),
           width: 1.5,
         ),
       ),
+      child: Center(
+        child: Text(
+          '$year',
+          style: TextStyle(
+            fontSize: AppType.caption,
+            fontWeight: AppType.weightSemibold,
+            letterSpacing: 1,
+            color: scheme.primary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Certificate extends StatelessWidget {
+  const _Certificate({required this.report});
+
+  final YearReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final song = report.song;
+    final artist = report.artist;
+    final album = report.album;
+    final day = report.busiestDay;
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: AppRadius.mdCircular,
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      padding: const EdgeInsets.all(Spacing.xl),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '年度收听证书',
+                      style: TextStyle(
+                        fontSize: AppType.microlabel,
+                        letterSpacing: 5,
+                        fontWeight: AppType.weightSemibold,
+                        color: scheme.primary.withValues(alpha: 0.9),
+                      ),
+                    ),
+                    const SizedBox(height: Spacing.sm),
+                    Text(
+                      'PURE MUSIC · ${report.year}',
+                      style: TextStyle(
+                        fontSize: AppType.caption,
+                        letterSpacing: 2,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _YearSeal(year: report.year),
+            ],
+          ),
+          const SizedBox(height: Spacing.xl),
           Text(
-            '$year',
+            '${report.year}',
             style: TextStyle(
-              fontSize: AppType.caption,
+              fontSize: AppType.display * 2.4,
+              height: 1,
               fontWeight: AppType.weightBold,
-              letterSpacing: 0.5,
-              color: scheme.primary,
+              letterSpacing: -1.5,
+              color: scheme.onSurface,
             ),
           ),
+          const SizedBox(height: Spacing.md),
           Text(
-            '年度',
+            '这一年，你在 Pure Music 里播放了 '
+            '${formatCount(report.totalPlays)} 次，'
+            '共 ${formatDuration(report.totalSeconds)}。',
             style: TextStyle(
-              fontSize: AppType.microlabel,
-              letterSpacing: 2,
-              color: scheme.primary.withValues(alpha: 0.75),
+              fontSize: AppType.subtitle,
+              height: 1.6,
+              color: scheme.onSurface,
+            ),
+          ),
+          const SizedBox(height: Spacing.xl),
+          Divider(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+          _CertRow(
+            label: '年度歌曲',
+            value: song == null
+                ? '—'
+                : '${song.audio.title} · ${song.audio.artist}',
+          ),
+          _CertRow(label: '年度歌手', value: artist?.name ?? '—'),
+          _CertRow(
+            label: '年度专辑',
+            value: album == null ? '—' : '${album.name} · ${album.artist}',
+          ),
+          _CertRow(
+            label: '特别的一天',
+            value: day == null
+                ? '—'
+                : '${day.day.month} 月 ${day.day.day} 日，'
+                      '${day.plays} 次播放',
+          ),
+          Divider(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+          const SizedBox(height: Spacing.md),
+          Row(
+            children: [
+              Text(
+                'PURE MUSIC · ${report.year}',
+                style: TextStyle(
+                  fontSize: AppType.microlabel,
+                  letterSpacing: 2,
+                  fontWeight: AppType.weightSemibold,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '数据来自本地播放记录',
+                style: TextStyle(
+                  fontSize: AppType.microlabel,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CertRow extends StatelessWidget {
+  const _CertRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 88,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: AppType.caption,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: AppType.body,
+                fontWeight: AppType.weightSemibold,
+                color: scheme.onSurface,
+              ),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _FactRow extends StatelessWidget {
+  const _FactRow({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20, color: scheme.primary),
+          const SizedBox(width: Spacing.md),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: AppType.body,
+                height: 1.6,
+                color: scheme.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PodiumGroup extends StatelessWidget {
+  const _PodiumGroup({
+    required this.label,
+    required this.icon,
+    required this.rows,
+  });
+
+  final String label;
+  final IconData icon;
+  final List<_PodiumRow> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return statsCard(
+      context,
+      padding: const EdgeInsets.all(Spacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: scheme.primary),
+              const SizedBox(width: Spacing.sm),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: AppType.body,
+                  fontWeight: AppType.weightSemibold,
+                  color: scheme.onSurface,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Spacing.sm),
+          if (rows.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: Spacing.md),
+              child: Text(
+                '还没有数据',
+                style: TextStyle(
+                  fontSize: AppType.caption,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            )
+          else
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: Spacing.md,
+                  color: scheme.outlineVariant.withValues(alpha: 0.35),
+                ),
+              rows[i],
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PodiumRow extends StatelessWidget {
+  const _PodiumRow({
+    required this.rank,
+    required this.title,
+    required this.subtitle,
+    required this.plays,
+    required this.audio,
+    this.circle = false,
+  });
+
+  final int rank;
+  final String title;
+  final String subtitle;
+  final int plays;
+  final Audio? audio;
+  final bool circle;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 24,
+            child: Text(
+              '0$rank',
+              style: TextStyle(
+                fontSize: AppType.microlabel,
+                letterSpacing: 1,
+                fontWeight: AppType.weightSemibold,
+                color: scheme.primary.withValues(alpha: 0.8),
+              ),
+            ),
+          ),
+          _CoverThumb(audio: audio, size: 44, circle: circle),
+          const SizedBox(width: Spacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    fontWeight: AppType.weightSemibold,
+                    color: scheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.caption,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: Spacing.sm),
+          Text(
+            '$plays 次',
+            style: TextStyle(
+              fontSize: AppType.caption,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MonthlyChart extends StatelessWidget {
+  const _MonthlyChart({
+    required this.values,
+    required this.show,
+    required this.peakMonth,
+  });
+
+  final List<int> values;
+  final bool show;
+  final int peakMonth;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final maxValue = values.fold<int>(
+      0,
+      (max, value) => value > max ? value : max,
+    );
+    return SizedBox(
+      height: 150,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: 0, end: show ? 1 : 0),
+        duration: reduceMotion ? Duration.zero : MotionDuration.xSlow,
+        curve: Curves.easeOutCubic,
+        builder: (context, t, _) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (var i = 0; i < values.length; i++)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: FractionallySizedBox(
+                              heightFactor: maxValue == 0
+                                  ? 0
+                                  : (values[i] / maxValue) * t,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: i + 1 == peakMonth
+                                      ? scheme.primary
+                                      : scheme.primary.withValues(alpha: 0.28),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${i + 1}',
+                          style: TextStyle(
+                            fontSize: AppType.microlabel,
+                            color: i + 1 == peakMonth
+                                ? scheme.onSurface
+                                : scheme.onSurfaceVariant.withValues(
+                                    alpha: 0.5,
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _HourlyChart extends StatelessWidget {
+  const _HourlyChart({
+    required this.values,
+    required this.show,
+    required this.peakHour,
+  });
+
+  final List<int> values;
+  final bool show;
+  final int peakHour;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final maxValue = values.fold<int>(
+      0,
+      (max, value) => value > max ? value : max,
+    );
+    return SizedBox(
+      height: 150,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: 0, end: show ? 1 : 0),
+        duration: reduceMotion ? Duration.zero : MotionDuration.xSlow,
+        curve: Curves.easeOutCubic,
+        builder: (context, t, _) {
+          return Column(
+            children: [
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (var i = 0; i < values.length; i++)
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: FractionallySizedBox(
+                              heightFactor: maxValue == 0
+                                  ? 0
+                                  : (values[i] / maxValue) * t,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: i == peakHour
+                                      ? scheme.tertiary
+                                      : scheme.tertiary.withValues(alpha: 0.3),
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  for (final hour in const [0, 6, 12, 18, 23])
+                    Text(
+                      '$hour',
+                      style: TextStyle(
+                        fontSize: AppType.microlabel,
+                        color: hour == peakHour
+                            ? scheme.onSurface
+                            : scheme.onSurfaceVariant.withValues(alpha: 0.5),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _Reveal extends StatefulWidget {
+  const _Reveal({required this.show, required this.child});
+
+  final bool show;
+  final Widget child;
+
+  @override
+  State<_Reveal> createState() => _RevealState();
+}
+
+class _RevealState extends State<_Reveal> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: MotionDuration.xSlow,
+  );
+  late final Animation<double> _animation = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOutCubic,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.show) _controller.value = 1;
+  }
+
+  @override
+  void didUpdateWidget(_Reveal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.show && !oldWidget.show) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _controller.value = 1;
+      } else {
+        _controller.forward();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _animation,
+      builder: (context, child) {
+        return Opacity(
+          opacity: _animation.value,
+          child: Transform.translate(
+            offset: Offset(0, (1 - _animation.value) * 24),
+            child: child,
+          ),
+        );
+      },
+      child: widget.child,
+    );
+  }
+}
+
+class _IntroVeil extends StatelessWidget {
+  const _IntroVeil({
+    required this.animation,
+    required this.year,
+    required this.subtitle,
+    required this.onSkip,
+  });
+
+  final Animation<double> animation;
+  final int year;
+  final String subtitle;
+  final VoidCallback onSkip;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (context, _) {
+        final t = animation.value;
+        if (t >= 1) return const SizedBox.shrink();
+        final contentIn = Curves.easeOutCubic.transform(
+          (t / 0.3).clamp(0.0, 1.0),
+        );
+        final veilOut = Curves.easeInOutCubic.transform(
+          ((t - 0.52) / 0.48).clamp(0.0, 1.0),
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onSkip,
+          child: ColoredBox(
+            color: scheme.surface.withValues(alpha: 1 - veilOut),
+            child: Center(
+              child: Opacity(
+                opacity: (1 - veilOut) * contentIn,
+                child: Transform.translate(
+                  offset: Offset(0, (1 - contentIn) * 18 - veilOut * 26),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '年度收听报告',
+                        style: TextStyle(
+                          fontSize: AppType.microlabel,
+                          letterSpacing: 6,
+                          fontWeight: AppType.weightSemibold,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: Spacing.md),
+                      Text(
+                        '$year',
+                        style: TextStyle(
+                          fontSize: AppType.display * 2.6,
+                          height: 1,
+                          fontWeight: AppType.weightBold,
+                          letterSpacing: -2,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: Spacing.md),
+                      Container(width: 48, height: 2, color: scheme.primary),
+                      const SizedBox(height: Spacing.md),
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          fontSize: AppType.body,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1231,20 +2238,34 @@ class _ChapterRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return SizedBox(
+    return Container(
       width: 200,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          Spacing.lg,
-          Spacing.lg,
-          Spacing.sm,
-          Spacing.lg,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'PURE MUSIC',
+      padding: const EdgeInsets.fromLTRB(
+        Spacing.md,
+        Spacing.lg,
+        Spacing.sm,
+        Spacing.lg,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: Spacing.sm),
+            child: Text(
+              '$year',
+              style: TextStyle(
+                fontSize: AppType.display,
+                height: 1,
+                fontWeight: AppType.weightBold,
+                color: scheme.onSurface,
+              ),
+            ),
+          ),
+          const SizedBox(height: Spacing.xs),
+          Padding(
+            padding: const EdgeInsets.only(left: Spacing.sm),
+            child: Text(
+              '目 录',
               style: TextStyle(
                 fontSize: AppType.microlabel,
                 letterSpacing: 4,
@@ -1252,41 +2273,14 @@ class _ChapterRail extends StatelessWidget {
                 color: scheme.onSurfaceVariant,
               ),
             ),
-            const SizedBox(height: Spacing.sm),
-            Text(
-              '$year',
-              style: TextStyle(
-                fontSize: AppType.display,
-                height: 1,
-                fontWeight: AppType.weightBold,
-                letterSpacing: -0.5,
-                color: scheme.onSurface,
-              ),
+          ),
+          const SizedBox(height: Spacing.lg),
+          for (var i = 0; i < _Chapter.values.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Spacing.xs),
+              child: _railItem(context, i, scheme),
             ),
-            const SizedBox(height: Spacing.xl),
-            Text(
-              '目 录',
-              style: TextStyle(
-                fontSize: AppType.microlabel,
-                letterSpacing: 4,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
-              ),
-            ),
-            const SizedBox(height: Spacing.sm),
-            for (var i = 0; i < _Chapter.values.length; i++) ...[
-              if (i > 0) const SizedBox(height: Spacing.xs),
-              _railItem(context, i, scheme),
-            ],
-            const Spacer(),
-            Text(
-              '滚动浏览，点击跳转',
-              style: TextStyle(
-                fontSize: AppType.caption,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-              ),
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -1353,295 +2347,39 @@ class _ChapterChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Padding(
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(
         Spacing.lg,
         Spacing.xs,
         Spacing.lg,
-        Spacing.sm,
+        Spacing.xs,
       ),
-      child: Wrap(
-        spacing: Spacing.sm,
-        runSpacing: Spacing.sm,
-        children: [
-          for (var i = 0; i < _Chapter.values.length; i++)
-            OutlinedButton.icon(
-              onPressed: () => onSelected(i),
-              icon: Icon(_Chapter.values[i].icon, size: 18),
-              label: Text(_Chapter.values[i].label),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: i == active
-                    ? scheme.onSecondaryContainer
-                    : scheme.onSurfaceVariant,
-                backgroundColor: i == active ? scheme.secondaryContainer : null,
-                side: BorderSide(
-                  color: i == active
-                      ? Colors.transparent
-                      : scheme.outlineVariant,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: AppRadius.smCircular,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PodiumEntry {
-  const _PodiumEntry({
-    required this.label,
-    required this.icon,
-    required this.audio,
-    required this.name,
-    required this.plays,
-    this.circle = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final Audio? audio;
-  final String name;
-  final int? plays;
-  final bool circle;
-}
-
-class _PodiumCard extends StatelessWidget {
-  const _PodiumCard({
-    required this.entry,
-    required this.rank,
-    required this.vertical,
-    required this.coverSize,
-  });
-
-  final _PodiumEntry entry;
-  final int rank;
-  final bool vertical;
-  final double coverSize;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final meta = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            Text(
-              '0$rank',
-              style: TextStyle(
-                fontSize: AppType.caption,
-                letterSpacing: 2,
-                fontWeight: AppType.weightBold,
-                color: scheme.primary.withValues(alpha: 0.8),
-              ),
-            ),
-            const SizedBox(width: Spacing.sm),
-            Flexible(
-              child: _EntryLabel(icon: entry.icon, text: entry.label),
-            ),
-          ],
-        ),
-        const SizedBox(height: Spacing.xs),
-        Text(
-          entry.name,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: AppType.subtitle,
-            fontWeight: AppType.weightSemibold,
-            color: scheme.onSurface,
-          ),
-        ),
-        if (entry.plays != null) ...[
-          const SizedBox(height: Spacing.xs),
-          Text(
-            '播放 ${formatCount(entry.plays!)} 次',
-            style: TextStyle(
-              fontSize: AppType.caption,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ],
-    );
-    return statsCard(
-      context,
-      child: vertical
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _ReportCover(
-                  audio: entry.audio,
-                  size: coverSize,
-                  circle: entry.circle,
-                ),
-                const SizedBox(height: Spacing.md),
-                meta,
-              ],
-            )
-          : Row(
-              children: [
-                _ReportCover(
-                  audio: entry.audio,
-                  size: coverSize,
-                  circle: entry.circle,
-                ),
-                const SizedBox(width: Spacing.md),
-                Expanded(child: meta),
-              ],
-            ),
-    );
-  }
-}
-
-class _EntryLabel extends StatelessWidget {
-  const _EntryLabel({required this.icon, required this.text});
-
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 16, color: scheme.primary),
-        const SizedBox(width: 6),
-        Text(
-          text,
-          style: TextStyle(
-            fontSize: AppType.microlabel,
-            letterSpacing: 1.5,
-            fontWeight: AppType.weightMedium,
-            color: scheme.onSurfaceVariant,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _SummaryRow extends StatelessWidget {
-  const _SummaryRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: Spacing.md),
       child: Row(
         children: [
-          SizedBox(
-            width: 72,
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: AppType.caption,
-                color: scheme.onSurfaceVariant,
+          for (var i = 0; i < _Chapter.values.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: Spacing.sm),
+              child: ChoiceChip(
+                selected: i == active,
+                onSelected: (_) => onSelected(i),
+                avatar: Icon(
+                  _Chapter.values[i].icon,
+                  size: 16,
+                  color: i == active
+                      ? scheme.onSecondaryContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                label: Text(_Chapter.values[i].label),
+                showCheckmark: false,
               ),
             ),
-          ),
-          const SizedBox(width: Spacing.md),
-          Expanded(
-            child: Text(
-              value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.right,
-              style: TextStyle(fontSize: AppType.body, color: scheme.onSurface),
-            ),
-          ),
         ],
       ),
     );
   }
 }
 
-class _ReportCover extends StatefulWidget {
-  const _ReportCover({
-    required this.audio,
-    required this.size,
-    this.circle = false,
-    this.shadow = false,
-  });
-
-  final Audio? audio;
-  final double size;
-  final bool circle;
-  final bool shadow;
-
-  @override
-  State<_ReportCover> createState() => _ReportCoverState();
-}
-
-class _ReportCoverState extends State<_ReportCover> {
-  ImageProvider? _image;
-
-  @override
-  void initState() {
-    super.initState();
-    _image = widget.audio?.cachedLargeCover;
-    _load();
-  }
-
-  @override
-  void didUpdateWidget(_ReportCover oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (identical(oldWidget.audio, widget.audio)) return;
-    setState(() => _image = widget.audio?.cachedLargeCover);
-    _load();
-  }
-
-  Future<void> _load() async {
-    final audio = widget.audio;
-    if (audio == null) return;
-    final image = await audio.largeCover;
-    if (mounted && identical(widget.audio, audio) && image != null) {
-      setState(() => _image = image);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final radius = widget.circle ? widget.size / 2 : AppRadius.md;
-    return Container(
-      width: widget.size,
-      height: widget.size,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(radius),
-        boxShadow: widget.shadow
-            ? [
-                BoxShadow(
-                  color: scheme.shadow.withValues(alpha: 0.22),
-                  blurRadius: 48,
-                  offset: const Offset(0, 18),
-                ),
-              ]
-            : null,
-      ),
-      child: _image == null
-          ? Icon(
-              Symbols.music_note,
-              size: widget.size * 0.28,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
-            )
-          : Image(image: _image!, fit: BoxFit.cover, gaplessPlayback: true),
-    );
-  }
-}
-
-/// 报告底色：年度歌曲封面模糊铺满，再叠主题色蒙层与光晕。
 class _ReportBackground extends StatefulWidget {
   const _ReportBackground({this.audio});
 
@@ -1663,7 +2401,7 @@ class _ReportBackgroundState extends State<_ReportBackground> {
   @override
   void didUpdateWidget(_ReportBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (identical(oldWidget.audio, widget.audio)) return;
+    if (oldWidget.audio?.path == widget.audio?.path) return;
     _cover = widget.audio?.mediumCover;
   }
 
@@ -1681,7 +2419,19 @@ class _ReportBackgroundState extends State<_ReportBackground> {
           children: [
             ColoredBox(color: scheme.surface),
             if (cover != null && framesEnabled)
-              RepaintBoundary(child: DetailCoverAtmosphere(pic: cover)),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 700),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInOutCubic,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  fit: StackFit.expand,
+                  children: [...previousChildren, ?currentChild],
+                ),
+                child: RepaintBoundary(
+                  key: ValueKey(widget.audio?.path ?? ''),
+                  child: DetailCoverAtmosphere(pic: cover),
+                ),
+              ),
             DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -1695,30 +2445,6 @@ class _ReportBackgroundState extends State<_ReportBackground> {
                 ),
               ),
             ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(-0.75, -0.9),
-                  radius: 1.1,
-                  colors: [
-                    scheme.primary.withValues(alpha: dark ? 0.26 : 0.16),
-                    scheme.primary.withValues(alpha: 0),
-                  ],
-                ),
-              ),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0.85, 0.95),
-                  radius: 1.0,
-                  colors: [
-                    scheme.tertiary.withValues(alpha: dark ? 0.2 : 0.12),
-                    scheme.tertiary.withValues(alpha: 0),
-                  ],
-                ),
-              ),
-            ),
           ],
         );
       },
@@ -1726,7 +2452,18 @@ class _ReportBackgroundState extends State<_ReportBackground> {
   }
 }
 
-String _momentLabel(Audio audio) {
-  final artist = audio.artist.trim();
-  return artist.isEmpty ? audio.title : '$artist - ${audio.title}';
+String _monthDay(DateTime date) => '${date.month} 月 ${date.day} 日';
+
+String _clock(DateTime date) =>
+    '${date.hour.toString().padLeft(2, '0')}:'
+    '${date.minute.toString().padLeft(2, '0')}';
+
+String _hourLabel(int hour) {
+  if (hour < 6) return '凌晨 ${hour == 0 ? 12 : hour} 点';
+  if (hour < 9) return '早上 $hour 点';
+  if (hour < 12) return '上午 $hour 点';
+  if (hour < 14) return '中午 ${hour == 12 ? 12 : hour - 12} 点';
+  if (hour < 18) return '下午 ${hour - 12} 点';
+  if (hour < 23) return '晚上 ${hour - 12} 点';
+  return '深夜 11 点';
 }
