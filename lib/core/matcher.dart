@@ -1540,7 +1540,40 @@ List<String> buildOnlineLyricSearchQueries(Audio audio) {
   return queries.toSet().take(5).toList();
 }
 
-Future<List<SongSearchResult>> uniSearch(Audio audio) async {
+ResultSource? _uniSourceForLyricSource(LyricSourceType type) {
+  switch (type) {
+    case LyricSourceType.qq:
+      return ResultSource.qq;
+    case LyricSourceType.kugou:
+      return ResultSource.kugou;
+    case LyricSourceType.ne:
+      return ResultSource.ne;
+    case LyricSourceType.amll:
+      return ResultSource.amll;
+    case LyricSourceType.local:
+      return null;
+  }
+}
+
+/// 只查传入的歌词源；某个源先返回就先通过 [onProgress] 给出一版结果，
+/// 轮次结束后再用校验过的结果收口。关闭弹窗时用 [isCancelled] 停止回调。
+Future<List<SongSearchResult>> uniSearch(
+  Audio audio, {
+  Set<LyricSourceType>? lyricSources,
+  void Function(List<SongSearchResult>)? onProgress,
+  bool Function()? isCancelled,
+}) async {
+  final allowed = <ResultSource>[];
+  if (lyricSources == null) {
+    allowed.addAll(ResultSource.values);
+  } else {
+    for (final type in lyricSources) {
+      final source = _uniSourceForLyricSource(type);
+      if (source != null && !allowed.contains(source)) allowed.add(source);
+    }
+  }
+  if (allowed.isEmpty) return [];
+
   final searchQueries = buildOnlineLyricSearchQueries(audio);
   if (searchQueries.isEmpty) {
     log.onlineLyric.warn('legacy', 'uniSearch: no valid search queries');
@@ -1548,20 +1581,54 @@ Future<List<SongSearchResult>> uniSearch(Audio audio) async {
   }
 
   final bestBySource = <ResultSource, SongSearchResult>{};
+  final provisionalBySource = <ResultSource, SongSearchResult>{};
+  List<SongSearchResult> snapshot() {
+    final merged = <ResultSource, SongSearchResult>{
+      ...provisionalBySource,
+      ...bestBySource,
+    };
+    return merged.values.toList()..sort((a, b) => b.score.compareTo(a.score));
+  }
+
+  void emit() {
+    if (isCancelled?.call() == true) return;
+    onProgress?.call(snapshot());
+  }
+
   final stopwatch = Stopwatch()..start();
+  var activeRound = -1;
   for (int i = 0; i < searchQueries.length; i++) {
+    if (isCancelled?.call() == true) break;
     if (_remainingDuration(_unifiedSearchTimeLimit, stopwatch) ==
         Duration.zero) {
       break;
     }
+    activeRound = i;
+    provisionalBySource.clear();
     await _uniSearchQueryRound(
       searchQueries[i],
       audio,
       i,
       bestBySource,
       stopwatch,
+      allowed,
+      onSourceArrived: (source, list) {
+        if (activeRound != i) return;
+        if (bestBySource.containsKey(source)) return;
+        SongSearchResult? best;
+        for (final item in list) {
+          if (best == null || item.score > best.score) best = item;
+        }
+        if (best == null) return;
+        provisionalBySource[source] = best;
+        emit();
+      },
     );
-    if (bestBySource.length == ResultSource.values.length) {
+    activeRound = -1;
+    provisionalBySource.clear();
+    if (isCancelled?.call() == true) break;
+    emit();
+    if (bestBySource.length == allowed.length) {
       log.onlineLyric.debug(
         'legacy',
         '=== uniSearch resolved every source on query #${i + 1} ===',
@@ -1576,7 +1643,7 @@ Future<List<SongSearchResult>> uniSearch(Audio audio) async {
     'legacy',
     '=== uniSearch done: ${result.length} results, best=${result.isNotEmpty ? result.first.score : 0} ===',
   );
-  return result.take(ResultSource.values.length).toList();
+  return result.take(allowed.length).toList();
 }
 
 Future<void> _uniSearchQueryRound(
@@ -1585,7 +1652,9 @@ Future<void> _uniSearchQueryRound(
   int queryIndex,
   Map<ResultSource, SongSearchResult> bestBySource,
   Stopwatch stopwatch,
-) async {
+  List<ResultSource> sources, {
+  void Function(ResultSource, List<SongSearchResult>)? onSourceArrived,
+}) async {
   var remaining = _remainingDuration(_unifiedSearchTimeLimit, stopwatch);
   if (remaining == Duration.zero) return;
   log.onlineLyric.debug('legacy', '=== uniSearch query #${queryIndex + 1} ===');
@@ -1595,6 +1664,8 @@ Future<void> _uniSearchQueryRound(
     min(5, max(1, remaining.inSeconds)),
     remaining,
     queryIndex,
+    sources,
+    onSourceArrived: onSourceArrived,
   );
   remaining = _remainingDuration(_unifiedSearchTimeLimit, stopwatch);
   if (remaining == Duration.zero) return;
@@ -1615,36 +1686,60 @@ Future<List<List<SongSearchResult>>> _uniSearchSourceResults(
   int searchSeconds,
   Duration remaining,
   int queryIndex,
-) {
+  List<ResultSource> sources, {
+  void Function(ResultSource, List<SongSearchResult>)? onSourceArrived,
+}) {
   const int perSourceSearchLimit = 6;
-  return Future.wait([
-    _searchKugouWithTimeout(
-      searchQuery,
-      audio,
-      searchSeconds,
-      perSourceSearchLimit,
-    ),
-    _searchQQWithTimeout(
-      searchQuery,
-      audio,
-      searchSeconds,
-      perSourceSearchLimit,
-    ),
-    _searchNEWithTimeout(
-      searchQuery,
-      audio,
-      searchSeconds,
-      perSourceSearchLimit,
-    ),
-    _searchAMLLWithTimeout(searchQuery, audio, searchSeconds, _amllSearchLimit),
-  ], eagerError: false).timeout(
+  final futures = <ResultSource, Future<List<SongSearchResult>>>{
+    if (sources.contains(ResultSource.kugou))
+      ResultSource.kugou: _searchKugouWithTimeout(
+        searchQuery,
+        audio,
+        searchSeconds,
+        perSourceSearchLimit,
+      ),
+    if (sources.contains(ResultSource.qq))
+      ResultSource.qq: _searchQQWithTimeout(
+        searchQuery,
+        audio,
+        searchSeconds,
+        perSourceSearchLimit,
+      ),
+    if (sources.contains(ResultSource.ne))
+      ResultSource.ne: _searchNEWithTimeout(
+        searchQuery,
+        audio,
+        searchSeconds,
+        perSourceSearchLimit,
+      ),
+    if (sources.contains(ResultSource.amll))
+      ResultSource.amll: _searchAMLLWithTimeout(
+        searchQuery,
+        audio,
+        searchSeconds,
+        _amllSearchLimit,
+      ),
+  };
+  for (final entry in futures.entries) {
+    entry.value.then(
+      (list) {
+        if (list.isNotEmpty) onSourceArrived?.call(entry.key, list);
+      },
+      onError: (Object _) {},
+    );
+  }
+  final empty = List<List<SongSearchResult>>.generate(
+    futures.length,
+    (_) => <SongSearchResult>[],
+  );
+  return Future.wait(futures.values, eagerError: false).timeout(
     _shorterDuration(remaining, const Duration(seconds: 6)),
     onTimeout: () {
       log.onlineLyric.warn(
         'legacy',
         'uniSearch query #${queryIndex + 1} timed out',
       );
-      return <List<SongSearchResult>>[[], [], [], []];
+      return empty;
     },
   );
 }

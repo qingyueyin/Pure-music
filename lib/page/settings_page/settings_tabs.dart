@@ -3417,6 +3417,12 @@ class _CurrentFontPill extends StatelessWidget {
   }
 }
 
+const Map<OnlineLyricSourceMode, String> _lyricSourceModeLabels = {
+  OnlineLyricSourceMode.auto: '自动',
+  OnlineLyricSourceMode.manualOnly: '仅手动',
+  OnlineLyricSourceMode.off: '关闭',
+};
+
 class DefaultLyricSourceControl extends StatefulWidget {
   const DefaultLyricSourceControl({super.key});
 
@@ -3435,10 +3441,25 @@ class _DefaultLyricSourceControlState extends State<DefaultLyricSourceControl> {
     LyricSourceType.amll: 'AMLL',
   };
 
-  Future<void> _setLocalLyricFirst(bool value) async {
-    if (value == settings.localLyricFirst) return;
-    setState(() => settings.localLyricFirst = value);
+  static const Map<LyricMatchMode, String> _matchModeLabels = {
+    LyricMatchMode.localFirst: '本地优先',
+    LyricMatchMode.onlineFirst: '在线优先',
+    LyricMatchMode.localOnly: '只用本地',
+    LyricMatchMode.onlineOnly: '只用在线',
+  };
+
+  static String _matchModeSubtitle(LyricMatchMode mode) => switch (mode) {
+    LyricMatchMode.localFirst => '先找本地文件和内嵌词；没有再查在线源',
+    LyricMatchMode.onlineFirst => '先查在线源；在线失败再回退本地',
+    LyricMatchMode.localOnly => '只使用本地文件 / 内嵌歌词',
+    LyricMatchMode.onlineOnly => '不读本地歌词，只查在线源',
+  };
+
+  Future<void> _setMatchMode(LyricMatchMode mode) async {
+    if (mode == settings.lyricMatchMode) return;
+    setState(() => settings.lyricMatchMode = mode);
     await settings.saveSettings();
+    PlayService.instance.lyricService.updateLyric();
   }
 
   Future<void> _reorderOnlineSources(int oldIndex, int newIndex) async {
@@ -3449,35 +3470,37 @@ class _DefaultLyricSourceControlState extends State<DefaultLyricSourceControl> {
     await settings.saveSettings();
   }
 
-  Future<void> _setSourceEnabled(LyricSourceType source, bool enabled) async {
-    final sources = Set<LyricSourceType>.of(settings.enabledOnlineLyricSources);
-    if (enabled) {
-      sources.add(source);
-    } else {
-      if (sources.length <= 1) {
-        showTextOnSnackBar('至少保留一个在线歌词来源');
-        return;
-      }
-      sources.remove(source);
-    }
-    setState(() => settings.enabledOnlineLyricSources = sources);
+  Future<void> _setSourceMode(
+    LyricSourceType source,
+    OnlineLyricSourceMode mode,
+  ) async {
+    if (settings.onlineLyricSourceModes[source] == mode) return;
+    setState(() => settings.onlineLyricSourceModes[source] = mode);
     await settings.saveSettings();
+    PlayService.instance.lyricService.updateLyric();
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final mode = settings.lyricMatchMode;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsTile(
-          description: '优先使用本地歌词',
-          subtitle: settings.localLyricFirst
-              ? '本地文件或内嵌歌词，找不到再在线搜索'
-              : '直接在线搜索，不再查找本地歌词',
-          action: Switch(
-            value: settings.localLyricFirst,
-            onChanged: _setLocalLyricFirst,
+          description: '歌词匹配方式',
+          subtitle: _matchModeSubtitle(mode),
+          action: SegmentedButton<LyricMatchMode>(
+            showSelectedIcon: false,
+            segments: [
+              for (final value in LyricMatchMode.values)
+                ButtonSegment<LyricMatchMode>(
+                  value: value,
+                  label: Text(_matchModeLabels[value]!),
+                ),
+            ],
+            selected: {mode},
+            onSelectionChanged: (selection) => _setMatchMode(selection.first),
           ),
         ),
         const SizedBox(height: 16),
@@ -3495,7 +3518,7 @@ class _DefaultLyricSourceControlState extends State<DefaultLyricSourceControl> {
               ),
               const SizedBox(height: 4),
               Text(
-                '拖动调整顺序；关掉的来源不参与自动匹配',
+                '拖动调整顺序；「自动」参与自动匹配，「仅手动」只在手动搜索里出现，「关闭」完全不用',
                 style: TextStyle(
                   color: scheme.onSurfaceVariant,
                   fontSize: AppType.body,
@@ -3519,10 +3542,10 @@ class _DefaultLyricSourceControlState extends State<DefaultLyricSourceControl> {
                     key: ValueKey(source.name),
                     index: index,
                     label: _sourceLabels[source] ?? source.name,
-                    enabled: settings.enabledOnlineLyricSources.contains(
-                      source,
-                    ),
-                    onChanged: (value) => _setSourceEnabled(source, value),
+                    mode:
+                        settings.onlineLyricSourceModes[source] ??
+                        OnlineLyricSourceMode.auto,
+                    onModeChanged: (value) => _setSourceMode(source, value),
                   );
                 },
               ),
@@ -3539,14 +3562,14 @@ class _LyricSourceRow extends StatefulWidget {
     super.key,
     required this.index,
     required this.label,
-    required this.enabled,
-    required this.onChanged,
+    required this.mode,
+    required this.onModeChanged,
   });
 
   final int index;
   final String label;
-  final bool enabled;
-  final ValueChanged<bool> onChanged;
+  final OnlineLyricSourceMode mode;
+  final ValueChanged<OnlineLyricSourceMode> onModeChanged;
 
   @override
   State<_LyricSourceRow> createState() => _LyricSourceRowState();
@@ -3558,7 +3581,7 @@ class _LyricSourceRowState extends State<_LyricSourceRow> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final enabled = widget.enabled;
+    final enabled = widget.mode != OnlineLyricSourceMode.off;
     final titleColor = enabled
         ? scheme.onSurface
         : scheme.onSurface.withValues(alpha: 0.45);
@@ -3581,7 +3604,19 @@ class _LyricSourceRowState extends State<_LyricSourceRow> {
         widget.label,
         style: TextStyle(color: titleColor, fontSize: AppType.body),
       ),
-      trailing: Switch(value: enabled, onChanged: widget.onChanged),
+      trailing: SegmentedButton<OnlineLyricSourceMode>(
+        showSelectedIcon: false,
+        segments: [
+          for (final value in OnlineLyricSourceMode.values)
+            ButtonSegment<OnlineLyricSourceMode>(
+              value: value,
+              label: Text(_lyricSourceModeLabels[value]!),
+            ),
+        ],
+        selected: {widget.mode},
+        onSelectionChanged: (selection) =>
+            widget.onModeChanged(selection.first),
+      ),
     );
   }
 }

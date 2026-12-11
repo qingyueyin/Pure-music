@@ -376,7 +376,6 @@ class LyricService extends ChangeNotifier {
       LyricWritePromptHistory();
   Timer? _promptTimer;
   int _promptGeneration = 0;
-  bool _onlineFallbackForWrite = false;
   LyricService(this.playService) {
     playService.playbackService.playerStateNotifier.addListener(
       _syncLineAdvanceTimer,
@@ -1222,8 +1221,8 @@ class LyricService extends ChangeNotifier {
     };
   }
 
-  static List<ResultSource> _enabledOnlineResultSources() => [
-    for (final source in AppSettings.instance.enabledOnlineLyricSourcesInOrder)
+  static List<ResultSource> _autoOnlineResultSources() => [
+    for (final source in AppSettings.instance.autoOnlineLyricSourcesInOrder)
       _resultSourceFromLyricSourceType(source),
   ];
 
@@ -1288,7 +1287,6 @@ class LyricService extends ChangeNotifier {
 
   void updateLyric() {
     _cancelLyricWritePrompt();
-    _onlineFallbackForWrite = false;
     final nowPlaying = _getNowPlaying();
     if (nowPlaying == null) return;
     final audioPath = nowPlaying.path;
@@ -1297,12 +1295,7 @@ class LyricService extends ChangeNotifier {
     _activeLyricSourceType = LyricSourceType.local;
     _activeLocalIsExternal = null;
     final lyricSource = lyricSources[audioPath];
-    final usesLocalLyric =
-        lyricSource?.source == LyricSourceType.local ||
-        (lyricSource == null && AppSettings.instance.localLyricFirst);
-    final localCacheKey = usesLocalLyric
-        ? _localLyricCacheKey(audioPath)
-        : null;
+    final localCacheKey = _localLyricCacheKey(audioPath);
     currLyricFuture = _lyricFutureForUpdate(
       nowPlaying,
       audioPath,
@@ -1315,35 +1308,10 @@ class LyricService extends ChangeNotifier {
         requestToken: requestToken,
         audioPath: audioPath,
         future: currLyricFuture,
-        usesLocalLyric: usesLocalLyric,
         localCacheKey: localCacheKey,
       );
     });
     notifyListeners();
-  }
-
-  Future<Lyric?> _loadLocalLyricThenOnlineFallback(
-    Audio nowPlaying,
-    String audioPath,
-    int requestToken,
-  ) async {
-    final local = await _loadLocalLyric(audioPath, notifyFailure: false);
-    if (local != null) return local;
-    if (requestToken != _lyricRequestToken || _activeLyricPath != audioPath) {
-      return null;
-    }
-    _onlineFallbackForWrite = true;
-    final sources = _enabledOnlineResultSources();
-    if (sources.isEmpty) return null;
-    _activeLyricSourceType = _lyricSourceTypeFromResultSource(sources.first);
-    _reportLyricUpdate(mode: 'online', source: sources.first.name);
-    return _startOnlineLyricWithFallback(
-      audio: nowPlaying,
-      sources: sources,
-      requestToken: requestToken,
-      audioPath: audioPath,
-      persistFallbackSource: false,
-    );
   }
 
   Future<Lyric?> _lyricFutureForUpdate(
@@ -1351,32 +1319,14 @@ class LyricService extends ChangeNotifier {
     String audioPath,
     int requestToken,
     LyricSource? lyricSource,
-  ) {
-    final savedSourceDisabled =
+  ) async {
+    final settings = AppSettings.instance;
+    final savedSourceUnavailable =
         lyricSource != null &&
         lyricSource.source != LyricSourceType.local &&
-        !AppSettings.instance.enabledOnlineLyricSources.contains(
-          lyricSource.source,
-        );
-    if (lyricSource == null || savedSourceDisabled) {
-      if (AppSettings.instance.localLyricFirst) {
-        _reportLyricUpdate(mode: 'local', source: 'local');
-        return _loadLocalLyricThenOnlineFallback(
-          nowPlaying,
-          audioPath,
-          requestToken,
-        );
-      }
-      final sources = _enabledOnlineResultSources();
-      if (sources.isEmpty) return Future<Lyric?>.value();
-      _activeLyricSourceType = _lyricSourceTypeFromResultSource(sources.first);
-      _reportLyricUpdate(mode: 'online', source: sources.first.name);
-      return _startOnlineLyricWithFallback(
-        audio: nowPlaying,
-        sources: sources,
-        requestToken: requestToken,
-        audioPath: audioPath,
-      );
+        !settings.isOnlineLyricSourceAvailable(lyricSource.source);
+    if (lyricSource == null || savedSourceUnavailable) {
+      return _loadLyricByMatchMode(nowPlaying, audioPath, requestToken);
     }
     _activeLyricSourceType = lyricSource.source;
     _reportLyricUpdate(mode: 'saved', source: lyricSource.source.name);
@@ -1397,12 +1347,50 @@ class LyricService extends ChangeNotifier {
     );
   }
 
+  /// 按全局匹配方式决定本地 / 在线的尝试顺序。
+  /// 本地优先时在线回退不写单曲覆盖；在线优先时本地回退是兜底，也不写。
+  Future<Lyric?> _loadLyricByMatchMode(
+    Audio nowPlaying,
+    String audioPath,
+    int requestToken,
+  ) async {
+    final mode = AppSettings.instance.lyricMatchMode;
+    final steps = lyricLookupSteps(mode);
+    for (final step in steps) {
+      if (requestToken != _lyricRequestToken || _activeLyricPath != audioPath) {
+        return null;
+      }
+      if (step == LyricLookupStep.local) {
+        _activeLyricSourceType = LyricSourceType.local;
+        _reportLyricUpdate(mode: 'local', source: 'local');
+        final local = await _loadLocalLyric(
+          audioPath,
+          notifyFailure: steps.length == 1,
+        );
+        if (local != null) return local;
+        continue;
+      }
+      final sources = _autoOnlineResultSources();
+      if (sources.isEmpty) continue;
+      _activeLyricSourceType = _lyricSourceTypeFromResultSource(sources.first);
+      _reportLyricUpdate(mode: 'online', source: sources.first.name);
+      final online = await _startOnlineLyricWithFallback(
+        audio: nowPlaying,
+        sources: sources,
+        requestToken: requestToken,
+        audioPath: audioPath,
+        persistFallbackSource: mode != LyricMatchMode.localFirst,
+      );
+      if (online != null) return online;
+    }
+    return null;
+  }
+
   void _applyLoadedLyric(
     Lyric? value, {
     required int requestToken,
     required String audioPath,
     required Future<Lyric?> future,
-    required bool usesLocalLyric,
     required String? localCacheKey,
   }) {
     if (!_isCurrentLyricRequest(requestToken, audioPath, future)) return;
@@ -1411,12 +1399,12 @@ class LyricService extends ChangeNotifier {
       '[lyric_service] then: value=${value?.lines.length ?? "null"}',
     );
     if (value != null) {
+      final usesLocalLyric = _activeLyricSourceType == LyricSourceType.local;
       _nextLyricLine = 0;
       _setCurrLyric(value);
-      if (usesLocalLyric && !_onlineFallbackForWrite) {
+      if (usesLocalLyric) {
         _putLocalLyricCache(localCacheKey!, value);
-      }
-      if (!usesLocalLyric || _onlineFallbackForWrite) {
+      } else {
         _scheduleLyricWritePrompt(audioPath);
         unawaited(_autoSaveExternalLyric(audioPath, value));
       }
@@ -1577,9 +1565,12 @@ class LyricService extends ChangeNotifier {
   void prefetchLyric(Audio audio) {
     final path = audio.path;
     final lyricSource = lyricSources[path];
+    final settings = AppSettings.instance;
     final usesLocalLyric =
         lyricSource?.source == LyricSourceType.local ||
-        (lyricSource == null && AppSettings.instance.localLyricFirst);
+        ((lyricSource == null ||
+                !settings.isOnlineLyricSourceAvailable(lyricSource.source)) &&
+            settings.lyricMatchMode != LyricMatchMode.onlineOnly);
     if (!usesLocalLyric) return;
     final cacheKey = _localLyricCacheKey(path);
     // 如果已缓存，跳过
@@ -1818,7 +1809,7 @@ class LyricService extends ChangeNotifier {
     final savedSource = lyricSources[audioPath];
     if (savedSource != null &&
         savedSource.source != LyricSourceType.local &&
-        AppSettings.instance.enabledOnlineLyricSources.contains(
+        AppSettings.instance.isOnlineLyricSourceAvailable(
           savedSource.source,
         )) {
       _activeLyricSourceType = savedSource.source;
@@ -1840,7 +1831,7 @@ class LyricService extends ChangeNotifier {
         ),
       );
     }
-    final sources = _enabledOnlineResultSources();
+    final sources = _autoOnlineResultSources();
     if (sources.isEmpty) return Future<Lyric?>.value();
     _activeLyricSourceType = _lyricSourceTypeFromResultSource(sources.first);
     log.lyric.info(

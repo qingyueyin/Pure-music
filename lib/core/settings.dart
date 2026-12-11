@@ -200,6 +200,71 @@ class RebuildNotifier extends ChangeNotifier {
   void rebuild() => notifyListeners();
 }
 
+/// 全局歌词匹配方式。
+enum LyricMatchMode {
+  /// 先找本地，本地没有再去在线源。
+  localFirst,
+
+  /// 先找在线源，在线失败再回本地。
+  onlineFirst,
+
+  /// 只用本地 / 内嵌。
+  localOnly,
+
+  /// 只用在线源。
+  onlineOnly,
+}
+
+/// 单个在线歌词源在自动匹配和手动搜索里的使用方式。
+enum OnlineLyricSourceMode {
+  /// 参与自动匹配，也出现在手动搜索里。
+  auto,
+
+  /// 只出现在手动搜索里，不参与自动匹配。
+  manualOnly,
+
+  /// 完全关闭。
+  off,
+}
+
+enum LyricLookupStep { local, online }
+
+/// 本地 / 在线的尝试顺序，纯函数，方便单测。
+List<LyricLookupStep> lyricLookupSteps(LyricMatchMode mode) => switch (mode) {
+  LyricMatchMode.localFirst => const [
+    LyricLookupStep.local,
+    LyricLookupStep.online,
+  ],
+  LyricMatchMode.onlineFirst => const [
+    LyricLookupStep.online,
+    LyricLookupStep.local,
+  ],
+  LyricMatchMode.localOnly => const [LyricLookupStep.local],
+  LyricMatchMode.onlineOnly => const [LyricLookupStep.online],
+};
+
+/// 读全局匹配方式：新键优先，否则按旧 `LocalLyricFirst` 迁移，都没有返回 null。
+/// 纯函数，方便单测。
+@visibleForTesting
+LyricMatchMode? lyricMatchModeFromSettings(
+  Object? modeValue,
+  Object? legacyLocalLyricFirst,
+) {
+  if (modeValue != null) {
+    return normalizedSettingEnumValue(
+      modeValue,
+      LyricMatchMode.values,
+      fallback: LyricMatchMode.localFirst,
+    );
+  }
+  if (legacyLocalLyricFirst != null) {
+    return normalizedBoolSetting(legacyLocalLyricFirst, defaultValue: true)
+        ? LyricMatchMode.localFirst
+        : LyricMatchMode.onlineFirst;
+  }
+  return null;
+}
+
 class AppSettings {
   static final rebuildNotifier = RebuildNotifier();
   static final backgroundNotifier = RebuildNotifier();
@@ -228,7 +293,7 @@ class AppSettings {
   bool enableFeatArtistSplit = false;
   Map<String, String> artistAliases = {};
 
-  bool localLyricFirst = true;
+  LyricMatchMode lyricMatchMode = LyricMatchMode.localFirst;
 
   static const List<LyricSourceType> _onlineLyricSourceTypes = [
     LyricSourceType.qq,
@@ -240,12 +305,27 @@ class AppSettings {
   List<LyricSourceType> onlineLyricSourceOrder = List.of(
     _onlineLyricSourceTypes,
   );
-  Set<LyricSourceType> enabledOnlineLyricSources = {..._onlineLyricSourceTypes};
+  Map<LyricSourceType, OnlineLyricSourceMode> onlineLyricSourceModes = {
+    for (final source in _onlineLyricSourceTypes)
+      source: OnlineLyricSourceMode.auto,
+  };
 
-  List<LyricSourceType> get enabledOnlineLyricSourcesInOrder => [
+  /// 参与自动匹配的在线源，按用户顺序。
+  List<LyricSourceType> get autoOnlineLyricSourcesInOrder => [
     for (final source in onlineLyricSourceOrder)
-      if (enabledOnlineLyricSources.contains(source)) source,
+      if (onlineLyricSourceModes[source] == OnlineLyricSourceMode.auto)
+        source,
   ];
+
+  /// 弹窗里可查询的在线源（自动 + 仅手动），按用户顺序。
+  List<LyricSourceType> get searchableOnlineLyricSourcesInOrder => [
+    for (final source in onlineLyricSourceOrder)
+      if (onlineLyricSourceModes[source] != OnlineLyricSourceMode.off)
+        source,
+  ];
+
+  bool isOnlineLyricSourceAvailable(LyricSourceType source) =>
+      onlineLyricSourceModes[source] != OnlineLyricSourceMode.off;
 
   bool showTranslation = true;
   bool showRomanization = true;
@@ -551,21 +631,55 @@ class AppSettings {
     return result;
   }
 
-  static Set<LyricSourceType> _normalizedOnlineLyricSourceSet(
+  static Map<LyricSourceType, OnlineLyricSourceMode>
+  _normalizedOnlineLyricSourceModes(Object? value) {
+    final result = <LyricSourceType, OnlineLyricSourceMode>{
+      for (final source in _onlineLyricSourceTypes)
+        source: OnlineLyricSourceMode.auto,
+    };
+    if (value is Map) {
+      for (final entry in value.entries) {
+        final source = normalizedSettingEnumValue(
+          entry.key,
+          LyricSourceType.values,
+        );
+        if (source == null || !_onlineLyricSourceTypes.contains(source)) {
+          continue;
+        }
+        final mode = normalizedSettingEnumValue(
+          entry.value,
+          OnlineLyricSourceMode.values,
+        );
+        if (mode != null) result[source] = mode;
+      }
+    }
+    return result;
+  }
+
+  /// 旧配置 `OnlineLyricSourceEnabled` → 每源三态；空集合按旧逻辑保底第一个源。
+  @visibleForTesting
+  static Map<LyricSourceType, OnlineLyricSourceMode>
+  onlineLyricSourceModesFromLegacyEnabled(
     Object? value,
     List<LyricSourceType> order,
   ) {
-    final result = <LyricSourceType>{};
+    final enabled = <LyricSourceType>{};
     if (value is Iterable) {
       for (final item in value) {
         final source = normalizedSettingEnumValue(item, LyricSourceType.values);
         if (source != null && _onlineLyricSourceTypes.contains(source)) {
-          result.add(source);
+          enabled.add(source);
         }
       }
     }
-    if (result.isEmpty) result.add(order.first);
-    return result;
+    // 旧版保证至少开一个源，迁移时保留这个行为。
+    if (enabled.isEmpty) enabled.add(order.first);
+    return {
+      for (final source in _onlineLyricSourceTypes)
+        source: enabled.contains(source)
+            ? OnlineLyricSourceMode.auto
+            : OnlineLyricSourceMode.off,
+    };
   }
 
   static void _readLyricPreferenceSettings(Map<String, dynamic> settingsMap) {
@@ -592,15 +706,14 @@ class AppSettings {
     }
     _instance.syncArtistSplitPattern();
 
+    final modeValue = settingsMap['LyricMatchMode'];
     final llf = settingsMap['LocalLyricFirst'];
-    if (llf != null) {
-      _instance.localLyricFirst = normalizedBoolSetting(
-        llf,
-        defaultValue: true,
-      );
-    }
+    _instance.lyricMatchMode =
+        lyricMatchModeFromSettings(modeValue, llf) ??
+        _instance.lyricMatchMode;
 
     final sourceOrder = settingsMap['OnlineLyricSourceOrder'];
+    final sourceModes = settingsMap['OnlineLyricSourceModes'];
     final enabledSources = settingsMap['OnlineLyricSourceEnabled'];
     final legacyPreferred = settingsMap['PreferredOnlineSource'];
     if (sourceOrder != null) {
@@ -619,13 +732,20 @@ class AppSettings {
           if (source != preferred) source,
       ];
     }
-    if (enabledSources != null) {
-      _instance.enabledOnlineLyricSources = _normalizedOnlineLyricSourceSet(
+    if (sourceModes != null) {
+      _instance.onlineLyricSourceModes = _normalizedOnlineLyricSourceModes(
+        sourceModes,
+      );
+    } else if (enabledSources != null) {
+      _instance.onlineLyricSourceModes = onlineLyricSourceModesFromLegacyEnabled(
         enabledSources,
         _instance.onlineLyricSourceOrder,
       );
     } else if (legacyPreferred != null) {
-      _instance.enabledOnlineLyricSources = {..._onlineLyricSourceTypes};
+      _instance.onlineLyricSourceModes = {
+        for (final source in _onlineLyricSourceTypes)
+          source: OnlineLyricSourceMode.auto,
+      };
     }
 
     final st = settingsMap['ShowTranslation'];
@@ -1278,14 +1398,15 @@ class AppSettings {
     'ArtistNoSplitNames': artistNoSplitNames,
     'EnableFeatArtistSplit': enableFeatArtistSplit,
     'ArtistAliases': artistAliases,
-    'LocalLyricFirst': localLyricFirst,
+    'LyricMatchMode': lyricMatchMode.name,
     'OnlineLyricSourceOrder': [
       for (final source in onlineLyricSourceOrder) source.name,
     ],
-    'OnlineLyricSourceEnabled': [
-      for (final source in onlineLyricSourceOrder)
-        if (enabledOnlineLyricSources.contains(source)) source.name,
-    ],
+    'OnlineLyricSourceModes': {
+      for (final source in _onlineLyricSourceTypes)
+        source.name:
+            (onlineLyricSourceModes[source] ?? OnlineLyricSourceMode.auto).name,
+    },
     'ShowTranslation': showTranslation,
     'ShowRomanization': showRomanization,
     'KeepLyricMetadata': keepLyricMetadata,

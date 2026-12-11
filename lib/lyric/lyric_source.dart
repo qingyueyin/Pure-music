@@ -165,6 +165,21 @@ Future<void> persistLyricSource(
   }
 }
 
+/// 删除单曲的歌词源覆盖，回到跟随全局。
+Future<void> removeLyricSource(
+  String audioPath, {
+  Future<void> Function()? persist,
+}) async {
+  final hadPrevious = lyricSources.containsKey(audioPath);
+  final previous = lyricSources.remove(audioPath);
+  try {
+    await (persist?.call() ?? saveLyricSources());
+  } catch (_) {
+    if (hadPrevious) lyricSources[audioPath] = previous!;
+    rethrow;
+  }
+}
+
 Map<String, LyricSource> _readLyricSourcesFromJson(File jsonFile) {
   final result = <String, LyricSource>{};
   final lyricSourceStr = jsonFile.readAsStringSync();
