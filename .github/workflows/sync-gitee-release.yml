@@ -88,12 +88,15 @@ jobs:
           set -euo pipefail
           api="$GITEE_API/$GITEE_OWNER/$GITEE_REPO"
           existing=$(curl -sS "$api/releases/$RID/attach_files?access_token=$TOKEN&per_page=100" | jq -r '.[].name')
-          for f in dist/*; do
+          for f in $(ls -Sr dist/*); do
             n=$(basename "$f")
             if echo "$existing" | grep -Fxq "$n"; then echo "跳过已存在 $n"; continue; fi
-            code=$(curl -sS -o /tmp/up.json -w '%{http_code}' -X POST \
+            echo "上传 $n（$(stat -c%s "$f") B）"
+            out=$(curl -sS --connect-timeout 20 --max-time 1500 --retry 3 --retry-delay 5 --retry-all-errors \
+                   -o /tmp/up.json -w '%{http_code} %{time_total}s' -X POST \
                    "$api/releases/$RID/attach_files?access_token=$TOKEN" -F "file=@$f")
-            echo "$n -> HTTP $code"
+            code=${out%% *}
+            echo "$n -> HTTP $out"
             case "$code" in
               200|201) ;;
               *) cat /tmp/up.json >&2; exit 1 ;;
