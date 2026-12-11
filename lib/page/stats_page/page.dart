@@ -13,6 +13,7 @@ import 'package:pure_music/page/stats_page/overview_tab.dart';
 import 'package:pure_music/page/stats_page/ranked_tab.dart';
 import 'package:pure_music/page/stats_page/report_tab.dart';
 import 'package:pure_music/page/stats_page/stats_shared.dart';
+import 'package:pure_music/page/stats_page/year_report/year_report_data.dart';
 import 'package:pure_music/play_service/play_service.dart';
 import 'package:pure_music/remote/remote_library.dart';
 import 'package:pure_music/services/native/playback_stats_service.dart';
@@ -291,6 +292,10 @@ class _StatsPageState extends State<StatsPage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (kDebugMode || yearReportWindowOpen(DateTime.now())) ...[
+            _yearReportBanner(scheme),
+            const SizedBox(height: Spacing.lg),
+          ],
           _filterHeader(scheme),
           const SizedBox(height: Spacing.lg),
           Expanded(
@@ -405,6 +410,77 @@ class _StatsPageState extends State<StatsPage> {
           ],
         );
       },
+    );
+  }
+
+  Widget _yearReportBanner(ColorScheme scheme) {
+    final year = yearReportYear(DateTime.now());
+    return Material(
+      color: Colors.transparent,
+      borderRadius: AppRadius.smCircular,
+      child: InkWell(
+        borderRadius: AppRadius.smCircular,
+        onTap: () => context.push(app_paths.STATS_YEAR_REPORT_PAGE),
+        child: Ink(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.md,
+            vertical: Spacing.sm,
+          ),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerLow,
+            borderRadius: AppRadius.smCircular,
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.12),
+                  borderRadius: AppRadius.smCircular,
+                ),
+                child: Icon(
+                  Symbols.auto_awesome,
+                  size: 20,
+                  color: scheme.primary,
+                ),
+              ),
+              const SizedBox(width: Spacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$year 年度收听报告',
+                      style: TextStyle(
+                        fontSize: AppType.body,
+                        fontWeight: AppType.weightSemibold,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '这一年听了多少，最爱的是哪首',
+                      style: TextStyle(
+                        fontSize: AppType.caption,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Symbols.chevron_right,
+                size: 20,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
