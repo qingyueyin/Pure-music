@@ -1,0 +1,119 @@
+name: Sync release to Gitee
+
+# GitHub 发布 release 后，自动把代码、标签、release 正文和 4 个资产同步到 Gitee
+# 需要仓库 secret：GITEE_TOKEN（Gitee 私人令牌，projects 权限）
+# 可选仓库 variables：GITEE_OWNER / GITEE_REPO，默认 qingyueyin / Pure-music
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要同步的 tag，例如 v2.4.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-gitee-release
+  cancel-in-progress: false
+
+env:
+  GITEE_API: https://gitee.com/api/v5/repos
+  GITEE_OWNER: ${{ vars.GITEE_OWNER || 'qingyueyin' }}
+  GITEE_REPO: ${{ vars.GITEE_REPO || 'Pure-music' }}
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout 标签提交
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0
+
+      - name: 推送标签到 Gitee
+        env:
+          TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          remote="https://${GITEE_OWNER}:${TOKEN}@gitee.com/${GITEE_OWNER}/${GITEE_REPO}.git"
+          git push "$remote" "refs/tags/${TAG}:refs/tags/${TAG}"
+          echo "$remote" > /tmp/gitee_remote
+
+      - name: 拉取 release 正文和资产
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release view "$TAG" --repo "$REPO" --json body --jq '.body' > body.md
+          if [ ! -s body.md ]; then echo "$TAG" > body.md; fi
+          gh release download "$TAG" --repo "$REPO" --dir dist --pattern 'pure_music_*'
+          ls -l dist
+
+      - name: 建 Gitee release（已存在则只更新正文）
+        id: rel
+        env:
+          TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          api="$GITEE_API/$GITEE_OWNER/$GITEE_REPO"
+          id=$(curl -sS "$api/releases/tags/$TAG?access_token=$TOKEN" | jq -r '.id // empty')
+          if [ -z "$id" ]; then
+            payload=$(jq -n --arg t "$TAG" --arg n "$TAG" --arg b "$(cat body.md)" \
+                      '{tag_name:$t,name:$n,body:$b,target_commitish:"main",prerelease:false}')
+            resp=$(curl -sS -X POST "$api/releases?access_token=$TOKEN" \
+                   -H 'Content-Type: application/json;charset=UTF-8' -d "$payload")
+            id=$(echo "$resp" | jq -r '.id // empty')
+            [ -n "$id" ] || { echo "$resp" >&2; exit 1; }
+            echo "已新建 release id=$id"
+          else
+            payload=$(jq -n --arg b "$(cat body.md)" '{body:$b}')
+            curl -sS -X PATCH "$api/releases/$id?access_token=$TOKEN" \
+                 -H 'Content-Type: application/json;charset=UTF-8' -d "$payload" > /dev/null
+            echo "release 已存在，更新正文 id=$id"
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: 上传资产（同名跳过，可重复跑）
+        env:
+          TOKEN: ${{ secrets.GITEE_TOKEN }}
+          RID: ${{ steps.rel.outputs.id }}
+        run: |
+          set -euo pipefail
+          api="$GITEE_API/$GITEE_OWNER/$GITEE_REPO"
+          existing=$(curl -sS "$api/releases/$RID/attach_files?access_token=$TOKEN&per_page=100" | jq -r '.[].name')
+          for f in dist/*; do
+            n=$(basename "$f")
+            if echo "$existing" | grep -Fxq "$n"; then echo "跳过已存在 $n"; continue; fi
+            code=$(curl -sS -o /tmp/up.json -w '%{http_code}' -X POST \
+                   "$api/releases/$RID/attach_files?access_token=$TOKEN" -F "file=@$f")
+            echo "$n -> HTTP $code"
+            case "$code" in
+              200|201) ;;
+              *) cat /tmp/up.json >&2; exit 1 ;;
+            esac
+          done
+
+      - name: 同步 main 到 Gitee（等 version.json 提交落地）
+        run: |
+          set -euo pipefail
+          remote=$(cat /tmp/gitee_remote)
+          for i in $(seq 1 6); do
+            git fetch --quiet origin main
+            local_sha=$(git rev-parse origin/main)
+            remote_sha=$(git ls-remote "$remote" refs/heads/main | cut -f1)
+            if [ "$local_sha" = "$remote_sha" ]; then
+              echo "Gitee main 已同步 ${local_sha:0:8}"
+              exit 0
+            fi
+            git push "$remote" "origin/main:refs/heads/main"
+            echo "第 $i 次推送完成，20 秒后再确认"
+            sleep 20
+          done
