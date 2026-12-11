@@ -43,7 +43,6 @@ jobs:
           set -euo pipefail
           remote="https://${GITEE_OWNER}:${TOKEN}@gitee.com/${GITEE_OWNER}/${GITEE_REPO}.git"
           git push "$remote" "refs/tags/${TAG}:refs/tags/${TAG}"
-          echo "$remote" > /tmp/gitee_remote
 
       - name: 拉取 release 正文和资产
         env:
@@ -99,21 +98,4 @@ jobs:
               200|201) ;;
               *) cat /tmp/up.json >&2; exit 1 ;;
             esac
-          done
-
-      - name: 同步 main 到 Gitee（等 version.json 提交落地）
-        run: |
-          set -euo pipefail
-          remote=$(cat /tmp/gitee_remote)
-          for i in $(seq 1 6); do
-            git fetch --quiet origin main
-            local_sha=$(git rev-parse origin/main)
-            remote_sha=$(git ls-remote "$remote" refs/heads/main | cut -f1)
-            if [ "$local_sha" = "$remote_sha" ]; then
-              echo "Gitee main 已同步 ${local_sha:0:8}"
-              exit 0
-            fi
-            git push "$remote" "origin/main:refs/heads/main"
-            echo "第 $i 次推送完成，20 秒后再确认"
-            sleep 20
           done

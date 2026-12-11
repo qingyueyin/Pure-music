@@ -1,0 +1,50 @@
+name: Mirror to Gitee
+
+# 每次推送 main 就把代码同步到 Gitee，让 Gitee 的 raw/version.json 和源码跟上
+# 需要仓库 secret：GITEE_TOKEN（Gitee 私人令牌，projects 权限）
+# 可选仓库 variables：GITEE_OWNER / GITEE_REPO，默认 qingyueyin / Pure-music
+on:
+  push:
+    branches: [main]
+  # GITHUB_TOKEN 的推送不会触发 push 事件，发版后由这个补一次
+  workflow_run:
+    workflows: ["Sync release docs"]
+    types: [completed]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-gitee
+  cancel-in-progress: false
+
+env:
+  GITEE_OWNER: ${{ vars.GITEE_OWNER || 'qingyueyin' }}
+  GITEE_REPO: ${{ vars.GITEE_REPO || 'Pure-music' }}
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 推送 main 到 Gitee
+        env:
+          TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          remote="https://${GITEE_OWNER}:${TOKEN}@gitee.com/${GITEE_OWNER}/${GITEE_REPO}.git"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            git push "$remote" "refs/heads/main:refs/heads/main"
+          else
+            git fetch --quiet origin main
+            git push "$remote" "origin/main:refs/heads/main"
+          fi
+          echo "Gitee main = $(git ls-remote "$remote" refs/heads/main | cut -c1-8)"
