@@ -28,7 +28,7 @@ env:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - name: Checkout 标签提交
         uses: actions/checkout@v7
@@ -92,7 +92,7 @@ jobs:
             n=$(basename "$f")
             if echo "$existing" | grep -Fxq "$n"; then echo "跳过已存在 $n"; continue; fi
             echo "上传 $n（$(stat -c%s "$f") B）"
-            out=$(curl -sS --connect-timeout 20 --max-time 1500 --retry 3 --retry-delay 5 --retry-all-errors \
+            out=$(curl -sS --connect-timeout 20 --max-time 3600 --speed-limit 2048 --speed-time 90 --retry 2 --retry-delay 5 --retry-all-errors \
                    -o /tmp/up.json -w '%{http_code} %{time_total}s' -X POST \
                    "$api/releases/$RID/attach_files?access_token=$TOKEN" -F "file=@$f")
             code=${out%% *}
