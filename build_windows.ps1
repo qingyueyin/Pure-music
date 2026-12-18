@@ -622,7 +622,8 @@ function Test-KeyFiles([string]$appDir) {
         "dll\BASS\bass_fx.dll",
         "dll\BASS\bassmix.dll",
         "desktop_lyric\desktop_lyric.exe",
-        "desktop_lyric\flutter_windows.dll"
+        "desktop_lyric\fonts\PretendardVariable.ttf",
+        "desktop_lyric\fonts\MaterialIcons-Regular.otf"
     )
     $missing = @()
     foreach ($rp in $required) {
