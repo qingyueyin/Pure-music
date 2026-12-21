@@ -331,6 +331,10 @@ class _EntryState extends State<Entry>
       }
       // 任务栏缩略图自定义封面（主窗口已创建完成）
       TaskbarThumbnailService.instance.init();
+      // 上次退出时桌面歌词开着，这次启动接着开。
+      if (AppSettings.instance.desktopLyricEnabled) {
+        unawaited(PlayService.instance.desktopLyricService.startDesktopLyric());
+      }
       // 预编译播放页背景 shader，避免首次进入时卡顿。
       NowPlayingPage.precacheBackgrounds();
       // 启动后延迟检查更新

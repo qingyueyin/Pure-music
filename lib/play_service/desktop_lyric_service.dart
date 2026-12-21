@@ -304,7 +304,7 @@ class DesktopLyricService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startDesktopLyric() async {
+  Future<void> startDesktopLyric({bool remember = true}) async {
     if (_isRunning || _isStarting) return;
     _isStarting = true;
     if (_isKilling) {
@@ -331,6 +331,9 @@ class DesktopLyricService extends ChangeNotifier {
       return;
     }
     _attachDesktopLyricProcess(process);
+    if (remember) {
+      _rememberEnabled(true);
+    }
   }
 
   Future<Process?> _spawnDesktopLyricProcess(String desktopLyricPath) async {
@@ -445,7 +448,7 @@ class DesktopLyricService extends ChangeNotifier {
         });
   }
 
-  Future<void> killDesktopLyric() async {
+  Future<void> killDesktopLyric({bool remember = true}) async {
     if (!_isRunning) return;
 
     _isKilling = true;
@@ -480,6 +483,17 @@ class DesktopLyricService extends ChangeNotifier {
     }
 
     _cleanupAfterExit(expectedProcess: process, expectedGeneration: generation);
+    if (remember) {
+      _rememberEnabled(false);
+    }
+  }
+
+  /// 记住用户对桌面歌词开关的选择，下次启动按它自动恢复。
+  void _rememberEnabled(bool enabled) {
+    final settings = AppSettings.instance;
+    if (settings.desktopLyricEnabled == enabled) return;
+    settings.desktopLyricEnabled = enabled;
+    unawaited(settings.saveSettings());
   }
 
   void sendConfig({

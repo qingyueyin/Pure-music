@@ -101,9 +101,9 @@ class NowPlayingPerfAuto {
             final enable = parts.length > 1 && parts[1] == '1';
             final service = PlayService.instance.desktopLyricService;
             if (enable) {
-              await service.startDesktopLyric();
+              await service.startDesktopLyric(remember: false);
             } else {
-              await service.killDesktopLyric();
+              await service.killDesktopLyric(remember: false);
             }
             await _hold(2);
           // spectrum:<1/0>：运行中切频谱条，用来做同进程 A/B

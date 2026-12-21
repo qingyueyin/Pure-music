@@ -66,7 +66,7 @@ class PlayService {
     final desktopLyric = _desktopLyricService;
     if (desktopLyric == null) return;
     try {
-      await desktopLyric.killDesktopLyric().timeout(
+      await desktopLyric.killDesktopLyric(remember: false).timeout(
         const Duration(seconds: 1),
         onTimeout: () {
           log.app.warn('legacy', 'desktopLyricService.close timeout');

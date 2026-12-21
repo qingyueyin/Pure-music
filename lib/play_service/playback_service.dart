@@ -2688,6 +2688,8 @@ class PlaybackService extends ChangeNotifier {
       _player.setSource(_playbackPathFor(nowPlaying!));
       _eq.reapplyOutputGain();
       _loadCurrentReplayGain(nowPlaying!);
+      // 启动时自动恢复的桌面歌词可能早于会话恢复完成，这里补发歌曲信息。
+      playService.desktopLyricService.sendNowPlayingMessage(nowPlaying!);
       playService.lyricService.updateLyric();
       ThemeProvider.instance.applyThemeFromAudio(nowPlaying!);
 
