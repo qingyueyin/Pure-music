@@ -1802,7 +1802,7 @@ class _HsvPainter extends CustomPainter {
   bool shouldRepaint(_HsvPainter old) => old.hsv != hsv;
 }
 
-/// 色相选择条
+/// 色相选择条（0–360 度）
 class _HueSlider extends StatelessWidget {
   final double hue;
   final ValueChanged<double> onChanged;

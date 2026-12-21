@@ -374,14 +374,6 @@ class _WindowControllsState extends State<WindowControlls> with WindowListener {
   }
 
   @override
-  void onWindowResized() {
-    super.onWindowResized();
-    if (_isMaximized) return;
-    // 移除强制窗口尺寸调整逻辑，允许用户自由调整窗口大小
-    // 不再限制窗口不能覆盖任务栏
-  }
-
-  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Row(

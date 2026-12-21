@@ -1014,7 +1014,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
             );
             return FittedBox(
               fit: BoxFit.fill,
-              // 小尺寸绘制后由 FittedBox 放大；不再单独成层（见 MEM_LOOP）
+              // 小尺寸绘制后由 FittedBox 放大；不再单独成层
               child: layer,
             );
           },

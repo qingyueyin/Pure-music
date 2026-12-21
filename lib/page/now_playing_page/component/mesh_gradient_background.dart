@@ -1001,7 +1001,7 @@ class _MeshGradientBackgroundInternalState
           fit: BoxFit.fill,
           child: SizedBox.fromSize(
             size: renderSize,
-            // 不再单独成层：同帧脏层越多，引擎每帧的临时分配越多（见 MEM_LOOP）
+            // 不再单独成层：同帧脏层越多，引擎每帧的临时分配越多
             child: gradient,
           ),
         );

@@ -187,7 +187,7 @@ double lyricTransitionLayoutHeight(LyricLine line, {required bool isMain}) {
   return lyricLineIsTransitionTile(line) ? transitionTileHeight : 0.0;
 }
 
-/// 歌词间奏表示
+/// 间奏行（超过 3 秒的空白行）
 /// lrcLine 和 syncLine 必须有且只有一个不为空
 class LyricTransitionTile extends StatefulWidget {
   final LrcLine? lrcLine;

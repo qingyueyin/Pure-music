@@ -411,7 +411,7 @@ class _ImmersiveCoverThumbnailState extends State<_ImmersiveCoverThumbnail> {
     return _PlaybackCoverMotion(
       rotate: AppSettings.instance.circlePlaybackCover,
       identity: playbackService.nowPlaying?.path,
-      // 不再单独成层：同帧脏层越多，引擎每帧的临时分配越多（见 MEM_LOOP）
+      // 不再单独成层：同帧脏层越多，引擎每帧的临时分配越多
       child: _PlaybackCoverFrame(scheme: scheme, child: cover),
     );
   }
