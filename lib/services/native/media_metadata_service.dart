@@ -159,6 +159,13 @@ class MediaMetadataService {
     return rust_tag_reader.getLyricFromPath(path: path);
   }
 
+  /// 读取内嵌歌词的全部候选（按标签顺序），供调用方逐个尝试解析。
+  Future<List<String>> readEmbeddedLyricCandidates(String path) async {
+    if (remoteSourceIdOf(path) != null) return const <String>[];
+    final values = await rust_tag_reader.getLyricCandidatesFromPath(path: path);
+    return values.where((text) => text.trim().isNotEmpty).toList(growable: false);
+  }
+
   Future<void> writeEmbeddedLyric({
     required String path,
     required String lyric,

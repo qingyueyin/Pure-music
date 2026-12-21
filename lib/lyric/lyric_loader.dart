@@ -1,6 +1,8 @@
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:convert';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:pure_music/core/log/log_record.dart';
@@ -48,18 +50,193 @@ const supportedLyricFileExtensions = [
   '.vtt',
 ];
 
-/// 编码检测优先级（仅用于 UTF-8 解码失败后的 fallback）
+/// 旧编码回退顺序（在 UTF-8 / UTF-16 / GB18030 严格解码之后尝试）
 /// 不包含 ascii——utf8 完全覆盖 ascii，且 ascii 检测会误判中文文件。
 /// 不包含过多的 latin 变体——它们几乎不会用在 LRC 文件中，徒增误检概率。
-final _kFallbackEncodings = <Encoding>[
-  utf8,
-  gbk,
+final _kLegacyFallbackEncodings = <Encoding>[
   shiftJis,
   eucJp,
   eucKr,
   windows874,
   latin1,
 ];
+
+typedef _MultiByteToWideCharNative =
+    ffi.Int32 Function(
+      ffi.Uint32,
+      ffi.Uint32,
+      ffi.Pointer<ffi.Uint8>,
+      ffi.Int32,
+      ffi.Pointer<ffi.Uint16>,
+      ffi.Int32,
+    );
+typedef _MultiByteToWideCharDart =
+    int Function(
+      int,
+      int,
+      ffi.Pointer<ffi.Uint8>,
+      int,
+      ffi.Pointer<ffi.Uint16>,
+      int,
+    );
+
+ffi.DynamicLibrary? _kernel32Lib;
+_MultiByteToWideCharDart? _multiByteToWideChar;
+
+String? _tryStrictDecode(Encoding encoding, List<int> bytes) {
+  try {
+    final text = encoding.decode(bytes);
+    return text.contains('\uFFFD') ? null : text;
+  } catch (_) {
+    return null;
+  }
+}
+
+String _decodeUtf16Strict(List<int> bytes, {required bool littleEndian}) {
+  if (bytes.length.isOdd) {
+    throw const FormatException('UTF-16 字节数为奇数');
+  }
+  final units = List<int>.filled(bytes.length ~/ 2, 0);
+  for (var i = 0; i < units.length; i++) {
+    final a = bytes[i * 2];
+    final b = bytes[i * 2 + 1];
+    units[i] = littleEndian ? (b << 8) | a : (a << 8) | b;
+  }
+  for (var i = 0; i < units.length; i++) {
+    final unit = units[i];
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+      if (i + 1 >= units.length) {
+        throw const FormatException('UTF-16 代理对不完整');
+      }
+      final next = units[i + 1];
+      if (next < 0xDC00 || next > 0xDFFF) {
+        throw const FormatException('UTF-16 代理对无效');
+      }
+      i++;
+    } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
+      throw const FormatException('UTF-16 代理对无效');
+    }
+  }
+  return String.fromCharCodes(units);
+}
+
+/// 无 BOM 的 UTF-16：ASCII 字符（时间轴、换行等）会在奇数/偶数位留下 NUL。
+bool? _sniffUtf16LittleEndian(List<int> bytes) {
+  if (bytes.length < 4 || bytes.length.isOdd) return null;
+  var evenNul = 0;
+  var oddNul = 0;
+  for (var i = 0; i < bytes.length; i++) {
+    if (bytes[i] != 0) continue;
+    if (i.isEven) {
+      evenNul++;
+    } else {
+      oddNul++;
+    }
+  }
+  final half = bytes.length ~/ 2;
+  if (oddNul >= 2 && oddNul * 4 >= half && evenNul == 0) return true;
+  if (evenNul >= 2 && evenNul * 4 >= half && oddNul == 0) return false;
+  return null;
+}
+
+/// GB18030 严格解码。Windows 走系统代码页 54936（支持四字节字符）；
+/// 其他平台退化为 fl_charset 的 GBK（仅两字节子集）。
+String? _decodeGb18030Strict(List<int> bytes) {
+  if (Platform.isWindows) {
+    try {
+      _kernel32Lib ??= ffi.DynamicLibrary.open('kernel32.dll');
+      _multiByteToWideChar ??= _kernel32Lib!.lookupFunction<
+        _MultiByteToWideCharNative,
+        _MultiByteToWideCharDart
+      >('MultiByteToWideChar');
+      const codePage = 54936;
+      const flags = 0x00000008; // MB_ERR_INVALID_CHARS
+      final input = calloc<ffi.Uint8>(bytes.length);
+      try {
+        input.asTypedList(bytes.length).setAll(0, bytes);
+        final required = _multiByteToWideChar!(
+          codePage,
+          flags,
+          input,
+          bytes.length,
+          ffi.nullptr,
+          0,
+        );
+        if (required <= 0) return null;
+        final output = calloc<ffi.Uint16>(required);
+        try {
+          final written = _multiByteToWideChar!(
+            codePage,
+            flags,
+            input,
+            bytes.length,
+            output,
+            required,
+          );
+          if (written <= 0) return null;
+          return String.fromCharCodes(output.asTypedList(written));
+        } finally {
+          calloc.free(output);
+        }
+      } finally {
+        calloc.free(input);
+      }
+    } catch (_) {
+      _multiByteToWideChar = null;
+    }
+  }
+  try {
+    final text = gbk.decode(bytes);
+    return text.contains('\uFFFD') ? null : text;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 歌词文本严格解码：BOM → UTF-8 → 无 BOM UTF-16 → GB18030 → 旧编码。
+String _decodeLyricBytes(List<int> bytes) {
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF) {
+    return utf8.decode(bytes.sublist(3));
+  }
+  if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+    return _decodeUtf16Strict(bytes.sublist(2), littleEndian: true);
+  }
+  if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+    return _decodeUtf16Strict(bytes.sublist(2), littleEndian: false);
+  }
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    // 不是合法 UTF-8，继续尝试其他编码
+  }
+
+  final utf16LittleEndian = _sniffUtf16LittleEndian(bytes);
+  if (utf16LittleEndian != null) {
+    try {
+      final text = _decodeUtf16Strict(
+        bytes,
+        littleEndian: utf16LittleEndian,
+      );
+      if (!text.contains('\u0000')) return text;
+    } on FormatException {
+      // 字节序猜测不成立，继续其他编码
+    }
+  }
+
+  final gb18030Text = _decodeGb18030Strict(bytes);
+  if (gb18030Text != null) return gb18030Text;
+
+  for (final encoding in _kLegacyFallbackEncodings) {
+    final text = _tryStrictDecode(encoding, bytes);
+    if (text != null) return text;
+  }
+
+  // 终极 fallback：容忍乱码
+  return utf8.decode(bytes, allowMalformed: true);
+}
 
 // ──────────────────────────────────────────────
 // 内部数据：外挂文件读取结果
@@ -247,22 +424,8 @@ Future<String?> _safeReadFile(String filePath, {_LyricLoadPerf? perf}) async {
         return asText;
       }
 
-      // ── LRC / YRC：优先 UTF-8 解码（覆盖 95%+ 文件） ──
-      try {
-        return utf8.decode(bytes);
-      } catch (_) {
-        // UTF-8 解码失败，走编码检测 fallback
-      }
-
-      final detected = Charset.detect(bytes, orders: _kFallbackEncodings);
-      if (detected != null) {
-        try {
-          return detected.decode(bytes);
-        } catch (_) {}
-      }
-
-      // 终极 fallback：容忍乱码
-      return utf8.decode(bytes, allowMalformed: true);
+      // ── LRC / YRC：逐档严格解码，前几档覆盖常见编码 ──
+      return _decodeLyricBytes(bytes);
     } finally {
       decodeWatch.stop();
       perf?.decodeMicros += decodeWatch.elapsedMicroseconds;
@@ -452,59 +615,69 @@ Future<({Lyric lyric, bool isExternal})?> loadLyricFromAudio(
 
   // 如果有外部歌词，检查内嵌歌词是否有逐字标签（如用户手动写入的场景）
   if (external != null) {
-    String? embeddedRaw;
+    var embeddedCandidates = const <String>[];
     try {
       final readWatch = Stopwatch()..start();
-      embeddedRaw = await MediaMetadataService.instance.readEmbeddedLyric(
-        audioPath,
-      );
+      embeddedCandidates = await MediaMetadataService.instance
+          .readEmbeddedLyricCandidates(audioPath);
       readWatch.stop();
       perf.readMicros += readWatch.elapsedMicroseconds;
-      perf.bytes += embeddedRaw?.length ?? 0;
+      perf.bytes += embeddedCandidates.fold<int>(
+        0,
+        (sum, text) => sum + text.length,
+      );
     } catch (_) {}
-    final embeddedHasWordTags =
-        embeddedRaw != null &&
-        (RegExp(r'<(\d+:\d+\.\d+|\d+)>').hasMatch(embeddedRaw) ||
-            embeddedRaw.contains('[awlrc:'));
+    final wordTagCandidates = embeddedCandidates
+        .where(
+          (text) =>
+              RegExp(r'<(\d+:\d+\.\d+|\d+)>').hasMatch(text) ||
+              text.contains('[awlrc:'),
+        )
+        .toList(growable: false);
 
-    if (embeddedHasWordTags) {
+    if (wordTagCandidates.isNotEmpty) {
       log.lyric.debug(
         'lyric.candidate',
         'lyric_loader: embedded has word tags, preferring over external',
       );
-      // 内嵌标签可能损坏（如 LX 标签负载不可用）：确认解析出可用行后才优先使用，
-      // 否则回退到外挂歌词。
-      Lyric? embedded;
-      final parseWatch = Stopwatch()..start();
-      try {
-        embedded = _parseEmbeddedToPureLyric(embeddedRaw, separator: separator);
-      } catch (_) {}
-      parseWatch.stop();
-      perf.parseMicros += parseWatch.elapsedMicroseconds;
-      final stripWatch = Stopwatch()..start();
-      final embeddedStripped = embedded == null
-          ? null
-          : _stripMetadata(embedded);
-      stripWatch.stop();
-      perf.stripMicros += stripWatch.elapsedMicroseconds;
-      if (embeddedStripped != null &&
-          embeddedStripped.lines.isNotEmpty &&
-          embeddedStripped.isWordByWord) {
-        log.lyric.debug(
-          'lyric.candidate',
-          'lyric_loader: loaded embedded lyric, lines=${embeddedStripped.lines.length}',
-        );
-        _reportLyricLoad(
-          found: true,
-          source: 'embedded',
-          lines: embeddedStripped.lines.length,
-          elapsedMs: watch.elapsedMilliseconds,
-        );
-        perf
-          ..source = 'embedded'
-          ..format = _lyricTextFormat(embeddedRaw);
-        perf.report(found: true, totalMicros: watch.elapsedMicroseconds);
-        return (lyric: embeddedStripped, isExternal: false);
+      // 内嵌标签可能损坏（如 LX 标签负载不可用）：逐个候选尝试，
+      // 确认解析出可用的逐字行后才优先使用，否则回退到外挂歌词。
+      for (final embeddedRaw in wordTagCandidates) {
+        Lyric? embedded;
+        final parseWatch = Stopwatch()..start();
+        try {
+          embedded = _parseEmbeddedToPureLyric(
+            embeddedRaw,
+            separator: separator,
+          );
+        } catch (_) {}
+        parseWatch.stop();
+        perf.parseMicros += parseWatch.elapsedMicroseconds;
+        final stripWatch = Stopwatch()..start();
+        final embeddedStripped = embedded == null
+            ? null
+            : _stripMetadata(embedded);
+        stripWatch.stop();
+        perf.stripMicros += stripWatch.elapsedMicroseconds;
+        if (embeddedStripped != null &&
+            embeddedStripped.lines.isNotEmpty &&
+            embeddedStripped.isWordByWord) {
+          log.lyric.debug(
+            'lyric.candidate',
+            'lyric_loader: loaded embedded lyric, lines=${embeddedStripped.lines.length}',
+          );
+          _reportLyricLoad(
+            found: true,
+            source: 'embedded',
+            lines: embeddedStripped.lines.length,
+            elapsedMs: watch.elapsedMilliseconds,
+          );
+          perf
+            ..source = 'embedded'
+            ..format = _lyricTextFormat(embeddedRaw);
+          perf.report(found: true, totalMicros: watch.elapsedMicroseconds);
+          return (lyric: embeddedStripped, isExternal: false);
+        }
       }
       log.lyric.debug(
         'lyric.candidate',
@@ -560,51 +733,57 @@ Future<({Lyric lyric, bool isExternal})?> loadLyricFromAudio(
   // ── 第 2 步：内嵌歌词 ──
   try {
     final readWatch = Stopwatch()..start();
-    final embedded = await MediaMetadataService.instance.readEmbeddedLyric(
-      audioPath,
-    );
+    final embeddedCandidates = await MediaMetadataService.instance
+        .readEmbeddedLyricCandidates(audioPath);
     readWatch.stop();
     perf.readMicros += readWatch.elapsedMicroseconds;
-    perf.bytes += embedded?.length ?? 0;
-    if (embedded != null && embedded.isNotEmpty) {
+    perf.bytes += embeddedCandidates.fold<int>(
+      0,
+      (sum, text) => sum + text.length,
+    );
+    if (embeddedCandidates.isNotEmpty) {
       log.lyric.debug(
         'lyric.candidate',
-        'lyric_loader: embedded lyric found, len=${embedded.length}',
+        'lyric_loader: embedded lyric found, candidates=${embeddedCandidates.length}',
       );
-      final parseWatch = Stopwatch()..start();
-      final lyric = _parseEmbeddedToPureLyric(embedded, separator: separator);
-      parseWatch.stop();
-      perf.parseMicros += parseWatch.elapsedMicroseconds;
-      if (lyric != null && lyric.lines.isNotEmpty) {
-        log.lyric.debug(
-          'lyric.candidate',
-          'lyric_loader: loaded embedded lyric, lines=${lyric.lines.length}',
-        );
-        final stripWatch = Stopwatch()..start();
-        final stripped = _stripMetadata(lyric);
-        stripWatch.stop();
-        perf.stripMicros += stripWatch.elapsedMicroseconds;
-        log.lyric.debug(
-          'lyric.candidate',
-          'lyric_loader: embedded return lines=${stripped?.lines.length ?? "null"}',
-        );
-        if (stripped != null) {
-          _reportLyricLoad(
-            found: true,
-            source: 'embedded',
-            lines: stripped.lines.length,
-            elapsedMs: watch.elapsedMilliseconds,
+      for (final embedded in embeddedCandidates) {
+        Lyric? lyric;
+        final parseWatch = Stopwatch()..start();
+        try {
+          lyric = _parseEmbeddedToPureLyric(embedded, separator: separator);
+        } catch (_) {}
+        parseWatch.stop();
+        perf.parseMicros += parseWatch.elapsedMicroseconds;
+        if (lyric != null && lyric.lines.isNotEmpty) {
+          log.lyric.debug(
+            'lyric.candidate',
+            'lyric_loader: loaded embedded lyric, lines=${lyric.lines.length}',
           );
-          perf
-            ..source = 'embedded'
-            ..format = _lyricTextFormat(embedded);
-          perf.report(found: true, totalMicros: watch.elapsedMicroseconds);
-          return (lyric: stripped, isExternal: false);
+          final stripWatch = Stopwatch()..start();
+          final stripped = _stripMetadata(lyric);
+          stripWatch.stop();
+          perf.stripMicros += stripWatch.elapsedMicroseconds;
+          log.lyric.debug(
+            'lyric.candidate',
+            'lyric_loader: embedded return lines=${stripped?.lines.length ?? "null"}',
+          );
+          if (stripped != null) {
+            _reportLyricLoad(
+              found: true,
+              source: 'embedded',
+              lines: stripped.lines.length,
+              elapsedMs: watch.elapsedMilliseconds,
+            );
+            perf
+              ..source = 'embedded'
+              ..format = _lyricTextFormat(embedded);
+            perf.report(found: true, totalMicros: watch.elapsedMicroseconds);
+            return (lyric: stripped, isExternal: false);
+          }
         }
-      } else {
         log.lyric.debug(
           'lyric.candidate',
-          'lyric_loader: embedded lyric parse FAILED',
+          'lyric_loader: embedded lyric candidate unusable',
         );
       }
     } else {

@@ -1476,7 +1476,18 @@ fn is_lyric_item_key(key: &ItemKey) -> bool {
     normalized.contains("lyric") || normalized.contains("uslt") || normalized.contains("sylt")
 }
 
-fn _get_lyric_from_lofty(path: &str) -> Option<String> {
+fn push_lyric_candidate(candidates: &mut Vec<String>, text: String) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if candidates.iter().any(|c| c.trim() == trimmed) {
+        return;
+    }
+    candidates.push(text);
+}
+
+fn _get_lyric_candidates_from_lofty(path: &str) -> Vec<String> {
     let path_ref = Path::new(&path);
     let options = ParseOptions::new()
         .parsing_mode(ParsingMode::Relaxed)
@@ -1485,14 +1496,14 @@ fn _get_lyric_from_lofty(path: &str) -> Option<String> {
         Ok(v) => v,
         Err(err) => {
             log::warn!(target: "tag", "lofty probe open error: {:?}", err.kind());
-            return None;
+            return Vec::new();
         }
     };
     let tagged_file = match probe.options(options).read() {
         Ok(f) => f,
         Err(err) => {
             log::warn!(target: "tag", "lofty probe read error: {:?}", err.kind());
-            return None;
+            return Vec::new();
         }
     };
     let tag = match tagged_file
@@ -1502,23 +1513,27 @@ fn _get_lyric_from_lofty(path: &str) -> Option<String> {
         Some(t) => t,
         None => {
             log::debug!(target: "tag", "lofty: no primary/first tag found");
-            return None;
+            return Vec::new();
         }
     };
-    // 遍历所有 ItemKey::Lyrics（可能有多个 USLT/LYRICS 帧）
+    let mut candidates: Vec<String> = Vec::new();
+    // 遍历所有 ItemKey::Lyrics（可能有多个 USLT/LYRICS 帧），全部收集
     for item in tag.get_items(&ItemKey::Lyrics) {
         if let Some(lyric) = item.value().text() {
             let text = lyric.to_string();
-            if !text.trim().is_empty() {
-                return Some(text);
+            if text.trim().is_empty() {
+                log::debug!(target: "tag", "lofty: lyric text is empty");
+            } else {
+                push_lyric_candidate(&mut candidates, text);
             }
-            log::debug!(target: "tag", "lofty: lyric text is empty");
         } else {
             log::debug!(target: "tag", "lofty: lyric value text() returned None");
         }
     }
 
-    log::debug!(target: "tag", "lofty: no ItemKey::Lyrics found, scanning lyric-named items");
+    if candidates.is_empty() {
+        log::debug!(target: "tag", "lofty: no ItemKey::Lyrics found, scanning lyric-named items");
+    }
 
     for item in tag.items() {
         if !is_lyric_item_key(item.key()) {
@@ -1539,12 +1554,23 @@ fn _get_lyric_from_lofty(path: &str) -> Option<String> {
                     item.key(),
                     text.len()
                 );
-                return Some(text);
+                push_lyric_candidate(&mut candidates, text);
             }
         }
     }
-    log::debug!(target: "tag", "no lyric-like content found in any tag item");
-    None
+    if candidates.is_empty() {
+        log::debug!(target: "tag", "no lyric-like content found in any tag item");
+    }
+    candidates
+}
+
+fn _get_lyric_from_lofty(path: &str) -> Option<String> {
+    _get_lyric_candidates_from_lofty(path).into_iter().next()
+}
+
+/// 读取内嵌歌词的全部候选（按标签顺序排列），供调用方逐个尝试解析
+pub fn get_lyric_candidates_from_path(path: String) -> Vec<String> {
+    _get_lyric_candidates_from_lofty(&path)
 }
 
 /// for Flutter   
