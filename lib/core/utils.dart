@@ -473,6 +473,7 @@ void showTextOnSnackBar(
   String text, {
   IconData? icon,
   ToastVariant variant = ToastVariant.info,
+  Duration duration = const Duration(seconds: 2),
 }) {
   final context =
       scaffoldMessengerKey.currentContext ?? routerKey.currentContext;
@@ -510,7 +511,7 @@ void showTextOnSnackBar(
     visible.value = true;
   });
 
-  _toastTimer = Timer(const Duration(seconds: 2), () {
+  _toastTimer = Timer(duration, () {
     visible.value = false;
     _toastRemovalTimer = Timer(const Duration(milliseconds: 160), () {
       if (!identical(_toastEntry, entry)) return;

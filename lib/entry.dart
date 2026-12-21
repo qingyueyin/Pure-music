@@ -315,6 +315,14 @@ class _EntryState extends State<Entry>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _attachRouteLog();
+      final settingsNotice = AppSettings.takeStartupNotice();
+      if (settingsNotice != null) {
+        showTextOnSnackBar(
+          settingsNotice,
+          variant: ToastVariant.error,
+          duration: const Duration(seconds: 6),
+        );
+      }
       // 后台回声日志每 5 秒快照会触发 NVIDIA 驱动 GPU 读回并泄漏
       // Timer/Semaphore 句柄；默认不启动，排查时用 CP_ECHO_RECORD=1
       // 或设置页手动开启。

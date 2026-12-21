@@ -486,6 +486,14 @@ class AppSettings {
 
   static AppSettings get instance => _instance;
 
+  static String? _startupNotice;
+
+  static String? takeStartupNotice() {
+    final notice = _startupNotice;
+    _startupNotice = null;
+    return notice;
+  }
+
   static ThemeMode getWindowsThemeMode() {
     final systemTheme = PlatformService.instance.getSystemTheme();
 
@@ -1365,15 +1373,35 @@ class AppSettings {
   }
 
   static Future<void> readFromJson() async {
+    String? settingsPath;
     try {
       final dir = await getSettingsDir();
-      final settingsPath = path.join(dir.path, 'settings.json');
+      settingsPath = path.join(dir.path, 'settings.json');
 
       final settingsStr = File(settingsPath).readAsStringSync();
       Map<String, dynamic> settingsMap = json.decode(settingsStr);
       await _readFromSettingsMap(settingsMap);
     } catch (err, trace) {
       log.settings.error('legacy', err.toString(), stackTrace: trace);
+      var backedUp = false;
+      if (settingsPath != null) {
+        try {
+          final source = File(settingsPath);
+          if (await source.exists()) {
+            await source.copy('$settingsPath.bak');
+            backedUp = true;
+          }
+        } catch (backupErr, backupTrace) {
+          log.settings.error(
+            'legacy',
+            'settings.json backup failed: $backupErr',
+            stackTrace: backupTrace,
+          );
+        }
+      }
+      _startupNotice = backedUp
+          ? '设置读取失败，已恢复默认设置；原文件已备份为 settings.json.bak'
+          : '设置读取失败，已恢复默认设置；原文件备份失败，详情见日志';
     }
   }
 
