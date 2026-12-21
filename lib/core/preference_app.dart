@@ -2,6 +2,7 @@ part of 'preference.dart';
 
 class AppPreference {
   static const defaultUpdateRepoSlug = 'qingyueyin/Pure-music';
+  static const _playbackPositionCheckpointFile = 'playback_position.json';
   static const defaultUpdateCheckUrls = [
     'https://raw.githubusercontent.com/qingyueyin/Pure-music/main/update/version.json',
     'https://gitee.com/qingyueyin/Pure-music/raw/main/update/version.json',
@@ -304,10 +305,79 @@ class AppPreference {
         final prefJson = await File(playbackPrefPath).readAsString();
         final prefMap = json.decode(prefJson);
         instance.playbackPref = PlaybackPreference.fromMap(prefMap);
+        await instance._applyPlaybackPositionCheckpoint(playbackPrefPath);
       }
     } catch (err, trace) {
       log.settings.error('legacy', err.toString(), stackTrace: trace);
     }
+  }
+
+  Future<void> savePlaybackPositionCheckpoint({
+    required String audioPath,
+    required double positionSeconds,
+  }) async {
+    try {
+      if (instance.playbackPref.lastAudioPath == audioPath) {
+        instance.playbackPref.lastPositionSeconds = positionSeconds;
+      }
+      final settingsDir = await getSettingsDir();
+      final checkpointPath = path.join(
+        settingsDir.path,
+        _playbackPositionCheckpointFile,
+      );
+      await writeTextFileAtomically(
+        checkpointPath,
+        json.encode({
+          'audioPath': audioPath,
+          'positionSeconds': positionSeconds,
+        }),
+      );
+    } catch (err, trace) {
+      log.settings.error('legacy', err.toString(), stackTrace: trace);
+    }
+  }
+
+  Future<void> clearPlaybackPositionCheckpoint() async {
+    try {
+      final settingsDir = await getSettingsDir();
+      final checkpoint = File(
+        path.join(settingsDir.path, _playbackPositionCheckpointFile),
+      );
+      if (await checkpoint.exists()) {
+        await checkpoint.delete();
+      }
+    } catch (err, trace) {
+      log.settings.error('legacy', err.toString(), stackTrace: trace);
+    }
+  }
+
+  Future<void> _applyPlaybackPositionCheckpoint(
+    String playbackPrefPath,
+  ) async {
+    final settingsDir = await getSettingsDir();
+    final checkpoint = File(
+      path.join(settingsDir.path, _playbackPositionCheckpointFile),
+    );
+    if (!await checkpoint.exists()) return;
+    final playbackFile = File(playbackPrefPath);
+    if (!await playbackFile.exists()) return;
+    if (!(await checkpoint.stat()).modified.isAfter(
+      (await playbackFile.stat()).modified,
+    )) {
+      return;
+    }
+    final map = json.decode(await checkpoint.readAsString());
+    if (map is! Map<String, dynamic>) return;
+    final audioPath = map['audioPath'];
+    final positionSeconds = map['positionSeconds'];
+    if (audioPath is! String ||
+        audioPath != instance.playbackPref.lastAudioPath ||
+        positionSeconds is! num ||
+        !positionSeconds.isFinite ||
+        positionSeconds <= 0) {
+      return;
+    }
+    instance.playbackPref.lastPositionSeconds = positionSeconds.toDouble();
   }
 
   static Future<void> read() async {

@@ -69,6 +69,7 @@ class PlaybackService extends ChangeNotifier {
   late StreamSubscription<int> _smtcPositionChangeStreamSub;
   int _lastNowPlayingChangedMs = 0;
   Timer? _smtcPositionTimer;
+  int _positionCheckpointTicks = 0;
   Timer? _smtcKeepAliveTimer;
   Timer? _gaplessPrepTimer;
   int _gaplessPrepToken = 0;
@@ -1277,7 +1278,26 @@ class PlaybackService extends ChangeNotifier {
     }
     _smtcPositionTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
       _updateSmtcPosition();
+      _checkpointPlaybackPositionTick();
     });
+  }
+
+  void _checkpointPlaybackPositionTick() {
+    if (_closed || playerState != PlayerState.playing) return;
+    _positionCheckpointTicks++;
+    if (_positionCheckpointTicks < 5) return;
+    _positionCheckpointTicks = 0;
+    if (!AppSettings.instance.rememberPlaybackPosition) return;
+    final currentAudio = nowPlaying;
+    if (currentAudio == null) return;
+    final remembered = _rememberedPositionSeconds();
+    if (remembered <= 0) return;
+    unawaited(
+      AppPreference.instance.savePlaybackPositionCheckpoint(
+        audioPath: currentAudio.path,
+        positionSeconds: remembered,
+      ),
+    );
   }
 
   /// 窗口最小化期间系统会冻结媒体会话的显示更新（普通 Update 被静默丢弃，
@@ -2531,6 +2551,7 @@ class PlaybackService extends ChangeNotifier {
         'legacy',
         '[persist] rememberPlaybackPosition disabled, cleared position',
       );
+      await AppPreference.instance.clearPlaybackPositionCheckpoint();
       return;
     }
     final currentAudio = nowPlaying;
@@ -2542,12 +2563,14 @@ class PlaybackService extends ChangeNotifier {
         'legacy',
         '[persist] no audio playing, cleared position',
       );
+      await AppPreference.instance.clearPlaybackPositionCheckpoint();
       return;
     }
     final remembered = _rememberedPositionSeconds();
     await _sessionStore.save(
       _sessionStore.snapshot.copyWith(lastPositionSeconds: remembered),
     );
+    await AppPreference.instance.clearPlaybackPositionCheckpoint();
     log.playback.info(
       'legacy',
       '[persist] saved position: $remembered (from pos=$position, len=$length)',
