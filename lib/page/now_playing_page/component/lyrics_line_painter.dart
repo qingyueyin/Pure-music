@@ -169,6 +169,8 @@ bool lyricVerticalLiftSettled({
   required bool softLift,
   required double liftPeak,
 }) {
+  // 词还没开始：抬升量为 0，画面静止，不需要再为它等弹簧停稳而出帧。
+  if (nowMs <= wordStartMs) return true;
   final n = syllableCount < 1 ? 1 : syllableCount;
   final lift = lyricVerticalCharLiftPx(
     nowMs: nowMs,
@@ -698,6 +700,7 @@ class _LineCharLayout {
 class _LineLayoutKey {
   final LyricLine line;
   final double width;
+  final double startY;
   final LyricRenderConfig config;
   final String? fontFamily;
   final String? agent;
@@ -711,6 +714,7 @@ class _LineLayoutKey {
   _LineLayoutKey({
     required this.line,
     required this.width,
+    required this.startY,
     required this.config,
     required this.fontFamily,
     required this.agent,
@@ -722,6 +726,7 @@ class _LineLayoutKey {
   }) : _hash = Object.hash(
          line,
          width,
+         startY,
          config,
          fontFamily,
          agent,
@@ -738,6 +743,7 @@ class _LineLayoutKey {
     return other is _LineLayoutKey &&
         identical(other.line, line) &&
         other.width == width &&
+        other.startY == startY &&
         other.config == config &&
         other.fontFamily == fontFamily &&
         other.agent == agent &&
@@ -1110,22 +1116,19 @@ Set<int>? balancedLyricBreaks({
     }
   }
 
-  var lineCount = 1;
-  var lineWidth = 0.0;
+  // 行数只由整行总宽决定：总宽落在同一档的句子得到相同行数，
+  // 不再因为最后一个词能否刚好塞下而一个断、一个不断。
+  // 1e-6 抵掉浮点误差，总宽正好等于可用宽度时仍算一行。
+  if (maxWidth <= 0) return null;
+  var totalWidth = 0.0;
   for (var u = 0; u < n; u++) {
-    if (lineWidth > 0) {
-      final visual = lineWidth - unitTrail[u - 1];
-      final wordFits = !unitWordStart[u] || visual + unitWordWidth[u] <= limit;
-      final unitFits =
-          visual + unitWidths[u] - (u == n - 1 ? unitTrail[u] : 0.0) <= limit;
-      if (!wordFits || !unitFits) {
-        lineCount++;
-        lineWidth = 0.0;
-      }
-    }
-    lineWidth += unitWidths[u];
+    totalWidth += unitWidths[u];
   }
+  totalWidth -= unitTrail[n - 1];
+  final lineCount = (totalWidth / maxWidth - 1e-6).ceil();
   if (lineCount <= 1) return null;
+  // 超宽惩罚要远大于任何 slack² 之和，保证只有在别无选择时才让某行超宽
+  final overLimitWeight = maxWidth * maxWidth * 1000.0;
 
   final prefix = List<double>.filled(n + 1, 0.0);
   for (var u = 0; u < n; u++) {
@@ -1146,9 +1149,12 @@ Set<int>? balancedLyricBreaks({
         if (prev == inf) continue;
         if (start > 0 && !canBreak[start]) continue;
         final width = prefix[end] - prefix[start] - unitTrail[end - 1];
-        if (width > limit) continue;
+        // 超宽只罚分不禁止：禁则或长词逼得某行必须超宽时，
+        // 仍然给出代价最小的方案，而不是放弃平衡退回贪心排版。
+        final over = width > limit ? width - limit : 0.0;
         final slack = maxWidth - width;
-        final next = prev + slack * slack + breakCost[start];
+        final overCost = over * over * overLimitWeight;
+        final next = prev + slack * slack + overCost + breakCost[start];
         if (next < cost[line][end]) {
           cost[line][end] = next;
           from[line][end] = start;
@@ -2023,9 +2029,31 @@ class LyricsLinePainter extends CustomPainter {
         } else if (track == LyricLineTrack.romanization &&
             syncLine.romanLyric != null) {
           final romanText = ZhConverter.convert(syncLine.romanLyric!, zhMode);
+          String? alignedRoman;
+          if (activeTracks.contains(LyricLineTrack.translation) &&
+              syncLine.translation != null) {
+            final translated = ZhConverter.convert(syncLine.translation!, zhMode);
+            final translationTp = _obtainSubPainter(
+              text: translated,
+              color: _trackPaintColor(
+                translationColor,
+                LyricLineTrack.translation,
+              ),
+              fontSize: translationFontSize,
+              fontWeight: translationWeight,
+              letterSpacing: letterSpace,
+              textAlign: blockTextAlign,
+              maxWidth: maxWidth,
+            );
+            alignedRoman = _alignRomanizationToTranslation(
+              romanText: romanText,
+              translated: translated,
+              translationTp: translationTp,
+            );
+          }
           final subWatch = PerfProbe.beginSubLayout();
           final tp = _obtainSubPainter(
-            text: romanText,
+            text: alignedRoman ?? romanText,
             color: _trackPaintColor(secondaryColor, track),
             fontSize: romanFontSize,
             fontWeight: romanWeight,
@@ -2526,9 +2554,31 @@ class LyricsLinePainter extends CustomPainter {
         } else if (track == LyricLineTrack.romanization &&
             syncLine.romanLyric != null) {
           final romanText = ZhConverter.convert(syncLine.romanLyric!, zhMode);
+          String? alignedRoman;
+          if (activeTracks.contains(LyricLineTrack.translation) &&
+              syncLine.translation != null) {
+            final translated = ZhConverter.convert(syncLine.translation!, zhMode);
+            final translationTp = _obtainSubPainter(
+              text: translated,
+              color: _trackPaintColor(
+                translationColor,
+                LyricLineTrack.translation,
+              ),
+              fontSize: translationFontSize,
+              fontWeight: translationWeight,
+              letterSpacing: letterSpace,
+              textAlign: blockTextAlign,
+              maxWidth: maxWidth,
+            );
+            alignedRoman = _alignRomanizationToTranslation(
+              romanText: romanText,
+              translated: translated,
+              translationTp: translationTp,
+            );
+          }
           final subWatch = PerfProbe.beginSubLayout();
           final tp = _obtainSubPainter(
-            text: romanText,
+            text: alignedRoman ?? romanText,
             color: _trackPaintColor(secondaryColor, track),
             fontSize: romanFontSize,
             fontWeight: romanWeight,
@@ -3197,6 +3247,7 @@ class LyricsLinePainter extends CustomPainter {
     final key = _LineLayoutKey(
       line: line,
       width: sizeWidth,
+      startY: startY,
       config: config,
       fontFamily: fontFamily,
       agent: agent,
@@ -3381,6 +3432,24 @@ class LyricsLinePainter extends CustomPainter {
           },
         );
       } else {
+        // 这个词里有计划断点就完全交给下面的断点分支，否则行尾刚好放不下时
+        // 贪心兜底会先换一次行、断点又换一次，两行之间多出一整行空白
+        var plannedBreak = false;
+        for (var i = 0; i < measured.chars.length; i++) {
+          if (breakPlan.contains(globalCharIndex + i)) {
+            plannedBreak = true;
+            break;
+          }
+        }
+        // 断点是理想位置；断点没覆盖到的超宽词仍然换行，避免横向溢出
+        if (!plannedBreak &&
+            !layoutCursor.firstOnLine &&
+            layoutCursor.x + measured.width > contentRight - 1.0) {
+          layoutCursor.x = padding.left;
+          layoutCursor.y += lineHeight;
+          layoutCursor.firstOnLine = true;
+          layoutCursor.visualLineCount++;
+        }
         int animIndex = 0;
         for (int i = 0; i < measured.chars.length; i++) {
           if (breakPlan.contains(globalCharIndex + i)) {
@@ -3710,6 +3779,147 @@ class LyricsLinePainter extends CustomPainter {
     return tp;
   }
 
+  /// 译文折成多行时，按译文各行的非空白字符数作权重，把读音重新分到同样多的行，
+  /// 避免读音与译文行数错位。条件不满足（译文不足两行、读音自带换行、
+  /// 无法安全拆分）时返回 null，由调用方按原样折行。
+  String? _alignRomanizationToTranslation({
+    required String romanText,
+    required String translated,
+    required TextPainter translationTp,
+  }) {
+    if (romanText.contains('\n') || romanText.contains('\r')) return null;
+    final ranges = <TextRange>[];
+    var cursor = 0;
+    while (cursor < translated.length) {
+      final range = translationTp.getLineBoundary(TextPosition(offset: cursor));
+      if (range.end <= cursor) break;
+      ranges.add(range);
+      cursor = range.end;
+      while (cursor < translated.length &&
+          (translated[cursor] == '\n' || translated[cursor] == '\r')) {
+        cursor++;
+      }
+    }
+    final rowCount = ranges.length;
+    if (rowCount < 2) return null;
+    final weights = <double>[];
+    var totalWeight = 0.0;
+    for (final range in ranges) {
+      final start = range.start.clamp(0, translated.length).toInt();
+      final end = range.end.clamp(0, translated.length).toInt();
+      final count = translated
+          .substring(start, end)
+          .replaceAll(RegExp(r'\s+', unicode: true), '')
+          .runes
+          .length;
+      final weight = count < 1 ? 1.0 : count.toDouble();
+      weights.add(weight);
+      totalWeight += weight;
+    }
+    if (totalWeight <= 0) return null;
+
+    // 有空格时按词分组，词数不够或没有空格时按字形簇边界按权重拆分。
+    final wordRanges = <List<int>>[];
+    int? wordStart;
+    for (var i = 0; i < romanText.length; i++) {
+      if (romanText[i].trim().isEmpty) {
+        if (wordStart != null) {
+          wordRanges.add([wordStart, i]);
+          wordStart = null;
+        }
+      } else {
+        wordStart ??= i;
+      }
+    }
+    if (wordStart != null) wordRanges.add([wordStart, romanText.length]);
+    if (wordRanges.isEmpty) return null;
+
+    if (wordRanges.length >= rowCount) {
+      final rows = <String>[];
+      var wordStartIdx = 0;
+      var accumulated = 0.0;
+      for (var row = 0; row < rowCount - 1; row++) {
+        accumulated += weights[row];
+        final remainingRows = rowCount - row - 1;
+        final target = (wordRanges.length * accumulated / totalWeight)
+            .floor()
+            .clamp(0, wordRanges.length)
+            .toInt();
+        final upper = wordRanges.length - remainingRows;
+        final lower = wordStartIdx + 1 < upper ? wordStartIdx + 1 : upper;
+        final wordEnd = target.clamp(lower, upper).toInt();
+        rows.add(
+          romanText.substring(
+            wordRanges[wordStartIdx][0],
+            wordRanges[wordEnd - 1][1],
+          ),
+        );
+        wordStartIdx = wordEnd;
+      }
+      rows.add(
+        romanText.substring(wordRanges[wordStartIdx][0], wordRanges.last[1]),
+      );
+      return rows.join('\n');
+    }
+
+    final units = <List<int>>[];
+    final unitIsSpace = <bool>[];
+    var offset = 0;
+    for (final cluster in romanText.characters) {
+      units.add([offset, offset + cluster.length]);
+      unitIsSpace.add(cluster.trim().isEmpty);
+      offset += cluster.length;
+    }
+    if (units.length < rowCount) return null;
+    List<int> trimRange(int start, int end) {
+      var s = start;
+      var e = end;
+      while (s < e && unitIsSpace[s]) {
+        s++;
+      }
+      while (e > s && unitIsSpace[e - 1]) {
+        e--;
+      }
+      return [s, e];
+    }
+
+    final rows = <String>[];
+    var start = 0;
+    var accumulated = 0.0;
+    for (var row = 0; row < rowCount - 1; row++) {
+      accumulated += weights[row];
+      final remainingRows = rowCount - row - 1;
+      final maxEnd = units.length - remainingRows;
+      if (start + 1 > maxEnd) return null;
+      final target = units.length * accumulated / totalWeight;
+      int? chosen;
+      var best = double.infinity;
+      for (var end = start + 1; end <= maxEnd; end++) {
+        final trimmed = trimRange(start, end);
+        if (trimmed[1] <= trimmed[0]) continue;
+        final delta = (end - target).abs();
+        if (delta < best) {
+          best = delta;
+          chosen = end;
+        }
+      }
+      if (chosen == null) return null;
+      final trimmed = trimRange(start, chosen);
+      if (trimmed[1] <= trimmed[0]) return null;
+      rows.add(
+        romanText.substring(units[trimmed[0]][0], units[trimmed[1] - 1][1]),
+      );
+      start = chosen;
+    }
+    if (start >= units.length) return null;
+    final trimmed = trimRange(start, units.length);
+    if (trimmed[1] <= trimmed[0]) return null;
+    rows.add(
+      romanText.substring(units[trimmed[0]][0], units[trimmed[1] - 1][1]),
+    );
+    return rows.join('\n');
+  }
+
   /// 翻译/罗马音段落：同样的文本、样式、宽度直接复用上一次的排版结果。
   ///
   /// 副轨文字在一行显示期间不会变，但主行逐字高亮每帧都会重画整行，
@@ -3875,88 +4085,23 @@ class LyricsLinePainter extends CustomPainter {
       final fontWeight = config.discreteFontWeight(config.fontWeight);
       final lineH = fontSize * config.primaryLineHeight();
 
-      // 穷举每个字 + 词间 gap，与 _paintSyncLine 完全一致的换行逻辑
-      final contentRight = padding.left + lineWidth;
-      final layoutCursor = LyricWordLayoutCursor(
-        x: padding.left,
-        y: 0,
-        firstOnLine: true,
-      );
-      final charTp = obtainTextPainter(); // 复用单个 TextPainter 测量字符宽度
-      final family = lyricRenderFontFamily(fontFamily);
-      final charStyle = TextStyle(
-        fontFamily: family,
-        fontFamilyFallback: appFontFamilyFallback(family),
+      // 与绘制共用同一套字位排版（含平衡断行），
+      // 保证量出来的行数就是实际画出去的行数
+      final charLayout = _obtainCharLayout(
+        syncLine: syncLine,
+        sizeWidth: maxWidth,
+        padding: padding,
+        maxWidth: lineWidth,
+        lineHeight: lineH,
         fontSize: fontSize,
         fontWeight: fontWeight,
-        letterSpacing: 0,
-        height: config.primaryLineHeight(),
-        fontVariations: lyricWeightVariations(family, fontWeight.value),
+        zhMode: AppSettings.instance.zhConversionMode,
+        startY: padding.top,
+        hasTranslation: syncLine.translation != null,
+        hasRoman: syncLine.romanLyric != null,
       );
-      final zhMode = AppSettings.instance.zhConversionMode;
-      final convertedChars = <String>[];
-      final charWidths = <double>[];
-      for (final word in syncLine.words) {
-        final wordTotalChars = word.obscene
-            ? word.content.runes.length
-            : word.content.characters.length;
-        if (wordTotalChars == 0) continue;
-        convertedChars.clear();
-        charWidths.clear();
-        var wordWidth = 0.0;
-        void measureChar(String ch) {
-          final converted = ZhConverter.convert(ch, zhMode);
-          final key = '$converted|$fontSize|${fontWeight.value}|$fontFamily';
-          final cached = _measureCache[key];
-          if (cached != null) {
-            convertedChars.add(converted);
-            charWidths.add(cached);
-            wordWidth += cached;
-            return;
-          }
-          charTp.text = TextSpan(text: converted, style: charStyle);
-          charTp.layout();
-          final width = charTp.width;
-          convertedChars.add(converted);
-          charWidths.add(width);
-          wordWidth += width;
-          _measureCache[key] = width;
-          if (_measureCache.length > _maxMeasureCacheSize) {
-            _measureCache.remove(_measureCache.keys.first);
-          }
-        }
-
-        if (word.obscene) {
-          final charCount = word.content.runes.length;
-          for (var i = 0; i < charCount; i++) {
-            measureChar('_');
-          }
-        } else {
-          for (final ch in word.content.characters) {
-            measureChar(ch);
-          }
-        }
-        if (!layoutCursor.firstOnLine &&
-            layoutCursor.x + wordWidth > contentRight - 1.0) {
-          layoutCursor.x = padding.left;
-          layoutCursor.y += lineH;
-          layoutCursor.firstOnLine = true;
-          layoutCursor.visualLineCount++;
-        }
-        layoutTimedWordChars(
-          chars: convertedChars,
-          widths: charWidths,
-          contentLeft: padding.left,
-          contentRight: contentRight,
-          lineHeight: lineH,
-          cursor: layoutCursor,
-        );
-        layoutCursor.x += fontSize * 0.12;
-      }
-      recycleTextPainter(charTp);
-      final visualLines = layoutCursor.visualLineCount;
-
-      final double mainHeight = visualLines * lineH;
+      // 主行高度从 padding.top 起算，扣掉顶部内边距即纯文本高度
+      final double mainHeight = charLayout.endY - padding.top;
       double height = padding.vertical + mainHeight;
 
       final activeTracks = _activeLineTracks(
@@ -3981,6 +4126,35 @@ class LyricsLinePainter extends CustomPainter {
         final romanWeight = config.discreteFontWeight(
           (config.fontWeight - 100).clamp(100, 900),
         );
+        final zhMode = AppSettings.instance.zhConversionMode;
+        final translatedText = syncLine.translation != null
+            ? ZhConverter.convert(syncLine.translation!, zhMode)
+            : null;
+        final romanSourceText = syncLine.romanLyric != null
+            ? ZhConverter.convert(syncLine.romanLyric!, zhMode)
+            : null;
+        final subLetterSpace = config.letterSpacing(fontSize: fontSize);
+        // 与绘制一致：译文折成多行时读音按译文行权重重排，量高度要用同一份文本
+        String? alignedRoman;
+        if (activeTracks.contains(LyricLineTrack.translation) &&
+            translatedText != null &&
+            romanSourceText != null) {
+          final tTp = _buildTextPainter(
+            translatedText,
+            playerThemeForeground(scheme, enabled: useMaterialYouColor),
+            translationFontSize,
+            translationWeight,
+            subLetterSpace,
+            isTranslation: true,
+          );
+          tTp.layout(minWidth: lineWidth, maxWidth: lineWidth);
+          alignedRoman = _alignRomanizationToTranslation(
+            romanText: romanSourceText,
+            translated: translatedText,
+            translationTp: tTp,
+          );
+          recycleTextPainter(tTp);
+        }
 
         // pre-original tracks: positioned BEFORE main text
         for (final track in preTracks) {
@@ -3988,11 +4162,11 @@ class LyricsLinePainter extends CustomPainter {
           if (track == LyricLineTrack.translation &&
               syncLine.translation != null) {
             final tTp = _buildTextPainter(
-              syncLine.translation!,
+              translatedText!,
               playerThemeForeground(scheme, enabled: useMaterialYouColor),
               translationFontSize,
               translationWeight,
-              config.letterSpacing(fontSize: translationFontSize),
+              subLetterSpace,
               isTranslation: true,
             );
             tTp.layout(maxWidth: lineWidth);
@@ -4001,11 +4175,11 @@ class LyricsLinePainter extends CustomPainter {
           } else if (track == LyricLineTrack.romanization &&
               syncLine.romanLyric != null) {
             final rTp = _buildTextPainter(
-              syncLine.romanLyric!,
+              alignedRoman ?? romanSourceText!,
               playerThemeForeground(scheme, enabled: useMaterialYouColor),
               romanFontSize,
               romanWeight,
-              config.letterSpacing(fontSize: romanFontSize),
+              subLetterSpace,
               isTranslation: true,
             );
             rTp.layout(maxWidth: lineWidth);
@@ -4024,11 +4198,11 @@ class LyricsLinePainter extends CustomPainter {
             if (track == LyricLineTrack.translation &&
                 syncLine.translation != null) {
               final tTp = _buildTextPainter(
-                syncLine.translation!,
+                translatedText!,
                 playerThemeForeground(scheme, enabled: useMaterialYouColor),
                 translationFontSize,
                 translationWeight,
-                config.letterSpacing(fontSize: translationFontSize),
+                subLetterSpace,
                 isTranslation: true,
               );
               tTp.layout(maxWidth: lineWidth);
@@ -4037,11 +4211,11 @@ class LyricsLinePainter extends CustomPainter {
             } else if (track == LyricLineTrack.romanization &&
                 syncLine.romanLyric != null) {
               final rTp = _buildTextPainter(
-                syncLine.romanLyric!,
+                alignedRoman ?? romanSourceText!,
                 playerThemeForeground(scheme, enabled: useMaterialYouColor),
                 romanFontSize,
                 romanWeight,
-                config.letterSpacing(fontSize: romanFontSize),
+                subLetterSpace,
                 isTranslation: true,
               );
               rTp.layout(maxWidth: lineWidth);
