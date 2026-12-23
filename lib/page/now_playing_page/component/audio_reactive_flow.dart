@@ -1,6 +1,11 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+
+/// 紧急回退：设为 1 时回到纯能量上升沿检测，不做低音主导门控和中值确认。
+bool get useLegacyBeatGate =>
+    Platform.environment['PURE_MUSIC_EXPERIMENT_BEAT_GATE_LEGACY'] == '1';
 
 @immutable
 final class AudioReactiveFlowResponse {
@@ -134,6 +139,23 @@ double audioReactiveFlowBeatEnergy(AudioReactiveFlowResponse response) {
   return math.pow(_unit(weighted), 0.62).toDouble();
 }
 
+/// 低音相对中高频的功率优势（dB 映射到 0–1），中频人声占主导时为 0。
+double audioReactiveFlowBeatDominance(double low, double reference) {
+  final l = _unit(low);
+  final r = _unit(reference);
+  if (l <= 0) return 0;
+  if (r <= 0) return 1;
+  if (l <= r) return 0;
+  final db = 20 * math.log(l / r) / math.ln10;
+  final t = (db / 8.0).clamp(0.0, 1.0);
+  return t * t * (3 - 2 * t);
+}
+
+/// 中高频上升沿被当作鼓点前要打掉的折扣：低音越主导，折扣越小。
+double audioReactiveFlowBeatRejection(double dominance) {
+  return 0.7 - _unit(dominance) * 0.35;
+}
+
 double audioReactiveFlowMotionSpeedTarget({
   required double energy,
   required double beat,
@@ -263,10 +285,15 @@ final class _BeatTracker {
 
   double _time = 0;
   double _baseline = 0;
+  double _referenceBaseline = 0;
   double _risePeak = 0;
   double _previousRise = 0;
   double _lastEnergy = 0;
+  double _lastReference = 0;
   double _lastBeatAt = double.negativeInfinity;
+  final List<double> _riseHistory = List<double>.filled(3, 0);
+  int _riseHistoryWrite = 0;
+  int _riseHistoryCount = 0;
   bool _started = false;
   bool _skipNextBeat = false;
 
@@ -289,7 +316,9 @@ final class _BeatTracker {
     final mid = _unit(incoming.mid);
     final high = _unit(incoming.high);
     final energy = low * .65 + mid * .30 + high * .05;
+    final reference = mid * .80 + high * .20;
     _lastEnergy = energy;
+    _lastReference = reference;
     if (!_started) {
       // 首帧只记录当前电平，不产生鼓点：进页面不抽。
       _started = true;
@@ -297,43 +326,91 @@ final class _BeatTracker {
       _mid.seed(mid);
       _high.seed(high);
       _baseline = energy;
+      _referenceBaseline = reference;
       _previousRise = 0;
       _skipNextBeat = false;
+      _resetRiseHistory();
       return;
     }
     _low.update(low, dtSeconds);
     _mid.update(mid, dtSeconds);
     _high.update(high, dtSeconds);
 
+    final dominance = audioReactiveFlowBeatDominance(low, reference);
+    final rejection = audioReactiveFlowBeatRejection(dominance);
     final rise = math.max(0.0, energy - _baseline);
+    final referenceRise = math.max(0.0, reference - _referenceBaseline);
+    final gatedRise = useLegacyBeatGate
+        ? rise
+        : math.max(0.0, rise - referenceRise * rejection);
     final scale = math.max(_risePeak, _minScale);
     final threshold = math.max(_minRise, scale * _riseRatio);
-    final rising = rise > _previousRise + _riseEpsilon;
-    if (!_skipNextBeat &&
+    final rising = gatedRise > _previousRise + _riseEpsilon;
+    final triggered =
+        !_skipNextBeat &&
         rising &&
-        rise >= threshold &&
-        energy >= _absoluteGate &&
-        _time - _lastBeatAt >= _refractorySeconds) {
-      final normalized = (rise / scale).clamp(0.0, 1.0).toDouble();
-      final strength = math
+        gatedRise >= threshold &&
+        energy >= _absoluteGate;
+    var strength = 0.0;
+    var immediate = false;
+    if (triggered) {
+      final normalized = (gatedRise / scale).clamp(0.0, 1.0).toDouble();
+      strength = math
           .pow(normalized, _strengthCurve)
           .clamp(_minStrength, 1.0)
           .toDouble();
+      immediate = !useLegacyBeatGate && dominance >= .72 && normalized >= .32;
+    }
+    final confirmed = useLegacyBeatGate
+        ? strength
+        : _confirmRise(strength, immediate: immediate);
+    if (confirmed > 0 &&
+        !_skipNextBeat &&
+        _time - _lastBeatAt >= _refractorySeconds) {
       // 用上一帧时间，脉冲在触发这一帧就能被看到，不用等下一帧。
-      _beats.add(_Beat(_time - dtSeconds, strength));
+      _beats.add(_Beat(_time - dtSeconds, confirmed));
       _lastBeatAt = _time;
     }
     _skipNextBeat = false;
-    _previousRise = rise;
-    _risePeak = rise > _risePeak
-        ? rise
+    _previousRise = gatedRise;
+    _risePeak = gatedRise > _risePeak
+        ? gatedRise
         : _risePeak * math.exp(-dtSeconds / _risePeakTauSeconds);
     final baselineTau = energy > _baseline
         ? _baselineRiseTauSeconds
         : _baselineFallTauSeconds;
-    _baseline +=
-        (energy - _baseline) * (1 - math.exp(-dtSeconds / baselineTau));
+    final step = 1 - math.exp(-dtSeconds / baselineTau);
+    _baseline += (energy - _baseline) * step;
+    _referenceBaseline += (reference - _referenceBaseline) * step;
     _beats.removeWhere((beat) => _time - beat.time > _pulseLifeSeconds);
+  }
+
+  /// 三帧中值确认：孤立一帧的人声/齿音尖峰会被中值抹掉。
+  double _confirmRise(double value, {required bool immediate}) {
+    _riseHistory[_riseHistoryWrite] = value;
+    _riseHistoryWrite = (_riseHistoryWrite + 1) % _riseHistory.length;
+    _riseHistoryCount = math.min(_riseHistory.length, _riseHistoryCount + 1);
+    if (immediate) return value;
+    if (_riseHistoryCount == 1) return 0.0;
+    if (_riseHistoryCount == 2) {
+      return math.min(_riseHistory[0], _riseHistory[1]);
+    }
+    final a = _riseHistory[0];
+    final b = _riseHistory[1];
+    final c = _riseHistory[2];
+    return a +
+        b +
+        c -
+        math.min(a, math.min(b, c)) -
+        math.max(a, math.max(b, c));
+  }
+
+  void _resetRiseHistory() {
+    for (var i = 0; i < _riseHistory.length; i++) {
+      _riseHistory[i] = 0;
+    }
+    _riseHistoryWrite = 0;
+    _riseHistoryCount = 0;
   }
 
   /// 恢复时推进节拍脉冲的年龄，但不推进暂停期间的音频电平与基准线。
@@ -345,6 +422,7 @@ final class _BeatTracker {
     }
     _lastBeatAt = double.negativeInfinity;
     _previousRise = 0;
+    _resetRiseHistory();
     _skipNextBeat = true;
   }
 
@@ -352,19 +430,25 @@ final class _BeatTracker {
   void resetForTrackChange() {
     _beats.clear();
     _baseline = _lastEnergy;
+    _referenceBaseline = _lastReference;
     _risePeak = 0;
     _previousRise = 0;
     _lastBeatAt = double.negativeInfinity;
+    _resetRiseHistory();
     _skipNextBeat = true;
   }
 
   void reset() {
     _time = 0;
     _baseline = 0;
+    _referenceBaseline = 0;
     _risePeak = 0;
     _previousRise = 0;
+    _lastEnergy = 0;
+    _lastReference = 0;
     _lastBeatAt = double.negativeInfinity;
     _beats.clear();
+    _resetRiseHistory();
     _low.reset();
     _mid.reset();
     _high.reset();
