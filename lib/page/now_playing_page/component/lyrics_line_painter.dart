@@ -421,12 +421,16 @@ bool _isLatinLetter(String grapheme) {
   final rune = grapheme.runes.first;
   return (rune >= 0x41 && rune <= 0x5A) ||
       (rune >= 0x61 && rune <= 0x7A) ||
-      (rune >= 0xC0 && rune <= 0x024F);
+      (rune >= 0xC0 && rune <= 0x024F) ||
+      (rune >= 0xFB00 && rune <= 0xFB06);
 }
 
 bool _continuesLatinWord(String grapheme) {
   return grapheme == "'" || grapheme == '’' || grapheme == '-';
 }
+
+/// 按字素簇计数，emoji、组合音标和连字都只算一个扫光单位。
+int lyricGraphemeCount(String content) => content.characters.length;
 
 /// 汉字、假名、谚文各算一个演唱单位，连续拉丁字母算一个。
 int lyricSungUnitCount(String content) {
@@ -2706,7 +2710,10 @@ class LyricsLinePainter extends CustomPainter {
             final char = ZhConverter.convert(
               word.obscene
                   ? String.fromCharCodes(
-                      Iterable.generate(word.content.runes.length, (_) => 0x5F),
+                      Iterable.generate(
+                        lyricGraphemeCount(word.content),
+                        (_) => 0x5F,
+                      ),
                     )
                   : word.content,
               zhMode,
@@ -2754,7 +2761,7 @@ class LyricsLinePainter extends CustomPainter {
                 syncLine.bgWords[i].obscene
                     ? String.fromCharCodes(
                         Iterable.generate(
-                          syncLine.bgWords[i].content.runes.length,
+                          lyricGraphemeCount(syncLine.bgWords[i].content),
                           (_) => 0x5F,
                         ),
                       )
@@ -2785,7 +2792,7 @@ class LyricsLinePainter extends CustomPainter {
                 syncLine.bgWords[i].obscene
                     ? String.fromCharCodes(
                         Iterable.generate(
-                          syncLine.bgWords[i].content.runes.length,
+                          lyricGraphemeCount(syncLine.bgWords[i].content),
                           (_) => 0x5F,
                         ),
                       )
@@ -3316,9 +3323,7 @@ class LyricsLinePainter extends CustomPainter {
     for (int wordIndex = 0; wordIndex < syncLine.words.length; wordIndex++) {
       final word = syncLine.words[wordIndex];
       final isObscene = word.obscene;
-      final totalChars = isObscene
-          ? word.content.runes.length
-          : word.content.characters.length;
+      final totalChars = lyricGraphemeCount(word.content);
       wordTotalChars[wordIndex] = totalChars;
       if (totalChars == 0) {
         measuredWords.add(const _MeasuredWord.empty());
