@@ -73,6 +73,34 @@ double lyricBackgroundExitElapsedMs(double visibility) {
   return (lo + hi) / 2;
 }
 
+/// 离开组的行要按自己的表退完才摘，否则下一次组更新就把 400ms 收成几十毫秒。
+bool lyricBackgroundExitStillDeparting({
+  required double exitElapsedMs,
+  bool inGroup = false,
+}) {
+  return inGroup ||
+      exitElapsedMs < lyricBackgroundVocalExitDuration.inMilliseconds;
+}
+
+/// 退场时先把高亮补到句末再交给淡出；authored 时间（TTML）本来不吃尾补齐，这里单独开口子。
+/// 补齐窗口沿用尾加速那套：离句末还早的行不动，免得整段甩过去。
+double lyricExitFillTimeMs({
+  required double currentTimeMs,
+  required double lastWordEndMs,
+  required double exitVisibility,
+  bool usesAuthoredTiming = false,
+}) {
+  if (!usesAuthoredTiming || exitVisibility >= 0.999) return currentTimeMs;
+  if (lastWordEndMs <= currentTimeMs) return currentTimeMs;
+  final fillMs = lyricHighlightTimeMs(
+    currentTimeMs: currentTimeMs,
+    lineStartMs: 0,
+    lastWordEndMs: lastWordEndMs,
+    deadlineMs: lastWordEndMs + lyricHighlightFinishLeadMs,
+  );
+  return fillMs < lastWordEndMs ? fillMs : lastWordEndMs;
+}
+
 double lyricBackgroundHeightFactor({
   required double currentTimeMs,
   required double startMs,
@@ -3745,6 +3773,13 @@ class LyricsLinePainter extends CustomPainter {
     final lastWordEnd =
         (lastWord.start.inMilliseconds + lastWord.length.inMilliseconds)
             .toDouble();
+    final exitFillMs = lyricExitFillTimeMs(
+      currentTimeMs: currentMs,
+      lastWordEndMs: lastWordEnd,
+      exitVisibility: backgroundVocalVisibilityListenable?.value ?? 1.0,
+      usesAuthoredTiming: params.usesAuthoredTiming,
+    );
+    if (exitFillMs > currentMs) return exitFillMs;
     final deadlineMs = accelerateTailHighlight
         ? lastWordEnd + lyricHighlightFinishLeadMs
         : highlightDeadlineMs;

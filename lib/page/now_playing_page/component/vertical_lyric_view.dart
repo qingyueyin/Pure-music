@@ -688,7 +688,6 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   final Map<int, int> _backgroundExitStartedMs = {};
   final Stopwatch _backgroundExitClock = Stopwatch();
   late final AnimationController _backgroundVocalExitController;
-  int _backgroundVocalExitGeneration = 0;
   int _pendingScrollRetries = 0;
   static const int _maxPendingScrollRetries = 90;
   LyricViewportRange _viewportRange = const LyricViewportRange(
@@ -1440,30 +1439,49 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       return;
     }
     if (_backgroundVocalExitController.isAnimating) return;
-    final lines = Set<int>.of(_departingBackgroundVocalLines);
-    final generation = ++_backgroundVocalExitGeneration;
+    var driveMs = 0.0;
+    for (final index in _departingBackgroundVocalLines) {
+      // 还在组里的行已经钉在 0，不用再为它出帧。
+      if (_parallelGroupLines.contains(index)) continue;
+      final remaining = _backgroundExitRemainingMs(index);
+      if (remaining > driveMs) driveMs = remaining;
+    }
+    if (driveMs <= 0) return;
     _backgroundVocalExitController.value = 0;
     _backgroundVocalExitController
         .animateTo(
           1.0,
-          duration: lyricBackgroundVocalExitDuration,
+          duration: Duration(microseconds: (driveMs * 1000).round()),
           curve: Curves.linear,
         )
         .whenCompleteOrCancel(() {
-          if (_disposed ||
-              !mounted ||
-              generation != _backgroundVocalExitGeneration ||
-              !setEquals(lines, _departingBackgroundVocalLines)) {
-            return;
-          }
+          if (_disposed || !mounted) return;
+          _updateBackgroundExitValues();
           setState(() {
             _finishDepartingBackgroundVocal();
           });
+          // 退场期间又有行进来时接着把剩余的帧推完，别停在半路。
+          _collapseDepartingBackgroundVocal();
         });
   }
 
+  double _backgroundExitElapsedMs(int index) {
+    final startMs = _backgroundExitStartedMs[index];
+    // 没有起始时间说明它入队时就已经是 0 高度，按已退完处理。
+    if (startMs == null) {
+      return lyricBackgroundVocalExitDuration.inMilliseconds.toDouble();
+    }
+    return (_backgroundExitClock.elapsedMilliseconds - startMs).toDouble();
+  }
+
+  double _backgroundExitRemainingMs(int index) {
+    final remaining =
+        lyricBackgroundVocalExitDuration.inMilliseconds -
+        _backgroundExitElapsedMs(index);
+    return remaining <= 0 ? 0 : remaining;
+  }
+
   void _discardDepartingBackgroundVocal() {
-    _backgroundVocalExitGeneration++;
     _backgroundVocalExitController.stop();
     for (final value in _backgroundExitValues.values) {
       value.dispose();
@@ -1477,20 +1495,26 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   }
 
   void _finishDepartingBackgroundVocal() {
-    final keep = _departingBackgroundVocalLines.intersection(
-      _parallelGroupLines,
-    );
+    final keep = _departingBackgroundVocalLines
+        .where(
+          (index) =>
+              _parallelGroupLines.contains(index) ||
+              _backgroundExitRemainingMs(index) > 0,
+        )
+        .toSet();
     if (keep.isEmpty) {
       _discardDepartingBackgroundVocal();
       return;
     }
     for (final index in _backgroundExitValues.keys.toList()) {
-      if (keep.contains(index)) {
-        _backgroundExitValues[index]!.value = 0;
-        continue;
-      }
+      if (keep.contains(index)) continue;
       _backgroundExitValues.remove(index)!.dispose();
       _backgroundExitStartedMs.remove(index);
+    }
+    for (final index in keep) {
+      // 已经退完但仍留在组里的行钉在 0，否则会被重新算出满高度。
+      if (!_parallelGroupLines.contains(index)) continue;
+      _backgroundExitValues[index]?.value = 0;
     }
     _departingBackgroundVocalLines
       ..clear()
@@ -1518,7 +1542,6 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
   }
 
   void _prepareBackgroundExitValues(Set<int> next) {
-    _backgroundVocalExitGeneration++;
     _backgroundVocalExitController.stop();
     final previousNow = _backgroundExitClock.isRunning
         ? _backgroundExitClock.elapsedMilliseconds
@@ -3138,7 +3161,12 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     final nextDepartingBackgroundVocalLines = resetVoiceLayout
         ? <int>{}
         : <int>{
-            ..._departingBackgroundVocalLines.where(nextGroupLines.contains),
+            ..._departingBackgroundVocalLines.where(
+              (index) => lyricBackgroundExitStillDeparting(
+                exitElapsedMs: _backgroundExitElapsedMs(index),
+                inGroup: nextGroupLines.contains(index),
+              ),
+            ),
             ...leftGroupBg,
             ...crowdedBg,
           };
