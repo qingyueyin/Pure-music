@@ -76,6 +76,7 @@ class LyricsLineWidget extends StatefulWidget {
     this.lineOffsetY = 0.0,
     this.lineOffsetProgressListenable,
     this.staggerDelay = Duration.zero,
+    this.lineGapSeconds = 0.0,
     this.jumpTriggerId = 0,
     this.jumpDeltaY = 0.0,
     this.isUserScrolling = false,
@@ -104,6 +105,7 @@ class LyricsLineWidget extends StatefulWidget {
   final double lineOffsetY;
   final ValueListenable<double>? lineOffsetProgressListenable;
   final Duration staggerDelay;
+  final double lineGapSeconds;
   final int jumpTriggerId;
   final double jumpDeltaY;
   final bool isUserScrolling;
@@ -419,8 +421,11 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
   }
 
   SpringSimulation _lineSpring(double from, double to) {
+    final spring = useLegacyLyricTiming
+        ? lyricLineSwitchSpring
+        : lyricSpringForGap(widget.lineGapSeconds);
     return SpringSimulation(
-      lyricLineSwitchSpring,
+      spring,
       from,
       to,
       0,
@@ -1367,6 +1372,7 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
       generation: widget.jumpTriggerId,
       shiftY: widget.jumpDeltaY,
       delay: widget.staggerDelay,
+      gapSeconds: widget.lineGapSeconds,
       child: inner,
     );
 

@@ -2656,6 +2656,23 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     }
   }
 
+  double _lineGapSecondsFor(int lineIndex) {
+    final lines = widget.lyric.lines;
+    if (lineIndex <= 0 || lineIndex >= lines.length) return 0.0;
+    var previousIndex = lineIndex - 1;
+    while (previousIndex >= 0 && _isLineBlankFiltered(lines[previousIndex])) {
+      previousIndex--;
+    }
+    if (previousIndex < 0) return 0.0;
+    final current = lines[lineIndex];
+    final previous = lines[previousIndex];
+    return lyricGapSecondsForLine(
+      lineStart: current.start,
+      previousStart: previous.start,
+      previousLength: previous.length,
+    );
+  }
+
   /// 判断一行是否已被 blankMetadataLines 清空（不需要渲染）
   bool _isLineBlankFiltered(LyricLine line) {
     if (line is SyncLyricLine) {
@@ -3436,6 +3453,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
                             accelerateTailHighlight:
                                 i == _tailHighlightCatchUpLine,
                             staggerDelay: staggerDelay,
+                            lineGapSeconds: _lineGapSecondsFor(i),
                             jumpTriggerId: _jumpTriggerId,
                             jumpDeltaY: _jumpDeltaY,
                             isUserScrolling: userIsDragging,

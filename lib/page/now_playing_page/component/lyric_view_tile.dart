@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:pure_music/core/enums.dart';
 import 'package:pure_music/core/window_render_gate.dart';
 import 'package:pure_music/core/theme.dart';
+import 'package:pure_music/page/now_playing_page/component/lyric_stagger_motion.dart';
 import 'package:pure_music/lyric/lyric_manual_offset.dart';
 import 'package:pure_music/lyric/lrc.dart';
 import 'package:pure_music/lyric/lyric.dart';
@@ -81,9 +82,20 @@ double _dotExitProgress(
   double exitEnd,
 ) {
   if (progress >= exitEnd) return 1.0;
-  final start = exitEnd - exitFraction * (staggerIndex + 1) / 3;
+  if (useLegacyLyricTiming) {
+    final start = exitEnd - exitFraction * (staggerIndex + 1) / 3;
+    if (progress <= start) return 0.0;
+    return ((progress - start) / (exitFraction / 3)).clamp(0.0, 1.0);
+  }
+  final start = lyricInstrumentalDotExitStart(
+    staggerIndex,
+    exitFraction,
+    exitEnd,
+  );
   if (progress <= start) return 0.0;
-  return ((progress - start) / (exitFraction / 3)).clamp(0.0, 1.0);
+  final window = exitEnd - start;
+  if (window <= 0) return 1.0;
+  return ((progress - start) / window).clamp(0.0, 1.0);
 }
 
 /// 出场按点亮的反向逐个熄灭：dot3 先走、dot1 最后走。
