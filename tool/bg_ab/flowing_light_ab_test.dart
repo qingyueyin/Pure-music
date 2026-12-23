@@ -6,8 +6,8 @@
 //   flutter test tool/bg_ab/flowing_light_ab_test.dart
 //
 // 产物（默认 build/bg-ab/，可用 BG_AB_OUT 覆盖）：
-//   before-<viewport>-<dpr>.png     FlowingLightTuning.legacy（256 / 1÷8 / 15fps）
-//   after-<viewport>-<dpr>.png      FlowingLightTuning.current（512 / 1÷4 / 30fps）
+//   before-<viewport>-<dpr>.png     FlowingLightTuning.legacy（256 / 1÷8 / 66ms≈13fps）
+//   after-<viewport>-<dpr>.png      FlowingLightTuning.current（512 / 1÷4 / 33ms≈32fps）
 //   structure-<viewport>-<dpr>.png  after 再把主层模糊降到 0.45（柔性层不动），
 //                                   看封面结构进主层之后的样子（含三层边界的可见度）
 //   edges-<viewport>-<dpr>.png      structure 再开 coverViewportEdges，
