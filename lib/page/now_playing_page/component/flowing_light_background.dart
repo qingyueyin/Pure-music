@@ -7,11 +7,54 @@ import 'package:flutter/material.dart';
 import 'package:pure_music/page/now_playing_page/component/audio_reactive_flow.dart';
 import 'package:pure_music/page/now_playing_page/component/now_playing_background_inputs.dart';
 
-const _kDecodeSize = 256;
+/// 流光背景的纹理与出帧参数。
+///
+/// 集中成一个不可变对象，是因为离屏 A/B 必须在同一份代码上跑新旧两套参数：
+/// 只换这个对象，预设、取景、预模糊和出帧频率就一起换，不会出现「只改了其中一半」。
+@immutable
+class FlowingLightTuning {
+  const FlowingLightTuning({
+    this.decodeSize = 512,
+    this.downsampleLow = 4.0,
+    this.downsampleHigh = 6.0,
+    this.frameInterval = const Duration(milliseconds: 33),
+    this.primaryBlurScale = 1.0,
+    this.softBlurScale = 1.0,
+  });
+
+  /// 2026-10 到 2026-12 在用的参数，留作 A/B 的 before 侧。
+  static const legacy = FlowingLightTuning(
+    decodeSize: 256,
+    downsampleLow: 8.0,
+    downsampleHigh: 12.0,
+    frameInterval: Duration(milliseconds: 66),
+  );
+
+  /// 2026-12-24 起的参数：封面解码 512、取景 1/4（高 dpi 1/6）、30fps。
+  static const current = FlowingLightTuning();
+
+  /// 封面解码后的最长边像素。
+  final int decodeSize;
+
+  /// 常规 dpi 下视口除以多少取景；越小取景越大、预模糊越轻。
+  final double downsampleLow;
+
+  /// 高 dpi 下的取景除数。
+  final double downsampleHigh;
+
+  /// 流光重绘的固定间隔。
+  final Duration frameInterval;
+
+  /// 主层预模糊 sigma 的倍率。1.0 沿用现有公式；小于 1 让封面轮廓进主层。
+  final double primaryBlurScale;
+
+  /// 两个柔性层（副层、光层）预模糊 sigma 的倍率。
+  /// 和主层分开，是因为降主层模糊、保持柔性层模糊，才不会看出三层重影。
+  final double softBlurScale;
+}
+
 const _kGaussianShaderAssetPath = 'assets/shaders/pulse_gaussian.frag';
 const _kOverscan = 1.3;
-const _kDownsampleLow = 8.0;
-const _kDownsampleHigh = 12.0;
 const _kHighDpiThreshold = 2.625;
 const _kMinCropLongest = 128.0;
 const _kBlurChromaBoost = 1.16;
@@ -19,7 +62,6 @@ const _kDarkNeutralBackground = Color(0xFF171717);
 const _kLightNeutralBackground = Color(0xFFF0F0F0);
 const _kArtworkTransitionDuration = Duration(milliseconds: 300);
 const _kPlaybackSpeedTransitionDuration = Duration(milliseconds: 650);
-const _kFrameInterval = Duration(milliseconds: 66);
 
 const _kCoverPeriod1 = 75.0;
 const _kCoverPeriod2 = 55.0;
@@ -46,11 +88,15 @@ const _kLightScaleMul = 0.50;
 const _kSoftLayerBrightness = 0.90;
 const _kSecondaryOrbit = 0.48;
 
-Size _flowingLightCropSize(Size viewport, double devicePixelRatio) {
+Size _flowingLightCropSize(
+  Size viewport,
+  double devicePixelRatio, [
+  FlowingLightTuning tuning = FlowingLightTuning.current,
+]) {
   if (viewport.isEmpty) return Size.zero;
   final downsample = devicePixelRatio >= _kHighDpiThreshold
-      ? _kDownsampleHigh
-      : _kDownsampleLow;
+      ? tuning.downsampleHigh
+      : tuning.downsampleLow;
   var width = viewport.width / downsample;
   var height = viewport.height / downsample;
   final longest = max(width, height);
@@ -73,19 +119,68 @@ Size _flowingLightOverscanSize(Size cropSize) {
   );
 }
 
-/// 按画布尺寸换算预模糊 sigma，复现旧版「6px 预模糊 + 运行时整屏模糊」的合成效果。
+/// 给定视口，返回取景、过扫尺寸、两档 sigma 和主层每纹素的屏幕像素。
+/// 离屏 A/B 和性能报告都调这里，不要在别处重算一套公式。
 @visibleForTesting
-({double primary, double soft}) flowingLightPrefilterSigmas(Size overscanSize) {
+({
+  Size crop,
+  Size overscan,
+  double primarySigma,
+  double softSigma,
+  double screenPixelsPerTexel,
+  ({int width, int height}) primaryTexture,
+  ({int width, int height}) softTexture,
+})
+flowingLightTextureFootprint(
+  Size viewport,
+  double devicePixelRatio, [
+  FlowingLightTuning tuning = FlowingLightTuning.current,
+]) {
+  final crop = _flowingLightCropSize(viewport, devicePixelRatio, tuning);
+  final overscan = _flowingLightOverscanSize(crop);
+  final sigmas = flowingLightPrefilterSigmas(overscan, tuning);
+  // 封面按 targetWidth/Height 等比解码，最长边就是 decodeSize；主层缩放取 _kPrimaryLayerScale。
+  final screenPixelsPerTexel =
+      max(viewport.width, viewport.height) /
+      tuning.decodeSize *
+      _kPrimaryLayerScale *
+      _kOverscan;
+  // 柔性层先把封面缩一半再预模糊（_downscaleCover），两张纹理都带 padding 透明边。
+  final primarySide = tuning.decodeSize + _kPrefilterPadding * 2;
+  final softSide = (tuning.decodeSize ~/ 2) + _kPrefilterPadding * 2;
+  return (
+    crop: crop,
+    overscan: overscan,
+    primarySigma: sigmas.primary,
+    softSigma: sigmas.soft,
+    screenPixelsPerTexel: screenPixelsPerTexel,
+    primaryTexture: (width: primarySide, height: primarySide),
+    softTexture: (width: softSide, height: softSide),
+  );
+}
+
+/// 按画布尺寸换算预模糊 sigma，复现旧版「6px 预模糊 + 运行时整屏模糊」的合成效果。
+///
+/// 返回值是纹理空间的 sigma（单位：封面纹素），换算到屏幕要乘上绘制时每个纹素的屏幕尺寸，
+/// 所以解码尺寸和取景除数必须一起改，只改一个会让屏幕上的模糊半径线性跑偏。
+@visibleForTesting
+({double primary, double soft}) flowingLightPrefilterSigmas(
+  Size overscanSize, [
+  FlowingLightTuning tuning = FlowingLightTuning.current,
+]) {
   if (overscanSize.isEmpty) {
     return (primary: _kReferencePrimarySigma, soft: _kReferenceSoftSigma);
   }
   final runtimeCanvas = (overscanSize.shortestSide * 0.10).clamp(8.0, 16.0);
   final coverScale =
-      max(overscanSize.width, overscanSize.height) * _kOverscan / _kDecodeSize;
+      max(overscanSize.width, overscanSize.height) *
+      _kOverscan /
+      tuning.decodeSize;
   final runtimeTexture = runtimeCanvas / max(coverScale, 0.0001);
   return (
-    primary: sqrt(36 + runtimeTexture * runtimeTexture),
-    soft: sqrt(9 + runtimeTexture * runtimeTexture),
+    primary:
+        sqrt(36 + runtimeTexture * runtimeTexture) * tuning.primaryBlurScale,
+    soft: sqrt(9 + runtimeTexture * runtimeTexture) * tuning.softBlurScale,
   );
 }
 
@@ -174,7 +269,20 @@ class _CoverTextures {
 class FlowingLightBackground extends StatefulWidget {
   final NowPlayingBackgroundInputs inputs;
 
-  const FlowingLightBackground({super.key, required this.inputs});
+  /// 纹理与出帧参数，默认用现行配置。
+  final FlowingLightTuning tuning;
+
+  /// 离屏 A/B 用：固定运动时间，让两套参数渲染的旋转角一模一样。
+  /// 正常运行保持 null，时间来自重绘时钟。
+  @visibleForTesting
+  final double? debugMotionTime;
+
+  const FlowingLightBackground({
+    super.key,
+    required this.inputs,
+    this.tuning = FlowingLightTuning.current,
+    this.debugMotionTime,
+  });
 
   static Future<void> precache() => _FlowingLightBackgroundState.precache();
 
@@ -487,8 +595,11 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
       ..reset()
       ..start();
     _lastTickElapsed = Duration.zero;
-    // 按 15fps 出帧，避免空闲帧跟着屏幕刷新率空转。
-    _paintTimer = Timer.periodic(_kFrameInterval, (_) => _onPaintTick());
+    // 按固定间隔出帧，避免空闲帧跟着屏幕刷新率空转。
+    _paintTimer = Timer.periodic(
+      widget.tuning.frameInterval,
+      (_) => _onPaintTick(),
+    );
   }
 
   void _stopPaintTimer() {
@@ -565,8 +676,8 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     try {
       codec = await ui.instantiateImageCodec(
         bytes,
-        targetWidth: _kDecodeSize,
-        targetHeight: _kDecodeSize,
+        targetWidth: widget.tuning.decodeSize,
+        targetHeight: widget.tuning.decodeSize,
       );
       final frame = await codec.getNextFrame();
       image = frame.image;
@@ -585,7 +696,10 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
       // 把模糊烤进封面纹理，运行时不再对整屏做高斯。
       final source = image;
       image = null;
-      final sigmas = flowingLightPrefilterSigmas(_overscanSize ?? Size.zero);
+      final sigmas = flowingLightPrefilterSigmas(
+        _overscanSize ?? Size.zero,
+        widget.tuning,
+      );
       _CoverTextures textures;
       try {
         textures = await _prefilterCoverTextures(source, sigmas);
@@ -857,7 +971,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     final cover = _cover;
     final overscanSize = _overscanSize;
     if (cover == null || overscanSize == null || overscanSize.isEmpty) return;
-    final sigmas = flowingLightPrefilterSigmas(overscanSize);
+    final sigmas = flowingLightPrefilterSigmas(overscanSize, widget.tuning);
     if (_sigmaCloseEnough(sigmas.primary, cover.sigmas.primary)) return;
     _reprefilter(cover, sigmas);
   }
@@ -879,7 +993,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
           !identical(_cover, cover) ||
           overscanSize == null ||
           !_sigmaCloseEnough(
-            flowingLightPrefilterSigmas(overscanSize).primary,
+            flowingLightPrefilterSigmas(overscanSize, widget.tuning).primary,
             sigmas.primary,
           )) {
         textures.dispose();
@@ -944,6 +1058,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
         _painter.previousCoverBaseColor !=
             (previous?.baseColor ?? _kDarkNeutralBackground) ||
         _painter.previousMotionTime != _previousMotionTime ||
+        _painter.debugMotionTime != widget.debugMotionTime ||
         _painter.audioReactiveFlow != audioReactiveFlow ||
         _painter.style != style;
     _painter
@@ -952,6 +1067,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
       ..coverBaseColor = cover.baseColor
       ..previousCoverBaseColor = previous?.baseColor ?? _kDarkNeutralBackground
       ..previousMotionTime = _previousMotionTime
+      ..debugMotionTime = widget.debugMotionTime
       ..audioReactiveFlow = audioReactiveFlow
       ..style = style;
     if (changed) {
@@ -986,6 +1102,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
             final cropSize = _flowingLightCropSize(
               constraints.biggest,
               MediaQuery.devicePixelRatioOf(context),
+              widget.tuning,
             );
             final overscanSize = _flowingLightOverscanSize(cropSize);
             if (cropSize.isEmpty || overscanSize.isEmpty) {
@@ -1212,6 +1329,10 @@ class _FlowingLightPainter extends CustomPainter {
   Color coverBaseColor = _kDarkNeutralBackground;
   Color previousCoverBaseColor = _kDarkNeutralBackground;
   double previousMotionTime = 0;
+
+  /// 离屏 A/B 用：非 null 时直接用这个时间渲染，不跟重绘时钟走。
+  @visibleForTesting
+  double? debugMotionTime;
   final _FlowMotionState motion;
   final Stopwatch transitionClock;
   bool audioReactiveFlow = false;
@@ -1285,7 +1406,7 @@ class _FlowingLightPainter extends CustomPainter {
     );
   }
 
-  double get _motionTime => motion.time;
+  double get _motionTime => debugMotionTime ?? motion.time;
 
   double get _transitionProgress {
     if (previousCover == null) return 1;
