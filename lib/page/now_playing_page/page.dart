@@ -15,6 +15,8 @@ import 'package:pure_music/component/side_nav.dart';
 import 'package:pure_music/component/title_bar.dart';
 import 'package:pure_music/core/menu_styles.dart';
 import 'package:pure_music/core/color_extraction.dart';
+import 'package:pure_music/core/cover_palette.dart';
+import 'package:pure_music/core/cover_tone.dart';
 import 'package:pure_music/core/list_action_state.dart';
 import 'package:pure_music/core/memory_monitor.dart';
 import 'package:pure_music/core/perf_probe.dart';
@@ -206,7 +208,17 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       cachedPalette,
     );
     if (_isCoverRequestStale(token, path)) return;
-    _applyLoadedCover(path, modified, loaded.bytes, loaded.palette);
+    CoverToneMetrics? tone;
+    if (!useLegacyCoverColorAlgorithm &&
+        loaded.palette != null &&
+        loaded.palette!.isNotEmpty) {
+      tone = _colorService.getCachedToneForPath(path, modified: modified);
+      if (tone == null && loaded.bytes != null) {
+        tone = await extractCoverToneMetrics(loaded.bytes!);
+      }
+      if (_isCoverRequestStale(token, path)) return;
+    }
+    _applyLoadedCover(path, modified, loaded.bytes, loaded.palette, tone: tone);
     if (mounted) setState(() {});
     NowPlayingPerfProbe.instance.onCoverVisible(
       fromCache: cachedPalette != null && cachedPalette.isNotEmpty,
@@ -263,8 +275,9 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     String path,
     int modified,
     Uint8List? bytes,
-    List<Color>? palette,
-  ) {
+    List<Color>? palette, {
+    CoverToneMetrics? tone,
+  }) {
     // 160px 详情只补小封面的缺，不覆盖高清缓存，也不重复写同级字节。
     if (bytes != null && _coverBytesLevel < 2) {
       _nowPlayingCoverBytes = bytes;
@@ -274,7 +287,12 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       _dominantColor = palette.first;
       _preExtractedPalette = palette;
       _palettePath = path;
-      _colorService.cachePaletteForPath(path, palette, modified: modified);
+      _colorService.cachePaletteForPath(
+        path,
+        palette,
+        modified: modified,
+        tone: tone,
+      );
       if (PerfLayers.theme) {
         ThemeProvider.instance.applySeedColorDirectly(
           palette.first,
@@ -339,6 +357,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     }
     developer.Timeline.startSync('cover.extractColors');
     late final List<int> rustColors;
+    Uint8List? coverBytes;
     try {
       final result = await MediaMetadataService.instance.getPictureAndColors(
         path: path,
@@ -347,16 +366,26 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
         numColors: 8,
       );
       rustColors = result.colors;
+      coverBytes = result.bytes;
     } finally {
       developer.Timeline.finishSync();
     }
     if (_isCoverRequestStale(token, path)) return;
     if (rustColors.isNotEmpty) {
       final palette = rustColors.map((argb) => Color(argb)).toList();
+      final tone = useLegacyCoverColorAlgorithm || coverBytes == null
+          ? null
+          : await extractCoverToneMetrics(coverBytes);
+      if (_isCoverRequestStale(token, path)) return;
       _dominantColor = palette.first;
       _preExtractedPalette = palette;
       _palettePath = path;
-      _colorService.cachePaletteForPath(path, palette, modified: modified);
+      _colorService.cachePaletteForPath(
+        path,
+        palette,
+        modified: modified,
+        tone: tone,
+      );
       if (PerfLayers.theme) {
         ThemeProvider.instance.applySeedColorDirectly(
           palette.first,
@@ -2025,7 +2054,9 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     _playbackService.nowPlayingNotifier.addListener(_nowPlayingListener);
     _playbackService.positionSyncNotifier.addListener(_positionSyncListener);
     WindowRenderGate.instance.framesEnabled.addListener(_onWindowFramesChanged);
-    WindowRenderGate.instance.backgroundIdle.addListener(_onWindowFramesChanged);
+    WindowRenderGate.instance.backgroundIdle.addListener(
+      _onWindowFramesChanged,
+    );
   }
 
   void _onWindowFramesChanged() {
@@ -2167,7 +2198,9 @@ class _NowPlayingSliderState extends State<_NowPlayingSlider>
     _playbackService.playerStateNotifier.removeListener(_playerStateListener);
     _playbackService.nowPlayingNotifier.removeListener(_nowPlayingListener);
     _playbackService.positionSyncNotifier.removeListener(_positionSyncListener);
-    WindowRenderGate.instance.framesEnabled.removeListener(_onWindowFramesChanged);
+    WindowRenderGate.instance.framesEnabled.removeListener(
+      _onWindowFramesChanged,
+    );
     WindowRenderGate.instance.backgroundIdle.removeListener(
       _onWindowFramesChanged,
     );

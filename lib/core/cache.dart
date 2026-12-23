@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:pure_music/core/color_extraction.dart';
+import 'package:pure_music/core/cover_palette.dart';
 import 'package:pure_music/core/database.dart';
 import 'package:pure_music/core/perf_probe.dart';
 import 'package:pure_music/core/utils.dart';
@@ -1126,7 +1127,10 @@ class CoverImageCache {
       final indexPath = _indexPath;
       final maxPhysical = max(physicalWidth, physicalHeight);
       if (RemoteLibrary.isRemotePath(path)) {
-        final bytes = await RemoteLibrary.instance.coverBytes(path, maxPhysical);
+        final bytes = await RemoteLibrary.instance.coverBytes(
+          path,
+          maxPhysical,
+        );
         return bytes;
       }
       if (indexPath != null && maxPhysical > 96) {
@@ -1267,9 +1271,17 @@ class CoverImageCache {
         );
       }
       if (generation == _generation && result.$2.isNotEmpty) {
-        colors.cachePaletteForPath(path, [
-          for (final argb in result.$2) Color(argb),
-        ], modified: modified);
+        final tone = result.$1 == null
+            ? null
+            : await extractCoverToneMetrics(result.$1!);
+        if (generation == _generation) {
+          colors.cachePaletteForPath(
+            path,
+            [for (final argb in result.$2) Color(argb)],
+            modified: modified,
+            tone: tone,
+          );
+        }
       }
     } catch (error, trace) {
       log.app.debug(

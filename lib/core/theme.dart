@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:developer' as developer;
+import 'dart:typed_data';
 
 import 'package:pure_music/core/app_fonts.dart' as app_fonts;
 import 'package:pure_music/core/color_extraction.dart';
+import 'package:pure_music/core/cover_palette.dart';
+import 'package:pure_music/core/cover_tone.dart';
 import 'package:pure_music/core/perf_probe.dart';
 import 'package:pure_music/core/settings.dart';
 import 'package:pure_music/library/audio_library.dart';
@@ -34,9 +37,8 @@ ColorScheme _applyDarkSurfacePalette(ColorScheme scheme) {
   );
 }
 
-Color _contrastingTextColor(Color background) {
-  return background.computeLuminance() > 0.179 ? Colors.black : Colors.white;
-}
+Color _contrastingTextColor(Color background) =>
+    contrastingTextColor(background);
 
 /// 播放页主题色开关：开着用主题色，关着用黑白，不用被染色的字色。
 Color playerThemeForeground(ColorScheme scheme, {required bool enabled}) {
@@ -49,14 +51,20 @@ Color playerThemeOnForeground(ColorScheme scheme, {required bool enabled}) {
   return scheme.brightness == Brightness.dark ? Colors.black : Colors.white;
 }
 
-ColorScheme _buildIndependentColorScheme(Color accent, Brightness brightness) {
+ColorScheme _buildIndependentColorScheme(
+  Color accent,
+  Brightness brightness, {
+  CoverToneMetrics? coverTone,
+}) {
   final isDark = brightness == Brightness.dark;
   final surfaces = _independentSurfaces(isDark);
   final accentContainer = Color.alphaBlend(
     accent.withValues(alpha: isDark ? 0.32 : 0.18),
     surfaces.surfaceContainer,
   );
-  final onAccent = _contrastingTextColor(accent);
+  final onAccent = !useLegacyCoverColorAlgorithm && coverTone != null
+      ? contrastingTextColorForCover(coverTone, background: accent)
+      : _contrastingTextColor(accent);
   final onAccentContainer = _contrastingTextColor(accentContainer);
   return _independentAccentScheme(
     brightness: brightness,
@@ -236,6 +244,7 @@ class ThemeProvider extends ChangeNotifier {
 
   late Color _appliedSeedColor;
   late ThemeColorMode _appliedThemeColorMode;
+  CoverToneMetrics? _appliedCoverTone;
 
   void _updateColorSchemes(Color seedColor, ThemeColorMode colorMode) {
     switch (colorMode) {
@@ -253,18 +262,29 @@ class ThemeProvider extends ChangeNotifier {
           ),
         );
       case ThemeColorMode.independent:
-        lightScheme = _buildIndependentColorScheme(seedColor, Brightness.light);
-        darkScheme = _buildIndependentColorScheme(seedColor, Brightness.dark);
+        lightScheme = _buildIndependentColorScheme(
+          seedColor,
+          Brightness.light,
+          coverTone: _appliedCoverTone,
+        );
+        darkScheme = _buildIndependentColorScheme(
+          seedColor,
+          Brightness.dark,
+          coverTone: _appliedCoverTone,
+        );
     }
   }
 
-  bool _setSeedColor(Color seedColor) {
+  bool _setSeedColor(Color seedColor, {CoverToneMetrics? tone}) {
     final colorMode = AppSettings.instance.themeColorMode;
-    if (_appliedSeedColor == seedColor && _appliedThemeColorMode == colorMode) {
+    if (_appliedSeedColor == seedColor &&
+        _appliedThemeColorMode == colorMode &&
+        _appliedCoverTone == tone) {
       return false;
     }
     _appliedSeedColor = seedColor;
     _appliedThemeColorMode = colorMode;
+    _appliedCoverTone = tone;
     _updateColorSchemes(seedColor, colorMode);
     return true;
   }
@@ -332,7 +352,7 @@ class ThemeProvider extends ChangeNotifier {
       modified: modified,
     );
     if (palette == null || palette.isEmpty) return null;
-    return selectThemeSeedColor(palette);
+    return selectThemeSeedColor(palette, legacy: useLegacyCoverColorAlgorithm);
   }
 
   /// 直接应用预计算好的种子色，避免重复解码。
@@ -346,44 +366,74 @@ class ThemeProvider extends ChangeNotifier {
       return;
     }
 
+    final tone = useLegacyCoverColorAlgorithm
+        ? null
+        : _colorService.getCachedToneForPath(cacheKey, modified: modified);
     _applySeedColor(
       _getCachedSeedColor(cacheKey, modified: modified) ?? seedColor,
+      tone: tone,
     );
   }
 
   /// 从完整封面提取与播放页一致的种子色。
-  Future<Color> _extractSeedColor(String path, {int? modified}) async {
+  Future<({Color seedColor, CoverToneMetrics? tone})> _extractSeedColor(
+    String path, {
+    int? modified,
+  }) async {
     final cachedSeedColor = _getCachedSeedColor(path, modified: modified);
-    if (cachedSeedColor != null) return cachedSeedColor;
+    if (cachedSeedColor != null) {
+      return (
+        seedColor: cachedSeedColor,
+        tone: useLegacyCoverColorAlgorithm
+            ? null
+            : _colorService.getCachedToneForPath(path, modified: modified),
+      );
+    }
 
     try {
       developer.Timeline.startSync('cover.extractColors');
       late final List<int> rustColors;
+      Uint8List? coverBytes;
       try {
         final result = await MediaMetadataService.instance.getPictureAndColors(
           path: path,
-          width: 1,
-          height: 1,
+          width: 160,
+          height: 160,
           numColors: 4,
         );
         rustColors = result.colors;
+        coverBytes = result.bytes;
       } finally {
         developer.Timeline.finishSync();
       }
       final palette = rustColors.map(Color.new).toList(growable: false);
+      final tone = useLegacyCoverColorAlgorithm || coverBytes == null
+          ? null
+          : await extractCoverToneMetrics(coverBytes);
       if (palette.isNotEmpty) {
-        _colorService.cachePaletteForPath(path, palette, modified: modified);
+        _colorService.cachePaletteForPath(
+          path,
+          palette,
+          modified: modified,
+          tone: tone,
+        );
       }
 
-      return selectThemeSeedColor(palette);
+      return (
+        seedColor: selectThemeSeedColor(
+          palette,
+          legacy: useLegacyCoverColorAlgorithm,
+        ),
+        tone: tone,
+      );
     } catch (e) {
       debugPrint('Seed color extraction failed: $e');
-      return const Color(0xff27272a);
+      return (seedColor: const Color(0xff27272a), tone: null);
     }
   }
 
-  void _applySeedColor(Color seedColor) {
-    if (!_setSeedColor(seedColor)) return;
+  void _applySeedColor(Color seedColor, {CoverToneMetrics? tone}) {
+    if (!_setSeedColor(seedColor, tone: tone)) return;
     _notifyThemeChanged();
   }
 
@@ -406,7 +456,15 @@ class ThemeProvider extends ChangeNotifier {
     );
     if (cachedSeedColor != null) {
       final watch = Stopwatch()..start();
-      _applySeedColor(cachedSeedColor);
+      _applySeedColor(
+        cachedSeedColor,
+        tone: useLegacyCoverColorAlgorithm
+            ? null
+            : _colorService.getCachedToneForPath(
+                audio.path,
+                modified: audio.modified,
+              ),
+      );
       watch.stop();
       PerfProbe.event('theme.cover_color', {
         'audioId': audio.path.hashCode.toUnsigned(32).toRadixString(16),
@@ -420,7 +478,7 @@ class ThemeProvider extends ChangeNotifier {
       if (token != _themeRequestToken) return;
 
       final watch = Stopwatch()..start();
-      final seedColor = await _extractSeedColor(
+      final extracted = await _extractSeedColor(
         audio.path,
         modified: audio.modified,
       );
@@ -435,7 +493,7 @@ class ThemeProvider extends ChangeNotifier {
         return;
       }
 
-      _applySeedColor(seedColor);
+      _applySeedColor(extracted.seedColor, tone: extracted.tone);
     });
   }
 

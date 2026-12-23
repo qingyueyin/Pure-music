@@ -2,6 +2,36 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:pure_music/core/cover_tone.dart';
+
+/// 从封面字节计算整张平均明度与顶部线性光亮度。
+Future<CoverToneMetrics?> extractCoverToneMetrics(Uint8List bytes) async {
+  if (bytes.isEmpty) return null;
+  ui.Codec? codec;
+  ui.Image? image;
+  try {
+    codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: 64,
+      targetHeight: 64,
+    );
+    final frame = await codec.getNextFrame();
+    image = frame.image;
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (data == null) return null;
+    return computeCoverToneMetrics(
+      data.buffer.asUint8List(),
+      width: image.width,
+      height: image.height,
+    );
+  } catch (_) {
+    return null;
+  } finally {
+    image?.dispose();
+    codec?.dispose();
+  }
+}
+
 /// 从封面字节里取调色板。
 ///
 /// 本地曲目走 Rust 的 `getPictureAndColors`（按文件路径读 + k-means 取色），
@@ -16,7 +46,11 @@ Future<List<int>> extractCoverPalette(
   ui.Codec? codec;
   ui.Image? image;
   try {
-    codec = await ui.instantiateImageCodec(bytes, targetWidth: 64, targetHeight: 64);
+    codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: 64,
+      targetHeight: 64,
+    );
     final frame = await codec.getNextFrame();
     image = frame.image;
     final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -51,8 +85,7 @@ List<int> _quantize(Uint8List rgba, int numColors) {
     bucket[3] += b;
   }
   if (buckets.isEmpty) return const <int>[];
-  final ordered = buckets.values.toList()
-    ..sort((a, b) => b[0].compareTo(a[0]));
+  final ordered = buckets.values.toList()..sort((a, b) => b[0].compareTo(a[0]));
 
   final colors = <int>[];
   for (final bucket in ordered) {

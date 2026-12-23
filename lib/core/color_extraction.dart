@@ -1,7 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:pure_music/core/cover_tone.dart';
+
+/// 回退到旧版封面取色（不钳色度、不按整张封面平均明度选字色）。
+bool get useLegacyCoverColorAlgorithm =>
+    Platform.environment['PURE_MUSIC_EXPERIMENT_COVER_COLOR_LEGACY'] == '1';
 
 /// 从封面调色板里挑主题种子色：主色够鲜就用主色，否则用更有色彩的那颗。
-Color selectThemeSeedColor(List<Color> palette) {
+/// [legacy] 为 true 时保留旧算法结果，方便对比。
+Color selectThemeSeedColor(List<Color> palette, {bool legacy = false}) {
+  final selected = _selectRawThemeSeedColor(palette);
+  return legacy ? selected : clampSeedChroma(selected);
+}
+
+Color _selectRawThemeSeedColor(List<Color> palette) {
   if (palette.isEmpty) return const Color(0xff27272a);
   final dominant = palette.first;
   final dominantHsv = HSVColor.fromColor(dominant);
@@ -45,6 +58,7 @@ class ColorExtractionService {
   /// 按音频路径+修改时间缓存主色，避免封面更新后仍用旧色。
   final Map<String, Color> _pathColorCache = {};
   final Map<String, List<Color>> _pathPaletteCache = {};
+  final Map<String, CoverToneMetrics> _pathToneCache = {};
   final List<String> _pathAccessOrder = [];
 
   String _cacheKey(String path, int? modified) {
@@ -52,12 +66,34 @@ class ColorExtractionService {
     return '$path|$modified';
   }
 
-  void cachePaletteForPath(String path, List<Color> palette, {int? modified}) {
+  void cachePaletteForPath(
+    String path,
+    List<Color> palette, {
+    int? modified,
+    CoverToneMetrics? tone,
+  }) {
     if (palette.isEmpty) return;
     final key = _cacheKey(path, modified);
     _pathPaletteCache[key] = List.unmodifiable(palette);
     _pathColorCache[key] = palette.first;
+    if (tone != null) {
+      _pathToneCache[key] = tone;
+    } else {
+      _pathToneCache.remove(key);
+    }
     _trimPathCache(key);
+  }
+
+  void cacheToneForPath(String path, CoverToneMetrics tone, {int? modified}) {
+    final key = _cacheKey(path, modified);
+    if (!_pathPaletteCache.containsKey(key)) return;
+    _pathToneCache[key] = tone;
+  }
+
+  CoverToneMetrics? getCachedToneForPath(String path, {int? modified}) {
+    final key = _cacheKey(path, modified);
+    return _pathToneCache[key] ??
+        (modified == null ? null : _pathToneCache[path]);
   }
 
   void _trimPathCache(String key) {
@@ -67,6 +103,7 @@ class ColorExtractionService {
       final oldest = _pathAccessOrder.removeAt(0);
       _pathColorCache.remove(oldest);
       _pathPaletteCache.remove(oldest);
+      _pathToneCache.remove(oldest);
     }
   }
 
@@ -99,6 +136,7 @@ class ColorExtractionService {
   void clear() {
     _pathColorCache.clear();
     _pathPaletteCache.clear();
+    _pathToneCache.clear();
     _pathAccessOrder.clear();
   }
 }
