@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/physics.dart';
@@ -7,10 +6,6 @@ import 'package:flutter/widgets.dart';
 
 const lyricSmoothTransitionDuration = Duration(milliseconds: 700);
 const lyricSmoothTransitionCurve = Cubic(0.25, 0.0, 0.2, 1.0);
-
-/// 紧急回退：设为 1 时回到固定弹簧和间奏点阵固定三等分退场。
-bool get useLegacyLyricTiming =>
-    Platform.environment['PURE_MUSIC_EXPERIMENT_LYRIC_TIMING_LEGACY'] == '1';
 
 /// 切行缩放/浮起/模糊共用弹簧（不按行距变化时的回退值）。
 const lyricLineSwitchSpring = SpringDescription(
@@ -265,9 +260,7 @@ class _LyricStaggerTransitionState extends State<LyricStaggerTransition>
 
   void _startSpring(int generation, {double velocity = 0}) {
     if (!mounted || !widget.enabled || generation != widget.generation) return;
-    final spring = useLegacyLyricTiming
-        ? lyricLinePositionSpring
-        : lyricSpringForGap(widget.gapSeconds);
+    final spring = lyricSpringForGap(widget.gapSeconds);
     final future = _controller.animateWith(
       SpringSimulation(
         spring,

@@ -421,9 +421,7 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
   }
 
   SpringSimulation _lineSpring(double from, double to) {
-    final spring = useLegacyLyricTiming
-        ? lyricLineSwitchSpring
-        : lyricSpringForGap(widget.lineGapSeconds);
+    final spring = lyricSpringForGap(widget.lineGapSeconds);
     return SpringSimulation(
       spring,
       from,

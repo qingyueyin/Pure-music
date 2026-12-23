@@ -62,7 +62,7 @@ ColorScheme _buildIndependentColorScheme(
     accent.withValues(alpha: isDark ? 0.32 : 0.18),
     surfaces.surfaceContainer,
   );
-  final onAccent = !useLegacyCoverColorAlgorithm && coverTone != null
+  final onAccent = coverTone != null
       ? contrastingTextColorForCover(coverTone, background: accent)
       : _contrastingTextColor(accent);
   final onAccentContainer = _contrastingTextColor(accentContainer);
@@ -352,7 +352,7 @@ class ThemeProvider extends ChangeNotifier {
       modified: modified,
     );
     if (palette == null || palette.isEmpty) return null;
-    return selectThemeSeedColor(palette, legacy: useLegacyCoverColorAlgorithm);
+    return selectThemeSeedColor(palette);
   }
 
   /// 直接应用预计算好的种子色，避免重复解码。
@@ -366,9 +366,7 @@ class ThemeProvider extends ChangeNotifier {
       return;
     }
 
-    final tone = useLegacyCoverColorAlgorithm
-        ? null
-        : _colorService.getCachedToneForPath(cacheKey, modified: modified);
+    final tone = _colorService.getCachedToneForPath(cacheKey, modified: modified);
     _applySeedColor(
       _getCachedSeedColor(cacheKey, modified: modified) ?? seedColor,
       tone: tone,
@@ -384,9 +382,7 @@ class ThemeProvider extends ChangeNotifier {
     if (cachedSeedColor != null) {
       return (
         seedColor: cachedSeedColor,
-        tone: useLegacyCoverColorAlgorithm
-            ? null
-            : _colorService.getCachedToneForPath(path, modified: modified),
+        tone: _colorService.getCachedToneForPath(path, modified: modified),
       );
     }
 
@@ -407,7 +403,7 @@ class ThemeProvider extends ChangeNotifier {
         developer.Timeline.finishSync();
       }
       final palette = rustColors.map(Color.new).toList(growable: false);
-      final tone = useLegacyCoverColorAlgorithm || coverBytes == null
+      final tone = coverBytes == null
           ? null
           : await extractCoverToneMetrics(coverBytes);
       if (palette.isNotEmpty) {
@@ -420,10 +416,7 @@ class ThemeProvider extends ChangeNotifier {
       }
 
       return (
-        seedColor: selectThemeSeedColor(
-          palette,
-          legacy: useLegacyCoverColorAlgorithm,
-        ),
+        seedColor: selectThemeSeedColor(palette),
         tone: tone,
       );
     } catch (e) {
@@ -458,12 +451,10 @@ class ThemeProvider extends ChangeNotifier {
       final watch = Stopwatch()..start();
       _applySeedColor(
         cachedSeedColor,
-        tone: useLegacyCoverColorAlgorithm
-            ? null
-            : _colorService.getCachedToneForPath(
-                audio.path,
-                modified: audio.modified,
-              ),
+        tone: _colorService.getCachedToneForPath(
+          audio.path,
+          modified: audio.modified,
+        ),
       );
       watch.stop();
       PerfProbe.event('theme.cover_color', {

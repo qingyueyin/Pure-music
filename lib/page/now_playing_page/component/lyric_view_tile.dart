@@ -82,11 +82,6 @@ double _dotExitProgress(
   double exitEnd,
 ) {
   if (progress >= exitEnd) return 1.0;
-  if (useLegacyLyricTiming) {
-    final start = exitEnd - exitFraction * (staggerIndex + 1) / 3;
-    if (progress <= start) return 0.0;
-    return ((progress - start) / (exitFraction / 3)).clamp(0.0, 1.0);
-  }
   final start = lyricInstrumentalDotExitStart(
     staggerIndex,
     exitFraction,

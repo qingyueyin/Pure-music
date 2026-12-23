@@ -209,9 +209,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
     if (_isCoverRequestStale(token, path)) return;
     CoverToneMetrics? tone;
-    if (!useLegacyCoverColorAlgorithm &&
-        loaded.palette != null &&
-        loaded.palette!.isNotEmpty) {
+    if (loaded.palette != null && loaded.palette!.isNotEmpty) {
       tone = _colorService.getCachedToneForPath(path, modified: modified);
       if (tone == null && loaded.bytes != null) {
         tone = await extractCoverToneMetrics(loaded.bytes!);
@@ -373,7 +371,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     if (_isCoverRequestStale(token, path)) return;
     if (rustColors.isNotEmpty) {
       final palette = rustColors.map((argb) => Color(argb)).toList();
-      final tone = useLegacyCoverColorAlgorithm || coverBytes == null
+      final tone = coverBytes == null
           ? null
           : await extractCoverToneMetrics(coverBytes);
       if (_isCoverRequestStale(token, path)) return;

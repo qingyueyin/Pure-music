@@ -1,11 +1,5 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:pure_music/core/cover_tone.dart';
-
-/// 回退到旧版封面取色（不钳色度、不按整张封面平均明度选字色）。
-bool get useLegacyCoverColorAlgorithm =>
-    Platform.environment['PURE_MUSIC_EXPERIMENT_COVER_COLOR_LEGACY'] == '1';
 
 /// 从封面调色板里挑主题种子色：主色够鲜就用主色，否则用更有色彩的那颗。
 /// [legacy] 为 true 时保留旧算法结果，方便对比。

@@ -1,11 +1,6 @@
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-
-/// 紧急回退：设为 1 时回到纯能量上升沿检测，不做低音主导门控和中值确认。
-bool get useLegacyBeatGate =>
-    Platform.environment['PURE_MUSIC_EXPERIMENT_BEAT_GATE_LEGACY'] == '1';
 
 @immutable
 final class AudioReactiveFlowResponse {
@@ -340,9 +335,7 @@ final class _BeatTracker {
     final rejection = audioReactiveFlowBeatRejection(dominance);
     final rise = math.max(0.0, energy - _baseline);
     final referenceRise = math.max(0.0, reference - _referenceBaseline);
-    final gatedRise = useLegacyBeatGate
-        ? rise
-        : math.max(0.0, rise - referenceRise * rejection);
+    final gatedRise = math.max(0.0, rise - referenceRise * rejection);
     final scale = math.max(_risePeak, _minScale);
     final threshold = math.max(_minRise, scale * _riseRatio);
     final rising = gatedRise > _previousRise + _riseEpsilon;
@@ -359,11 +352,9 @@ final class _BeatTracker {
           .pow(normalized, _strengthCurve)
           .clamp(_minStrength, 1.0)
           .toDouble();
-      immediate = !useLegacyBeatGate && dominance >= .72 && normalized >= .32;
+      immediate = dominance >= .72 && normalized >= .32;
     }
-    final confirmed = useLegacyBeatGate
-        ? strength
-        : _confirmRise(strength, immediate: immediate);
+    final confirmed = _confirmRise(strength, immediate: immediate);
     if (confirmed > 0 &&
         !_skipNextBeat &&
         _time - _lastBeatAt >= _refractorySeconds) {
