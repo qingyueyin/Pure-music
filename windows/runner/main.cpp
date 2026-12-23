@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <shobjidl.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -292,6 +293,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+  // 进程 AUMID 与开始菜单快捷方式保持一致，系统媒体控件才能归到同一应用身份。
+  const HRESULT app_id_result =
+      ::SetCurrentProcessExplicitAppUserModelID(kAppUserModelId);
+  if (FAILED(app_id_result)) {
+    std::wstringstream app_id_message;
+    app_id_message << L"AUMID_FAILED|hr=0x" << std::hex
+                   << std::uppercase << static_cast<unsigned>(app_id_result);
+    AppendRunnerLog(app_id_message.str());
+  }
+
   const std::wstring exe_dir = GetExecutableDirectory();
   ::SetCurrentDirectoryW(exe_dir.c_str());
   ::SetUnhandledExceptionFilter(UnhandledExceptionLogger);
@@ -317,6 +328,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
+
+  // 便携版首次运行补一条开始菜单快捷方式，后台执行不阻塞首屏。
+  EnsureStartMenuShortcutInBackground();
 
   ::SetUnhandledExceptionFilter(UnhandledExceptionLogger);
   int exit_code = RunMessageLoop();
