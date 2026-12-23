@@ -20,6 +20,8 @@ class FlowingLightTuning {
     this.frameInterval = const Duration(milliseconds: 33),
     this.primaryBlurScale = 1.0,
     this.softBlurScale = 1.0,
+    this.softLayerAlpha = 255,
+    this.coverViewportEdges = false,
   });
 
   /// 2026-10 到 2026-12 在用的参数，留作 A/B 的 before 侧。
@@ -30,7 +32,8 @@ class FlowingLightTuning {
     frameInterval: Duration(milliseconds: 66),
   );
 
-  /// 2026-12-24 起的参数：封面解码 512、取景 1/4（高 dpi 1/6）、30fps。
+  /// 2026-12-24 起的参数：封面解码 512、取景 1/4（高 dpi 1/6）、出帧间隔 33ms
+  /// （Windows 定时器粒度 15.625ms，实际落在 31.25ms，约 32fps）。
   static const current = FlowingLightTuning();
 
   /// 封面解码后的最长边像素。
@@ -51,6 +54,15 @@ class FlowingLightTuning {
   /// 两个柔性层（副层、光层）预模糊 sigma 的倍率。
   /// 和主层分开，是因为降主层模糊、保持柔性层模糊，才不会看出三层重影。
   final double softBlurScale;
+
+  /// 两个柔性层的绘制 alpha（0–255）。255 = 现状（柔层完全不透明，压住主层）；
+  /// 调低让主层结构透出来，柔层贴图边界处就不会折出一道缝。
+  final int softLayerAlpha;
+
+  /// 柔层的贴图（含透明边）按视口旋转后的包围盒放大，保证直边落在视口外。
+  /// 柔性层只有主层 0.5 倍大小，贴图边界本来就在画面里：主层糊到 120px 时看不出来，
+  /// 主层一锐就露成一条直线。开它只改绘制缩放，不占内存、不加耗时。
+  final bool coverViewportEdges;
 }
 
 const _kGaussianShaderAssetPath = 'assets/shaders/pulse_gaussian.frag';
@@ -1059,6 +1071,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
             (previous?.baseColor ?? _kDarkNeutralBackground) ||
         _painter.previousMotionTime != _previousMotionTime ||
         _painter.debugMotionTime != widget.debugMotionTime ||
+        _painter.tuning != widget.tuning ||
         _painter.audioReactiveFlow != audioReactiveFlow ||
         _painter.style != style;
     _painter
@@ -1068,6 +1081,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
       ..previousCoverBaseColor = previous?.baseColor ?? _kDarkNeutralBackground
       ..previousMotionTime = _previousMotionTime
       ..debugMotionTime = widget.debugMotionTime
+      ..tuning = widget.tuning
       ..audioReactiveFlow = audioReactiveFlow
       ..style = style;
     if (changed) {
@@ -1333,6 +1347,7 @@ class _FlowingLightPainter extends CustomPainter {
   /// 离屏 A/B 用：非 null 时直接用这个时间渲染，不跟重绘时钟走。
   @visibleForTesting
   double? debugMotionTime;
+  FlowingLightTuning tuning = FlowingLightTuning.current;
   final _FlowMotionState motion;
   final Stopwatch transitionClock;
   bool audioReactiveFlow = false;
@@ -1558,7 +1573,8 @@ class _FlowingLightPainter extends CustomPainter {
       time: time,
       period: _kCoverPeriod2,
       offset: secondaryOffset,
-      alpha: _kSecondaryLayerAlpha,
+      alpha: tuning.softLayerAlpha,
+      coverViewport: tuning.coverViewportEdges,
       scaleMul:
           _kSecondaryScaleMul *
           audioReactiveFlowLayerScale(
@@ -1584,7 +1600,8 @@ class _FlowingLightPainter extends CustomPainter {
             fastLow * 0.015 +
             lightBeatOffset * 0.8,
       ),
-      alpha: _kLightLayerAlpha,
+      alpha: tuning.softLayerAlpha,
+      coverViewport: tuning.coverViewportEdges,
       scaleMul:
           _kLightScaleMul *
           audioReactiveFlowLayerScale(
@@ -1607,6 +1624,38 @@ class _FlowingLightPainter extends CustomPainter {
     }
   }
 
+  /// 让贴图（含透明边）在旋转后盖住整个视口所需的额外缩放。
+  ///
+  /// 做法是把视口四角变换回贴图自己的坐标系，取需要的半宽/半高，和现有半尺寸比一下。
+  /// 贴图原本就要盖住视口时返回 1.0，不放大。
+  double _viewportCoverFactor({
+    required Size size,
+    required Offset center,
+    required double angle,
+    required double imageWidth,
+    required double imageHeight,
+    required double coverScale,
+  }) {
+    final cosA = cos(-angle);
+    final sinA = sin(-angle);
+    var needX = 0.0;
+    var needY = 0.0;
+    for (final corner in <Offset>[
+      Offset.zero,
+      Offset(size.width, 0),
+      Offset(0, size.height),
+      Offset(size.width, size.height),
+    ]) {
+      final dx = corner.dx - center.dx;
+      final dy = corner.dy - center.dy;
+      needX = max(needX, (dx * cosA - dy * sinA).abs());
+      needY = max(needY, (dx * sinA + dy * cosA).abs());
+    }
+    final halfW = imageWidth * 0.5 * coverScale;
+    final halfH = imageHeight * 0.5 * coverScale;
+    return max(1.0, max(needX / max(halfW, 1e-6), needY / max(halfH, 1e-6)));
+  }
+
   void _drawCoverLayer(
     Canvas canvas,
     Size size,
@@ -1619,24 +1668,36 @@ class _FlowingLightPainter extends CustomPainter {
     required int padding,
     required ui.Paint paint,
     double phase = 0.0,
+    bool coverViewport = false,
   }) {
     final cycle = time / period * 2 * pi;
+    final angle = cycle + phase;
     final imageW = image.width.toDouble();
     final imageH = image.height.toDouble();
     // 纹理四周留了透明边，缩放要按去掉边距后的内容尺寸算。
     final contentW = imageW - padding * 2;
     final contentH = imageH - padding * 2;
     final longest = max(size.width, size.height);
-    final coverScale =
+    var coverScale =
         longest / max(max(contentW, contentH), 1.0) * scaleMul * _kOverscan;
     final center = Offset(
       size.width * 0.5 + size.width * offset.dx,
       size.height * 0.5 + size.height * offset.dy,
     );
+    if (coverViewport) {
+      coverScale *= _viewportCoverFactor(
+        size: size,
+        center: center,
+        angle: angle,
+        imageWidth: imageW,
+        imageHeight: imageH,
+        coverScale: coverScale,
+      );
+    }
     paint.color = Color.fromARGB(alpha, 255, 255, 255);
     canvas.save();
     canvas.translate(center.dx, center.dy);
-    canvas.rotate(cycle + phase);
+    canvas.rotate(angle);
     canvas.scale(coverScale);
     canvas.drawImage(image, Offset(-imageW / 2, -imageH / 2), paint);
     canvas.restore();

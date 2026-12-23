@@ -10,6 +10,8 @@
 //   after-<viewport>-<dpr>.png      FlowingLightTuning.current（512 / 1÷4 / 30fps）
 //   structure-<viewport>-<dpr>.png  after 再把主层模糊降到 0.45（柔性层不动），
 //                                   看封面结构进主层之后的样子（含三层边界的可见度）
+//   edges-<viewport>-<dpr>.png      structure 再开 coverViewportEdges，
+//                                   把柔层贴图边界推出视口，验证直边能不能消掉
 //   summary.json                    每个组合的取景、sigma、纹理尺寸、耗时
 //
 // 三套参数用同一个封面、同一个固定运动时间，所以图与图之间只差纹理/模糊/出帧。
@@ -65,6 +67,32 @@ const _configs =
           downsampleHigh: 6.0,
           frameInterval: Duration(milliseconds: 33),
           primaryBlurScale: 0.45,
+        ),
+        viewports: <int>[0, 1],
+      ),
+      // 落地候选 A：柔层压 alpha，让主层结构透出来（边界处不折缝），内存/耗时都不变。
+      (
+        name: 'blend',
+        tuning: FlowingLightTuning(
+          decodeSize: 512,
+          downsampleLow: 4.0,
+          downsampleHigh: 6.0,
+          frameInterval: Duration(milliseconds: 33),
+          primaryBlurScale: 0.6,
+          softLayerAlpha: 168,
+        ),
+        viewports: <int>[0, 1],
+      ),
+      // 落地候选 B：structure 再开 coverViewportEdges，把柔层贴图边界推出视口。
+      (
+        name: 'edges',
+        tuning: FlowingLightTuning(
+          decodeSize: 512,
+          downsampleLow: 4.0,
+          downsampleHigh: 6.0,
+          frameInterval: Duration(milliseconds: 33),
+          primaryBlurScale: 0.45,
+          coverViewportEdges: true,
         ),
         viewports: <int>[0, 1],
       ),
@@ -124,6 +152,8 @@ void main() {
           '$name  decode=${config.tuning.decodeSize} '
           'blur=${config.tuning.primaryBlurScale}'
           '/${config.tuning.softBlurScale} '
+          'softAlpha=${config.tuning.softLayerAlpha} '
+          'edges=${config.tuning.coverViewportEdges} '
           'sigma=${result.primarySigma.toStringAsFixed(2)} '
           'screenBlur=${result.equivalentScreenBlurPx.toStringAsFixed(0)}px '
           'tex=${result.primaryTexture.width}+${result.softTexture.width} '
@@ -144,6 +174,8 @@ void main() {
           'frameIntervalMs': config.tuning.frameInterval.inMilliseconds,
           'primaryBlurScale': config.tuning.primaryBlurScale,
           'softBlurScale': config.tuning.softBlurScale,
+          'softLayerAlpha': config.tuning.softLayerAlpha,
+          'coverViewportEdges': config.tuning.coverViewportEdges,
           'crop': result.crop,
           'overscan': result.overscan,
           'primarySigmaTexels': result.primarySigma,
