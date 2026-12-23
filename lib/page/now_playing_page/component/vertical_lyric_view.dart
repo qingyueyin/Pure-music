@@ -1613,21 +1613,10 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       return;
     }
 
-    final baseSize = config.baseFontSize;
     final weight = config.fontWeight;
     final primaryHeight = config.primaryLineHeight(weight);
-    final translationHeight = config.translationLineHeight(weight);
-    final letterSpacing = config.letterSpacing(
-      fontSize: baseSize,
-      weight: weight,
-    );
-    final discreteWeight = config.discreteFontWeight(weight);
 
     final mainSize = config.primaryFontSize(isMainLine: true);
-    final mainTransSize = lyricLayoutFontSize(
-      mainFontSize: config.translationFontSize(isMainLine: true),
-      subFontSize: config.translationFontSize(isMainLine: false),
-    );
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
@@ -1658,9 +1647,18 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
 
     final lineLayoutWidth = lyricLineLayoutWidth(maxWidth);
 
-    double measureSyncLine(SyncLyricLine line, bool isMain) {
-      if (line.words.isEmpty) {
-        return lyricTransitionLayoutHeight(line, isMain: isMain);
+    /// 行高只认 painter 量出来的那份：外层占位用的是它，这里再自己算一遍
+    /// （字号、间距、折行各有一套常量）迟早对不上，攒到几十行就是当前句越唱越偏。
+    double measureRenderedLine(LyricLine line, bool isMain) {
+      final transitionHeight = lyricTransitionLayoutHeight(
+        line,
+        isMain: isMain,
+      );
+      if (transitionHeight > 0) return transitionHeight;
+      if (line is SyncLyricLine) {
+        if (line.words.isEmpty) return 0.0;
+      } else if (line is LrcLine) {
+        if (line.isBlank) return 0.0;
       }
       return LyricsLinePainter(
         params: LyricPainterParams(
@@ -1673,7 +1671,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
           accelerateTailHighlight: false,
           useMaterialYouColor: AppSettings.instance.useMaterialYouForLyrics,
           fontFamily: fontFamily,
-          agent: line.agent,
+          agent: line is SyncLyricLine ? line.agent : null,
           opacity: 1.0,
           lineMedianWordDuration: Duration.zero,
         ),
@@ -1682,249 +1680,6 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
         lineLayoutWidth,
         reserveBackgroundVocalHeight: lyricLineHasBackgroundVocal(line),
       );
-    }
-
-    double measureLine(LyricLine line, bool isMain) {
-      final isLineByLine =
-          line is SyncLyricLine &&
-          config.displayMode == LyricDisplayMode.lineByLine;
-      final transitionHeight = lyricTransitionLayoutHeight(
-        line,
-        isMain: isMain,
-      );
-      if (transitionHeight > 0) return transitionHeight;
-
-      if (line is SyncLyricLine && !isLineByLine) {
-        if (line.words.isEmpty) return 0.0;
-      } else if (line is LrcLine) {
-        if (line.isBlank) return 0.0;
-      }
-
-      final primarySize = mainSize;
-      final transSize = mainTransSize;
-      final contentWidth = lineLayoutWidth - 24.0;
-
-      double h = 0.0;
-
-      final double vertPad;
-      if (line is SyncLyricLine && !isLineByLine) {
-        vertPad = config.syncVerticalPadding(isMainLine: true);
-      } else {
-        vertPad = config.lrcVerticalPadding();
-      }
-
-      String text = '';
-      if (line is SyncLyricLine) {
-        text = line.content;
-      } else if (line is LrcLine) {
-        text = line.content.split('┃').first;
-      }
-
-      painter.text = TextSpan(
-        text: text,
-        style: measureTextStyle(
-          fontSize: primarySize,
-          fontVariations: [FontVariation('wght', weight.toDouble())],
-          fontWeight: discreteWeight,
-          height: primaryHeight,
-          letterSpacing: letterSpacing,
-        ),
-      );
-      painter.layout(maxWidth: contentWidth);
-      h += painter.height;
-
-      final hasTranslation = line is SyncLyricLine && !isLineByLine
-          ? line.translation != null
-          : (line is LrcLine || (line is SyncLyricLine && isLineByLine)) &&
-                line.translation != null &&
-                line.translation!.trim().isNotEmpty;
-      final hasRoman = line.romanLyric != null && line.romanLyric!.isNotEmpty;
-      final vvActiveTracks = config.normalizedLineOrder.where((t) {
-        switch (t) {
-          case LyricLineTrack.original:
-            return true;
-          case LyricLineTrack.translation:
-            return config.showTranslation && hasTranslation;
-          case LyricLineTrack.romanization:
-            return config.showRoman && hasRoman;
-        }
-      }).toList();
-      final vvPreTracks = vvActiveTracks
-          .takeWhile((t) => t != LyricLineTrack.original)
-          .toList();
-      final vvPostTracks = vvActiveTracks
-          .skipWhile((t) => t != LyricLineTrack.original)
-          .skip(1)
-          .toList();
-
-      // pre-original tracks
-      double vvPreBase = h;
-      for (final track in vvPreTracks) {
-        if (h > vvPreBase) h += 2.0;
-        if (track == LyricLineTrack.translation) {
-          final translationWeight = (weight - 50).clamp(100, 900);
-          if (line is SyncLyricLine &&
-              !isLineByLine &&
-              line.translation != null) {
-            painter.text = TextSpan(
-              text: line.translation!,
-              style: measureTextStyle(
-                fontSize: transSize,
-                fontVariations: [
-                  FontVariation('wght', translationWeight.toDouble()),
-                ],
-                fontWeight:
-                    FontWeight.values[(((translationWeight / 100).round() - 1)
-                        .clamp(0, 8))],
-                height: translationHeight,
-                letterSpacing: letterSpacing,
-              ),
-            );
-            painter.layout(maxWidth: contentWidth);
-            h += painter.height;
-          } else if (line is LrcLine) {
-            final parts = line.content.split('┃');
-            for (int i = 1; i < parts.length; i++) {
-              painter.text = TextSpan(
-                text: parts[i],
-                style: measureTextStyle(
-                  fontSize: transSize,
-                  fontVariations: [
-                    FontVariation('wght', translationWeight.toDouble()),
-                  ],
-                  fontWeight:
-                      FontWeight.values[(((translationWeight / 100).round() - 1)
-                          .clamp(0, 8))],
-                  height: translationHeight,
-                  letterSpacing: letterSpacing,
-                ),
-              );
-              painter.layout(maxWidth: contentWidth);
-              h += painter.height;
-            }
-          }
-        } else if (track == LyricLineTrack.romanization) {
-          final String? roman;
-          if (line is SyncLyricLine) {
-            roman = line.romanLyric;
-          } else if (line is LrcLine) {
-            roman = line.romanLyric;
-          } else {
-            roman = null;
-          }
-          if (roman != null && roman.isNotEmpty) {
-            final romanWeight = (weight - 150).clamp(100, 900);
-            painter.text = TextSpan(
-              text: roman,
-              style: measureTextStyle(
-                fontSize: transSize * 0.85,
-                fontVariations: [FontVariation('wght', romanWeight.toDouble())],
-                fontWeight: FontWeight
-                    .values[(((romanWeight / 100).round() - 1).clamp(0, 8))],
-                height: translationHeight,
-                letterSpacing: letterSpacing,
-              ),
-            );
-            painter.layout(maxWidth: contentWidth);
-            h += painter.height;
-          }
-        }
-      }
-
-      // post-original tracks
-      if (vvPostTracks.isNotEmpty) {
-        final gap = line is SyncLyricLine && !isLineByLine
-            ? config.syncTranslationGap(isMainLine: true)
-            : config.lrcTranslationGap(isMainLine: true, translationIndex: 0);
-        h += gap;
-        var vvPostPrev = false;
-        for (final track in vvPostTracks) {
-          if (vvPostPrev) h += 4.0;
-          vvPostPrev = true;
-          if (track == LyricLineTrack.translation) {
-            final translationWeight = (weight - 50).clamp(100, 900);
-            if (line is SyncLyricLine &&
-                !isLineByLine &&
-                line.translation != null) {
-              painter.text = TextSpan(
-                text: line.translation!,
-                style: measureTextStyle(
-                  fontSize: transSize,
-                  fontVariations: [
-                    FontVariation('wght', translationWeight.toDouble()),
-                  ],
-                  fontWeight:
-                      FontWeight.values[(((translationWeight / 100).round() - 1)
-                          .clamp(0, 8))],
-                  height: translationHeight,
-                  letterSpacing: letterSpacing,
-                ),
-              );
-              painter.layout(maxWidth: contentWidth);
-              h += painter.height;
-            } else if (line is LrcLine ||
-                (line is SyncLyricLine && isLineByLine)) {
-              final parts = line is LrcLine
-                  ? line.content.split('┃')
-                  : <String>[];
-              if (line.translation != null &&
-                  line.translation!.trim().isNotEmpty &&
-                  !parts.contains(line.translation!)) {
-                parts.add(line.translation!);
-              }
-              for (int i = 1; i < parts.length; i++) {
-                painter.text = TextSpan(
-                  text: parts[i],
-                  style: measureTextStyle(
-                    fontSize: transSize,
-                    fontVariations: [
-                      FontVariation('wght', translationWeight.toDouble()),
-                    ],
-                    fontWeight:
-                        FontWeight.values[(((translationWeight / 100).round() -
-                                1)
-                            .clamp(0, 8))],
-                    height: translationHeight,
-                    letterSpacing: letterSpacing,
-                  ),
-                );
-                painter.layout(maxWidth: contentWidth);
-                h += painter.height;
-              }
-            }
-          } else if (track == LyricLineTrack.romanization) {
-            final String? roman;
-            if (line is SyncLyricLine) {
-              roman = line.romanLyric;
-            } else if (line is LrcLine) {
-              roman = line.romanLyric;
-            } else {
-              roman = null;
-            }
-            if (roman != null && roman.isNotEmpty) {
-              final romanWeight = (weight - 150).clamp(100, 900);
-              painter.text = TextSpan(
-                text: roman,
-                style: measureTextStyle(
-                  fontSize: transSize * 0.85,
-                  fontVariations: [
-                    FontVariation('wght', romanWeight.toDouble()),
-                  ],
-                  fontWeight: FontWeight
-                      .values[(((romanWeight / 100).round() - 1).clamp(0, 8))],
-                  height: translationHeight,
-                  letterSpacing: letterSpacing,
-                ),
-              );
-              painter.layout(maxWidth: contentWidth);
-              h += painter.height;
-            }
-          }
-        }
-      }
-
-      h += vertPad * 2;
-      return h;
     }
 
     double measureBackgroundVocalHeight(LyricLine line) {
@@ -1995,18 +1750,9 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
 
     for (int i = 0; i < lines.length; i++) {
       offsets.add(currentOffset);
-      final preciseSyncMeasure =
-          lines[i] is SyncLyricLine &&
-          config.displayMode != LyricDisplayMode.lineByLine;
-      final hAsMain = preciseSyncMeasure
-          ? measureSyncLine(lines[i] as SyncLyricLine, true)
-          : measureLine(lines[i], true);
-      heights.add(hAsMain);
-      final hAsSub = preciseSyncMeasure
-          ? measureSyncLine(lines[i] as SyncLyricLine, false)
-          : measureLine(lines[i], false);
+      heights.add(measureRenderedLine(lines[i], true));
       backgroundVocalHeights.add(measureBackgroundVocalHeight(lines[i]));
-      currentOffset += hAsSub;
+      currentOffset += measureRenderedLine(lines[i], false);
     }
 
     _cachedOffsets = offsets;
