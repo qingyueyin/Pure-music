@@ -363,8 +363,11 @@ class AppSettings {
   bool desktopIconFollowThemeColor = true;
   DesktopLyricBrightnessMode desktopLyricBrightnessMode =
       DesktopLyricBrightnessMode.follow;
-  /// 上次退出时桌面歌词的开关状态；启动时按它自动恢复。
+  /// 上次退出时桌面歌词的开关状态，只记录用户意图，启动时是否沿用由
+  /// [desktopLyricRestoreOnLaunch] 决定。
   bool desktopLyricEnabled = false;
+  /// 启动时按上次状态恢复桌面歌词，默认关闭。
+  bool desktopLyricRestoreOnLaunch = false;
   ZhConversionMode zhConversionMode = ZhConversionMode.none;
   int promptWriteLyricToTagDelay = 15;
   LyricWriteMode lyricWriteMode = LyricWriteMode.ask;
@@ -1206,6 +1209,14 @@ class AppSettings {
         defaultValue: false,
       );
     }
+
+    final dler = settingsMap['DesktopLyricRestoreOnLaunch'];
+    if (dler != null) {
+      _instance.desktopLyricRestoreOnLaunch = normalizedBoolSetting(
+        dler,
+        defaultValue: false,
+      );
+    }
   }
 
   static void _readDesktopLyricLayoutSettings(
@@ -1469,6 +1480,7 @@ class AppSettings {
 
   Map<String, Object?> _desktopLyricSettingsMap() => {
     'DesktopLyricEnabled': desktopLyricEnabled,
+    'DesktopLyricRestoreOnLaunch': desktopLyricRestoreOnLaunch,
     'ShowDesktopLyricRoman': showDesktopLyricRoman,
     'DesktopLyricRomanPosition': desktopLyricRomanPosition,
     'DesktopShowTranslation': desktopShowTranslation,

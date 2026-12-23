@@ -5020,6 +5020,17 @@ class _DesktopWindowGroupState extends State<_DesktopWindowGroup>
         ),
         const SizedBox(height: 16),
         SettingsTile(
+          description: '启动时恢复上次状态',
+          subtitle: '上次退出时开着，启动后自动开启',
+          action: Switch(
+            value: settings.desktopLyricRestoreOnLaunch,
+            onChanged: (v) => updateDesktopLyricConfig(
+              () => settings.desktopLyricRestoreOnLaunch = v,
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        SettingsTile(
           description: '置顶显示',
           action: Switch(
             value: settings.desktopEnablePinTop,
