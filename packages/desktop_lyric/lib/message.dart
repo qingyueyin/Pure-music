@@ -309,34 +309,45 @@ class LyricWord {
 class FullLyricLine {
   final int lineId;
   final String? content;
+  final String? secondary; // 对唱：歌手标签（如 "歌手1："）
+  final String? secondaryContent; // 对唱：歌手歌词内容
   final String? translation;
   final String? romanLyric;
   final int startMs;
   final int lengthMs;
   final List<LyricWord>? words;
+  final List<LyricWord>? secondaryWords; // 对唱：歌手歌词逐字
   final int? highlightDeadlineMs;
   final int? switchStartMs;
 
   const FullLyricLine(
     this.lineId,
     this.content,
+    this.secondary,
+    this.secondaryContent,
     this.translation,
     this.romanLyric,
     this.startMs,
     this.lengthMs,
-    this.words, [
+    this.words,
+    this.secondaryWords,
     this.highlightDeadlineMs,
     this.switchStartMs,
-  ]);
+  );
 
   factory FullLyricLine.fromJson(Map<String, dynamic> json) => FullLyricLine(
         (json['lineId'] as num).toInt(),
         json['content'] as String?,
+        json['secondary'] as String?,
+        json['secondaryContent'] as String?,
         json['translation'] as String?,
         json['romanLyric'] as String?,
         (json['startMs'] as num).toInt(),
         (json['lengthMs'] as num).toInt(),
         (json['words'] as List?)
+            ?.map((e) => LyricWord.fromJson(e as Map<String, dynamic>))
+            .toList(growable: false),
+        (json['secondaryWords'] as List?)
             ?.map((e) => LyricWord.fromJson(e as Map<String, dynamic>))
             .toList(growable: false),
         (json['highlightDeadlineMs'] as num?)?.toInt(),
@@ -346,11 +357,16 @@ class FullLyricLine {
   Map<String, dynamic> toJson() => {
         'lineId': lineId,
         'content': content,
+        'secondary': secondary,
+        'secondaryContent': secondaryContent,
         'translation': translation,
         'romanLyric': romanLyric,
         'startMs': startMs,
         'lengthMs': lengthMs,
         'words': words?.map((word) => word.toJson()).toList(growable: false),
+        'secondaryWords': secondaryWords?.map((word) => word.toJson()).toList(growable: false),
+        if (secondary != null) 'secondary': secondary,
+        if (secondaryContent != null) 'secondaryContent': secondaryContent,
         if (highlightDeadlineMs != null)
           'highlightDeadlineMs': highlightDeadlineMs,
         if (switchStartMs != null) 'switchStartMs': switchStartMs,
@@ -441,6 +457,7 @@ class DesktopLyricConfigMessage extends Message {
   final int? multiLineAnimation;
   final bool? hidePlayedLines;
   final double? fontOpacity;
+  final bool? duetMode; // 对唱模式：解析歌手标签并分角色显示
 
   const DesktopLyricConfigMessage({
     this.lyricFontSize,
@@ -474,6 +491,7 @@ class DesktopLyricConfigMessage extends Message {
     this.multiLineAnimation,
     this.hidePlayedLines,
     this.fontOpacity,
+    this.duetMode,
   });
 
   factory DesktopLyricConfigMessage.fromJson(Map<String, dynamic> json) {
@@ -509,7 +527,8 @@ class DesktopLyricConfigMessage extends Message {
       multiLineAnimation: (json['multiLineAnimation'] as num?)?.toInt(),
       hidePlayedLines: json['hidePlayedLines'] as bool?,
       fontOpacity: (json['fontOpacity'] as num?)?.toDouble(),
-    );
+      duetMode: json['duetMode'] as bool?,
+      );
   }
 
   @override
@@ -553,5 +572,6 @@ class DesktopLyricConfigMessage extends Message {
           'multiLineAnimation': multiLineAnimation,
         if (hidePlayedLines != null) 'hidePlayedLines': hidePlayedLines,
         if (fontOpacity != null) 'fontOpacity': fontOpacity,
-      };
+        if (duetMode != null) 'duetMode': duetMode,
+        };
 }

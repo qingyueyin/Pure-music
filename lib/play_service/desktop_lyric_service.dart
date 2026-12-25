@@ -223,6 +223,12 @@ class DesktopLyricService extends ChangeNotifier {
 
   bool isLocked = false;
   bool _isStarting = false;
+
+  // 子进程退出后停止发送，避免向已关闭的管道写消息（EPIPE 风暴）
+  bool _sendEnabled = true;
+  // 上次退出时间，用于重启退避，避免窗口焦点抖动时反复拉起秒退的子进程
+  DateTime? _lastExitAt;
+  static const Duration _respawnBackoff = Duration(seconds: 15);
   bool _isKilling = false;
   bool _isRunning = false;
 
@@ -285,6 +291,8 @@ class DesktopLyricService extends ChangeNotifier {
     _sendQueue = Future.value();
     _sendQueueSize = 0;
     _stdoutDecoder.clear();
+    _sendEnabled = false;
+    _lastExitAt = DateTime.now();
     _isRunning = false;
     _isKilling = false;
     isLocked = false;
@@ -306,6 +314,15 @@ class DesktopLyricService extends ChangeNotifier {
 
   Future<void> startDesktopLyric({bool remember = true}) async {
     if (_isRunning || _isStarting) return;
+    final now = DateTime.now();
+    if (_lastExitAt != null &&
+        now.difference(_lastExitAt!) < _respawnBackoff) {
+      log.desktopLyric.warn(
+        'legacy',
+        '[desktop lyric] respawn skipped: within backoff of last exit',
+      );
+      return;
+    }
     _isStarting = true;
     if (_isKilling) {
       while (_isKilling) {
@@ -374,6 +391,8 @@ class DesktopLyricService extends ChangeNotifier {
     final generation = ++_processGeneration;
     _process = process;
     _isRunning = true;
+    _sendEnabled = true;
+    _lastExitAt = null;
     _isStarting = false;
     _sendQueue = Future.value();
     _sendQueueSize = 0;
@@ -409,7 +428,7 @@ class DesktopLyricService extends ChangeNotifier {
   void sendMessage(msg.Message message) {
     final process = _process;
     final generation = _processGeneration;
-    if (process == null || !_isRunning) return;
+    if (process == null || !_isRunning || !_sendEnabled) return;
     if (_sendQueueSize >= _maxSendQueueSize) return;
 
     _sendQueueSize++;
@@ -483,6 +502,8 @@ class DesktopLyricService extends ChangeNotifier {
     }
 
     _cleanupAfterExit(expectedProcess: process, expectedGeneration: generation);
+    // 主动停止不算异常退出，不记退避，允许立即重新开启
+    _lastExitAt = null;
     if (remember) {
       _rememberEnabled(false);
     }
@@ -528,6 +549,7 @@ class DesktopLyricService extends ChangeNotifier {
     int? multiLineAnimation,
     bool? hidePlayedLines,
     double? fontOpacity,
+    bool? duetMode,
   }) {
     sendMessage(
       msg.DesktopLyricConfigMessage(
@@ -562,6 +584,7 @@ class DesktopLyricService extends ChangeNotifier {
         multiLineAnimation: multiLineAnimation,
         hidePlayedLines: hidePlayedLines,
         fontOpacity: fontOpacity,
+        duetMode: duetMode,
       ),
     );
   }
@@ -836,11 +859,14 @@ class DesktopLyricService extends ChangeNotifier {
     return msg.FullLyricLine(
       isTransition ? _gapLineIdForStart(startMs) : _lineIdForIndex(index),
       isTransition ? null : content,
+      isTransition ? null : line.secondary, // 对唱：歌手标签
+      null,
       isTransition ? null : line.translation,
       isTransition ? null : line.romanLyric,
       line.start.inMilliseconds,
       endMs - line.start.inMilliseconds,
       isTransition ? null : words,
+      null, // 对唱逐字（secondary 只存歌手标签，无第二声部歌词）
       highlightDeadlineMs == null
           ? null
           : highlightDeadlineMs - line.start.inMilliseconds,
