@@ -18,7 +18,7 @@ class FlowingLightTuning {
     this.downsampleLow = 4.0,
     this.downsampleHigh = 6.0,
     this.frameInterval = const Duration(milliseconds: 33),
-    this.primaryBlurScale = 1.0,
+    this.primaryBlurScale = 0.82,
     this.softBlurScale = 1.0,
     this.softLayerAlpha = 255,
     this.coverViewportEdges = false,
@@ -30,6 +30,7 @@ class FlowingLightTuning {
     downsampleLow: 8.0,
     downsampleHigh: 12.0,
     frameInterval: Duration(milliseconds: 66),
+    primaryBlurScale: 1.0,
   );
 
   /// 2026-12-24 起的参数：封面解码 512、取景 1/4（高 dpi 1/6）、出帧间隔 33ms
@@ -49,6 +50,9 @@ class FlowingLightTuning {
   final Duration frameInterval;
 
   /// 主层预模糊 sigma 的倍率。1.0 沿用现有公式；小于 1 让封面轮廓进主层。
+  ///
+  /// blend 档：0.82——sigma 屏幕空间 ≈20px，
+  /// 比旧 blend 0.6 柔层轮廓更清晰。
   final double primaryBlurScale;
 
   /// 两个柔性层（副层、光层）预模糊 sigma 的倍率。
