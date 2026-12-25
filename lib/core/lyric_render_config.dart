@@ -15,6 +15,7 @@ class LyricRenderConfig {
   final double translationBaseFontSize;
   final bool showTranslation;
   final bool showRoman;
+  final bool showDuet;
   final List<LyricLineTrack> lineOrder;
   final int fontWeight;
   final bool enableBlur;
@@ -52,6 +53,7 @@ class LyricRenderConfig {
     required this.translationBaseFontSize,
     required this.showTranslation,
     required this.showRoman,
+    required this.showDuet,
     required this.fontWeight,
     required this.enableBlur,
     this.lineOrder = defaultLyricLineOrder,
@@ -90,6 +92,7 @@ class LyricRenderConfig {
     double? translationBaseFontSize,
     bool? showTranslation,
     bool? showRoman,
+    bool? showDuet,
     List<LyricLineTrack>? lineOrder,
     int? fontWeight,
     bool? enableBlur,
@@ -125,6 +128,7 @@ class LyricRenderConfig {
           translationBaseFontSize ?? this.translationBaseFontSize,
       showTranslation: showTranslation ?? this.showTranslation,
       showRoman: showRoman ?? this.showRoman,
+      showDuet: showDuet ?? this.showDuet,
       lineOrder: lineOrder ?? this.lineOrder,
       fontWeight: fontWeight ?? this.fontWeight,
       enableBlur: enableBlur ?? this.enableBlur,
@@ -172,6 +176,7 @@ class LyricRenderConfig {
         other.translationBaseFontSize == translationBaseFontSize &&
         other.showTranslation == showTranslation &&
         other.showRoman == showRoman &&
+        other.showDuet == showDuet &&
         listEquals(other.lineOrder, lineOrder) &&
         other.fontWeight == fontWeight &&
         other.enableBlur == enableBlur &&
@@ -208,6 +213,7 @@ class LyricRenderConfig {
     translationBaseFontSize,
     showTranslation,
     showRoman,
+    showDuet,
     Object.hashAll(lineOrder),
     fontWeight,
     enableBlur,

@@ -283,7 +283,7 @@ bool lyricUsesSoftLift(String text) {
   return false;
 }
 
-/// 参考 Flamingo 歌词引擎的软弹簧：m=0.9 / k=90 / c=15（ζ≈0.833）。
+/// 软弹簧参数：m=0.9 / k=90 / c=15（ζ≈0.833）。
 /// 0.15s 过半、0.31s 到 90%、0.40s 到 98%，峰值速度约 8px/s（2px 幅度）；
 /// 原来的 120–280ms 临界阻尼快 4 倍，看起来像抽一下。
 double lyricLiftSpring(double tSec) {
@@ -2026,13 +2026,30 @@ class LyricsLinePainter extends CustomPainter {
     final postTracks = _postOriginalTracks(activeTracks);
 
     // ── Paint pre-original sub-tracks (before main text) ─────────────────────
+    final blockTextAlign = switch (_effectiveTextAlign) {
+      LyricTextAlign.left => TextAlign.left,
+      LyricTextAlign.center => TextAlign.center,
+      LyricTextAlign.right => TextAlign.right,
+    };
     double preCursorY = padding.top;
+    // 对唱：歌手标签画在主文本之前，主文本从标签之后开始
+    final duetLabel = config.showDuet && syncLine.secondary != null
+        ? syncLine.secondary
+        : null;
+    if (duetLabel != null) {
+      final labelTp = _obtainSubPainter(
+        text: duetLabel,
+        color: _trackPaintColor(secondaryColor, LyricLineTrack.translation),
+        fontSize: fontSize * 0.7,
+        fontWeight: translationWeight,
+        letterSpacing: letterSpace,
+        textAlign: blockTextAlign,
+        maxWidth: maxWidth,
+      );
+      labelTp.paint(canvas, Offset(padding.left, preCursorY));
+      preCursorY += labelTp.height;
+    }
     if (preTracks.isNotEmpty) {
-      final blockTextAlign = switch (_effectiveTextAlign) {
-        LyricTextAlign.left => TextAlign.left,
-        LyricTextAlign.center => TextAlign.center,
-        LyricTextAlign.right => TextAlign.right,
-      };
       final translationFontSize = lyricLayoutFontSize(
         mainFontSize: config.translationFontSize(isMainLine: true),
         subFontSize: config.translationFontSize(isMainLine: false),
@@ -2110,7 +2127,7 @@ class LyricsLinePainter extends CustomPainter {
       fontSize: fontSize,
       fontWeight: fontWeight,
       zhMode: zhMode,
-      startY: preTracks.isNotEmpty ? preCursorY : padding.top,
+      startY: preTracks.isNotEmpty || duetLabel != null ? preCursorY : padding.top,
       hasTranslation: hasTranslation,
       hasRoman: hasRoman,
     );
@@ -2639,6 +2656,7 @@ class LyricsLinePainter extends CustomPainter {
       hasRoman: hasBgRoman,
     );
     if (hasBg || bgTracks.length > 1 || hasBgWords) {
+      final currentMs = _effectiveCurrentTimeMs;
       final bgOpacity = _bgOpacity(syncLine);
       if (bgOpacity > 0.001) {
         final bgFontSize = fontSize * 0.60;
@@ -2661,6 +2679,33 @@ class LyricsLinePainter extends CustomPainter {
               ? scheme.primary.withValues(alpha: 0.80)
               : neutralBase.withValues(alpha: 0.62),
         );
+        final exitVisibility = backgroundVocalVisibilityListenable?.value;
+        final bgExitVisibility =
+            (exitVisibility ?? 1.0).clamp(0.0, 1.0).toDouble();
+        final bgLastWordEndMs = syncLine.bgWords.isEmpty
+            ? null
+            : (syncLine.bgWords.last.start.inMilliseconds +
+                    syncLine.bgWords.last.length.inMilliseconds)
+                .toDouble();
+        final bgExitFillMs = bgLastWordEndMs == null
+            ? currentMs
+            : lyricExitFillTimeMs(
+                currentTimeMs: currentMs,
+                lastWordEndMs: bgLastWordEndMs,
+                exitVisibility: bgExitVisibility,
+                usesAuthoredTiming: params.usesAuthoredTiming,
+              );
+        final bgHighlightMs =
+            bgExitFillMs > currentMs ? bgExitFillMs : currentMs;
+        // 句末高亮铺满后再留一拍辉光淡出，和声收回才不会被直接裁掉。
+        final bgGlowHoldFade = bgLastWordEndMs == null ||
+                bgExitFillMs <= currentMs
+            ? 0.0
+            : (1.0 -
+                    ((bgHighlightMs - bgLastWordEndMs) /
+                            lyricGlowHoldFadeMs)
+                        .clamp(0.0, 1.0))
+                .toDouble();
 
         void paintBgLine(String text, double size, Color color) {
           final tp = _buildTextPainter(
@@ -2681,7 +2726,6 @@ class LyricsLinePainter extends CustomPainter {
         final bgBlockTop = cursorY;
         cursorY += bgFontSize * 0.35;
         canvas.save();
-        final exitVisibility = backgroundVocalVisibilityListenable?.value;
         if (exitVisibility != null) {
           final visibility = exitVisibility.clamp(0.0, 1.0);
           final clipBottom =
@@ -2730,7 +2774,6 @@ class LyricsLinePainter extends CustomPainter {
                 params.isBackgroundVisible != null)) {
           cursorY += bgFontSize * 0.45;
           final bgWordY = cursorY;
-          final currentMs = _effectiveCurrentTimeMs;
           final bgWordWidths = <double>[];
           double bgTotalWidth = 0.0;
           final bgWordGap = bgFontSize * 0.12;
@@ -2773,7 +2816,7 @@ class LyricsLinePainter extends CustomPainter {
             final wordEndMs = (wordStartMs + word.length.inMilliseconds)
                 .toDouble();
             final progress = _calcWordProgress(
-              currentMs,
+              bgHighlightMs,
               wordStartMs,
               wordEndMs,
             );
@@ -2813,6 +2856,64 @@ class LyricsLinePainter extends CustomPainter {
             }
           }
 
+          final bgLastWordIndex = syncLine.bgWords.length - 1;
+          final bgLastWord = syncLine.bgWords[bgLastWordIndex];
+          final bgLastWordDuration = bgLastWord.length;
+          final bgWordMedian = lyricMedianWordDuration(syncLine.bgWords);
+          final bgLastEffect = PerfLayers.glow && config.enableGlow
+              ? lyricWordEffect(
+                  duration: bgLastWordDuration,
+                  lineMedianDuration: bgWordMedian,
+                  isLineEnding: true,
+                  sungUnitCount: lyricSungUnitCount(bgLastWord.content),
+                )
+              : LyricWordEffect.none;
+          final bgLastProgress = _calcWordProgress(
+            bgHighlightMs,
+            bgLastWord.start.inMilliseconds.toDouble(),
+            bgLastWordEndMs!,
+          );
+          final bgGlowAlpha = bgLastEffect == LyricWordEffect.scaleAndGlow &&
+                  bgLastProgress > 0.0
+              ? (bgExitFillMs > currentMs
+                        ? bgGlowHoldFade
+                        : bgLastProgress < 1.0
+                            ? 1.0
+                            : 0.0) *
+                  (0.30 +
+                      0.14 *
+                          _lyricWordEffectStrength(
+                              bgLastWordDuration, bgWordMedian)) *
+                  bgExitVisibility
+              : 0.0;
+          final bgLastScale = bgLastEffect != LyricWordEffect.none &&
+                  bgLastProgress > 0.0
+              ? lyricExitScale(
+                  lyricCharacterScale(
+                    effect: bgLastEffect,
+                    duration: bgLastWordDuration,
+                    lineMedianDuration: bgWordMedian,
+                    progress: bgExitFillMs > currentMs
+                        ? max(bgLastProgress, 0.5)
+                        : bgLastProgress,
+                  ),
+                  bgExitVisibility,
+                )
+              : 1.0;
+          final bgGlowActive = bgGlowAlpha > 0.02;
+          final bgScaleActive = (bgLastScale - 1.0).abs() > 0.005;
+          final bgBrightStyle = _textStyle(
+            color: bgPlayedColor.withValues(
+              alpha: bgPlayedColor.a * bgOpacity * _opacityFactor,
+            ),
+            fontSize: bgFontSize,
+            fontWeight: bgWeight,
+            letterSpacing: letterSpace,
+            height: config.primaryLineHeight(config.fontWeight),
+          );
+          final bgBrightStyleKey = _styleSignature(bgBrightStyle);
+          final bgGlyphBaseline = _glyphBaseline(bgBrightStyle);
+
           void paintBgBright() {
             double cx = startX;
             for (int i = 0; i < syncLine.bgWords.length; i++) {
@@ -2838,7 +2939,55 @@ class LyricsLinePainter extends CustomPainter {
                 letterSpace,
               );
               tp.layout();
-              tp.paint(canvas, Offset(cx, bgWordY));
+              if (i == bgLastWordIndex && (bgGlowActive || bgScaleActive)) {
+                final centerX = cx + bgWordWidths[i] / 2;
+                final baselineY = bgWordY + bgGlyphBaseline;
+                canvas.save();
+                canvas.translate(centerX, baselineY);
+                canvas.scale(bgLastScale);
+                canvas.translate(-centerX, -baselineY);
+                if (bgGlowActive) {
+                  final farGlow = _glowStyleEntry(
+                    base: bgBrightStyle,
+                    baseSignature: bgBrightStyleKey,
+                    sigma: (bgFontSize * 0.25).clamp(7.0, 12.0).toDouble(),
+                    color: bgPlayedColor,
+                    alpha: bgGlowAlpha * 0.55,
+                  );
+                  final nearGlow = _glowStyleEntry(
+                    base: bgBrightStyle,
+                    baseSignature: bgBrightStyleKey,
+                    sigma: (bgFontSize * 0.10).clamp(2.5, 5.0).toDouble(),
+                    color: bgPlayedColor,
+                    alpha: bgGlowAlpha,
+                  );
+                  final glowTp = obtainTextPainter();
+                  double gx = cx;
+                  for (final g in char.characters) {
+                    glowTp.text = TextSpan(text: g, style: bgBrightStyle);
+                    glowTp.textDirection = TextDirection.ltr;
+                    glowTp.layout();
+                    _paintGlowGlyph(
+                      canvas: canvas,
+                      char: g,
+                      glow: farGlow,
+                      offset: Offset(gx, bgWordY),
+                    );
+                    _paintGlowGlyph(
+                      canvas: canvas,
+                      char: g,
+                      glow: nearGlow,
+                      offset: Offset(gx, bgWordY),
+                    );
+                    gx += glowTp.width + letterSpace;
+                  }
+                  recycleTextPainter(glowTp);
+                }
+                tp.paint(canvas, Offset(cx, bgWordY));
+                canvas.restore();
+              } else {
+                tp.paint(canvas, Offset(cx, bgWordY));
+              }
               cx += bgWordWidths[i] + bgWordGap;
               recycleTextPainter(tp);
             }
@@ -2847,12 +2996,14 @@ class LyricsLinePainter extends CustomPainter {
           paintBgDim();
           if (reveal > 0.0) {
             canvas.save();
+            final glowPad =
+                bgGlowActive || bgScaleActive ? bgFontSize * 0.8 : 0.0;
             canvas.clipRect(
               Rect.fromLTRB(
                 -1,
-                bgWordY - 5,
-                startX + reveal + 2,
-                bgWordY + bgFontSize * 2,
+                bgWordY - 5 - glowPad,
+                startX + reveal + 2 + glowPad,
+                bgWordY + bgFontSize * 2 + glowPad,
               ),
             );
             paintBgBright();
@@ -2990,6 +3141,25 @@ class LyricsLinePainter extends CustomPainter {
 
     // ── Paint pre-original sub-tracks (before main text) ─────────────────────
     double lrcPreY = padding.top;
+    // 对唱：LRC 行歌手标签画在主文本之前
+    final duetLabel = config.showDuet && lrcLine.secondary != null
+        ? lrcLine.secondary
+        : null;
+    if (duetLabel != null) {
+      final labelTp = _buildTextPainter(
+        duetLabel,
+        _trackPaintColor(secondaryColor, LyricLineTrack.translation),
+        fontSize * 0.7,
+        fontWeight,
+        letterSpace,
+        isTranslation: true,
+        textAlign: blockTextAlign,
+      );
+      labelTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+      labelTp.paint(canvas, Offset(padding.left, lrcPreY));
+      lrcPreY += labelTp.height + 2.0;
+      recycleTextPainter(labelTp);
+    }
     for (final track in preTracks) {
       if (lrcPreY > padding.top) lrcPreY += 2.0;
       if (track == LyricLineTrack.translation && transTexts.isNotEmpty) {
@@ -3174,6 +3344,25 @@ class LyricsLinePainter extends CustomPainter {
     final romanFontSize = translationFontSize * 0.85;
 
     double preY = padding.top;
+    // 对唱：歌手标签画在主文本之前
+    final duetLabel = config.showDuet && syncLine.secondary != null
+        ? syncLine.secondary
+        : null;
+    if (duetLabel != null) {
+      final labelTp = _buildTextPainter(
+        duetLabel,
+        _trackPaintColor(secondaryColor, LyricLineTrack.translation),
+        fontSize * 0.7,
+        fontWeight,
+        letterSpace,
+        isTranslation: true,
+        textAlign: blockTextAlign,
+      );
+      labelTp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+      labelTp.paint(canvas, Offset(padding.left, preY));
+      preY += labelTp.height + 2.0;
+      recycleTextPainter(labelTp);
+    }
     for (final track in preTracks) {
       if (preY > padding.top) preY += 2.0;
       if (track == LyricLineTrack.translation && hasTranslation) {
@@ -4125,6 +4314,21 @@ class LyricsLinePainter extends CustomPainter {
       final fontWeight = config.discreteFontWeight(config.fontWeight);
       final lineH = fontSize * config.primaryLineHeight();
 
+      // 对唱：歌手标签占一行高度
+      var duetExtra = 0.0;
+      if (config.showDuet && syncLine.secondary != null) {
+        final labelTp = _obtainSubPainter(
+          text: syncLine.secondary!,
+          color: Colors.transparent,
+          fontSize: fontSize * 0.7,
+          fontWeight: fontWeight,
+          letterSpacing: config.letterSpacing(fontSize: fontSize),
+          textAlign: TextAlign.left,
+          maxWidth: lineWidth,
+        );
+        duetExtra = labelTp.height + 4.0;
+      }
+
       // 与绘制共用同一套字位排版（含平衡断行），
       // 保证量出来的行数就是实际画出去的行数
       final charLayout = _obtainCharLayout(
@@ -4227,6 +4431,7 @@ class LyricsLinePainter extends CustomPainter {
             recycleTextPainter(rTp);
           }
         }
+        height += duetExtra;
 
         // post-original tracks: positioned AFTER main text
         if (postTracks.isNotEmpty) {
@@ -4303,6 +4508,22 @@ class LyricsLinePainter extends CustomPainter {
       );
       mainTp.layout(maxWidth: lineWidth);
       double height = padding.vertical + mainTp.height;
+
+      // 对唱：LRC 行歌手标签占一行
+      if (config.showDuet && lrcLine.secondary != null) {
+        final labelTp = _buildTextPainter(
+          lrcLine.secondary!,
+          scheme.onSurface,
+          fontSize * 0.7,
+          fontWeight,
+          letterSpace,
+          isTranslation: true,
+          textAlign: blockTextAlign,
+        );
+        labelTp.layout(maxWidth: lineWidth);
+        height += labelTp.height + 2.0;
+        recycleTextPainter(labelTp);
+      }
 
       // 收集所有翻译（含 ┃ 分隔）
       final splited = lrcLine.content.split('┃');

@@ -1102,8 +1102,8 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
     }
 
     final effectiveTextAlign =
-        renderConfig.hasMultipleAgents && widget.line is SyncLyricLine
-        ? switch ((widget.line as SyncLyricLine).agent) {
+        renderConfig.hasMultipleAgents
+        ? switch (widget.line.agent) {
             'v2' => LyricTextAlign.right,
             'v1' => LyricTextAlign.left,
             _ => renderConfig.textAlign,
@@ -1192,9 +1192,7 @@ class _LyricsLineWidgetState extends State<LyricsLineWidget>
       LyricsLinePainter.clearPool();
     }
     final lineWidth = widget.lineWidth;
-    final agent = widget.line is SyncLyricLine
-        ? (widget.line as SyncLyricLine).agent
-        : null;
+    final agent = widget.line.agent;
     final useMaterialYouColor = AppSettings.instance.useMaterialYouForLyrics;
     final currentTimeListenable =
         widget.positionListenable ??

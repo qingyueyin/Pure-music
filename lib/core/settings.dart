@@ -338,6 +338,7 @@ class AppSettings {
   bool desktopShowNowPlayingInfo = true;
   bool desktopAutoHideSongInfo = false;
   bool desktopShowNextSongPreview = false;
+  bool desktopDuetMode = false; // 对唱模式：解析歌手标签并分角色显示
   bool desktopHideOnPause = false;
   bool desktopHoverHide = false;
   bool desktopHoverUnlock = true;
@@ -1149,6 +1150,13 @@ class AppSettings {
         defaultValue: false,
       );
     }
+    final ddm = settingsMap['DesktopDuetMode'];
+    if (ddm != null) {
+      _instance.desktopDuetMode = normalizedBoolSetting(
+        ddm,
+        defaultValue: false,
+      );
+    }
   }
 
   static void _readDesktopLyricBehaviorSettings(
@@ -1488,6 +1496,7 @@ class AppSettings {
     'DesktopShowNowPlayingInfo': desktopShowNowPlayingInfo,
     'DesktopAutoHideSongInfo': desktopAutoHideSongInfo,
     'DesktopShowNextSongPreview': desktopShowNextSongPreview,
+    'DesktopDuetMode': desktopDuetMode,
     'DesktopHideOnPause': desktopHideOnPause,
     'DesktopHoverHide': desktopHoverHide,
     'DesktopHoverUnlock': desktopHoverUnlock,

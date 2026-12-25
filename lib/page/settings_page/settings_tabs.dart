@@ -1157,6 +1157,36 @@ class _MonetControlsSwitchState extends State<_MonetControlsSwitch> {
   }
 }
 
+class _DuetModeSwitch extends StatefulWidget {
+  const _DuetModeSwitch();
+
+  @override
+  State<_DuetModeSwitch> createState() => _DuetModeSwitchState();
+}
+
+class _DuetModeSwitchState extends State<_DuetModeSwitch> {
+  final nowPlayingPagePref = AppPreference.instance.nowPlayingPagePref;
+
+  Future<void> _setEnabled(bool value) async {
+    setState(() => nowPlayingPagePref.showLyricDuet = value);
+    LyricViewController.instance.showLyricDuet = value;
+    LyricViewController.instance.triggerRebuild();
+    await AppPreference.instance.save();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsTile(
+      description: '对唱模式（实验）',
+      subtitle: '播放页内歌词按歌手标签分角色显示',
+      action: Switch(
+        value: nowPlayingPagePref.showLyricDuet,
+        onChanged: _setEnabled,
+      ),
+    );
+  }
+}
+
 class _GlowEffectSwitch extends StatefulWidget {
   const _GlowEffectSwitch();
 
@@ -3913,6 +3943,7 @@ void syncDesktopLyricConfig(BuildContext context) {
     multiLineAnimation: settings.desktopMultiLineAnimation.index,
     hidePlayedLines: settings.desktopHidePlayedLines,
     fontOpacity: settings.desktopFontOpacity,
+    duetMode: settings.desktopDuetMode,
   );
 }
 
@@ -4537,6 +4568,8 @@ class _LyricEffectGroup extends StatelessWidget {
       children: const [
         SettingsSectionHeader('显示效果'),
         SizedBox(height: 4.0),
+        _DuetModeSwitch(),
+        SizedBox(height: 16.0),
         _GlowEffectSwitch(),
         SizedBox(height: 16.0),
         _RubyPositionSetting(),
@@ -4709,6 +4742,17 @@ class _DesktopBasicGroupState extends State<_DesktopBasicGroup>
               value: settings.desktopShowNextSongPreview,
               onChanged: (v) => updateDesktopLyricConfig(
                 () => settings.desktopShowNextSongPreview = v,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          SettingsTile(
+            description: '对唱模式',
+            subtitle: '识别「歌手：」前缀，拆分为主/次文本分角色显示',
+            action: Switch(
+              value: settings.desktopDuetMode,
+              onChanged: (v) => updateDesktopLyricConfig(
+                () => settings.desktopDuetMode = v,
               ),
             ),
           ),

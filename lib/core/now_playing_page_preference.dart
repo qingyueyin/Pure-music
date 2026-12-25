@@ -7,6 +7,7 @@ class NowPlayingPagePreference {
   double translationFontSize;
   bool showLyricTranslation;
   bool showLyricRoman;
+  bool showLyricDuet = false; // 对唱模式：播放页内解析歌手标签分角色显示
   RubyPosition rubyPosition;
   int lyricFontWeight;
   bool enableLyricBlur;
@@ -29,6 +30,7 @@ class NowPlayingPagePreference {
     this.lyricFontWeight,
     this.enableLyricBlur, {
     this.showLyricRoman = true,
+    this.showLyricDuet = false,
     this.rubyPosition = RubyPosition.below,
     this.enableLyricGlow = true,
     this.liftStyle = LyricLiftStyle.vertical,
@@ -47,6 +49,7 @@ class NowPlayingPagePreference {
     translationBaseFontSize: translationFontSize,
     showTranslation: showLyricTranslation,
     showRoman: showLyricRoman,
+    showDuet: showLyricDuet,
     lineOrder: rubyPosition.toLineOrder(),
     fontWeight: lyricFontWeight,
     enableBlur: enableLyricBlur,
@@ -65,6 +68,7 @@ class NowPlayingPagePreference {
     'translationFontSize': translationFontSize,
     'showLyricTranslation': showLyricTranslation,
     'showLyricRoman': showLyricRoman,
+    'showLyricDuet': showLyricDuet,
     'rubyPosition': rubyPosition.name,
     'lyricFontWeight': lyricFontWeight,
     'enableLyricBlur': enableLyricBlur,
@@ -124,6 +128,7 @@ class NowPlayingPagePreference {
     int fontWeight,
     bool enableBlur,
     bool showRoman,
+    bool showDuet,
     RubyPosition rubyPosition,
     bool enableGlow,
     LyricLiftStyle liftStyle,
@@ -139,6 +144,7 @@ class NowPlayingPagePreference {
       fontSize: type.fontSize,
       translationFontSize: type.translationFontSize,
       showTranslation: type.showTranslation,
+      showDuet: _normalizedBool(map['showLyricDuet'], defaultValue: false),
       fontWeight: type.fontWeight,
       enableBlur: type.enableBlur,
       showRoman: type.showRoman,
@@ -159,6 +165,7 @@ class NowPlayingPagePreference {
     int fontWeight,
     bool enableBlur,
     bool showRoman,
+    bool showDuet,
   })
   _lyricTypeFromMap(Map<String, dynamic> map) {
     return (
@@ -192,6 +199,7 @@ class NowPlayingPagePreference {
       ),
       enableBlur: _normalizedBool(map['enableLyricBlur'], defaultValue: true),
       showRoman: _normalizedBool(map['showLyricRoman'], defaultValue: true),
+      showDuet: _normalizedBool(map['showLyricDuet'], defaultValue: false),
     );
   }
 

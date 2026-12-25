@@ -38,6 +38,8 @@ class LyricViewController extends ChangeNotifier {
   bool hasRomanLyric = false;
   bool hasTranslation = false;
   bool hasMultipleAgents = false;
+  bool hasDuetLyric = false;
+  bool _ttmlDuet = false;
   LyricFormat lyricSource = LyricFormat.local;
 
   LyricViewController._internal() {
@@ -48,6 +50,7 @@ class LyricViewController extends ChangeNotifier {
     lyricFontWeight = nowPlayingPagePref.lyricFontWeight;
     enableLyricBlur = nowPlayingPagePref.enableLyricBlur;
     showLyricRoman = nowPlayingPagePref.showLyricRoman;
+    showLyricDuet = nowPlayingPagePref.showLyricDuet;
     rubyPosition = nowPlayingPagePref.rubyPosition;
     enableLyricGlow = nowPlayingPagePref.enableLyricGlow;
 
@@ -120,6 +123,16 @@ class LyricViewController extends ChangeNotifier {
         hasRomanLyric = found;
         needsNotify = true;
       }
+      final duetFound =
+          (lyric?.lines.any(
+                (line) => line.secondary != null && line.secondary!.isNotEmpty,
+              ) ??
+              false) ||
+          (lyric != null && !lyric.isDuet && lyric.uniqueAgentCount > 1);
+      if (duetFound != hasDuetLyric) {
+        hasDuetLyric = duetFound;
+        needsNotify = true;
+      }
       if (translationFound != hasTranslation) {
         hasTranslation = translationFound;
         needsNotify = true;
@@ -136,6 +149,10 @@ class LyricViewController extends ChangeNotifier {
         final newHasMultipleAgents = agentCount > 1;
         if (newHasMultipleAgents != hasMultipleAgents) {
           hasMultipleAgents = newHasMultipleAgents;
+          needsNotify = true;
+        }
+        if (lyric.isDuet != _ttmlDuet) {
+          _ttmlDuet = lyric.isDuet;
           needsNotify = true;
         }
       }
@@ -166,10 +183,14 @@ class LyricViewController extends ChangeNotifier {
   late double translationFontSize;
   late bool showLyricTranslation;
   late bool showLyricRoman;
+  late bool showLyricDuet;
   late RubyPosition rubyPosition;
   late int lyricFontWeight;
   late bool enableLyricBlur;
   late bool enableLyricGlow;
+
+  /// 按 agent 分左右声部：TTML 多声部始终生效，LRC 对唱随对唱开关
+  bool get agentAlignActive => hasMultipleAgents && (showLyricDuet || _ttmlDuet);
 
   LyricRenderConfig? _renderConfigCache;
 
@@ -181,11 +202,12 @@ class LyricViewController extends ChangeNotifier {
         translationBaseFontSize: translationFontSize,
         showTranslation: showLyricTranslation,
         showRoman: showLyricRoman,
+        showDuet: showLyricDuet,
         lineOrder: rubyPosition.toLineOrder(),
         fontWeight: lyricFontWeight,
         enableBlur: enableLyricBlur,
         enableGlow: enableLyricGlow,
-        hasMultipleAgents: hasMultipleAgents,
+        hasMultipleAgents: agentAlignActive,
       );
 
   @override
@@ -257,6 +279,13 @@ class LyricViewController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setShowLyricDuet(bool value) {
+    showLyricDuet = value;
+    nowPlayingPagePref.showLyricDuet = value;
+    AppPreference.instance.save();
+    notifyListeners();
+  }
+
   void toggleLyricRoman() {
     showLyricRoman = !showLyricRoman;
     nowPlayingPagePref.showLyricRoman = showLyricRoman;
@@ -310,8 +339,9 @@ class LyricViewControls extends StatelessWidget {
     final controls = <Widget>[
       const _LyricTranslationSwitchBtn(),
       if (lyricViewController.hasRomanLyric) const _LyricRomanSwitchBtn(),
+      if (lyricViewController.hasDuetLyric) const _LyricDuetSwitchBtn(),
       const _LyricBlurSwitchBtn(),
-      if (!lyricViewController.hasMultipleAgents) const _LyricAlignSwitchBtn(),
+      if (!lyricViewController.agentAlignActive) const _LyricAlignSwitchBtn(),
       const _FontSizeBtn(),
       const _FontWeightBtn(),
       const _LyricOffsetBtn(),
@@ -465,6 +495,27 @@ class _LyricRomanSwitchBtn extends StatelessWidget {
       ),
       color: _lyricControlForeground(scheme),
       icon: Icon(Symbols.language, fill: enabled ? 1 : 0),
+    );
+  }
+}
+
+class _LyricDuetSwitchBtn extends StatelessWidget {
+  const _LyricDuetSwitchBtn();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final lyricViewController = context.watch<LyricViewController>();
+    final enabled = lyricViewController.showLyricDuet;
+
+    return IconButton(
+      onPressed: () => lyricViewController.setShowLyricDuet(!enabled),
+      tooltip: enabled ? '歌词对唱：显示' : '歌词对唱：隐藏',
+      style: IconButton.styleFrom(
+        backgroundColor: _lyricControlSelectedBackground(scheme, enabled),
+      ),
+      color: _lyricControlForeground(scheme),
+      icon: Icon(Symbols.people, fill: enabled ? 1 : 0),
     );
   }
 }

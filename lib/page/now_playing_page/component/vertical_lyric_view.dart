@@ -1671,7 +1671,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
           accelerateTailHighlight: false,
           useMaterialYouColor: AppSettings.instance.useMaterialYouForLyrics,
           fontFamily: fontFamily,
-          agent: line is SyncLyricLine ? line.agent : null,
+          agent: line.agent,
           opacity: 1.0,
           lineMedianWordDuration: Duration.zero,
         ),
