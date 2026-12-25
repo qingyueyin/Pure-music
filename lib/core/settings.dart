@@ -345,6 +345,9 @@ class AppSettings {
   bool desktopFullscreenHide = false;
   double desktopLineGap = 4.0;
   bool desktopEnableStroke = true;
+
+  /// 桌面歌词描边颜色（ARGB），默认半透明黑。
+  int desktopStrokeColor = 0xD9000000;
   bool desktopEnablePinTop = true;
   bool desktopUseVerticalDisplayMode = false;
   bool desktopShowDoubleLine = false;
@@ -1202,6 +1205,11 @@ class AppSettings {
       );
     }
 
+    final dsc = settingsMap['DesktopStrokeColor'];
+    if (dsc is int) {
+      _instance.desktopStrokeColor = dsc.toUnsigned(32);
+    }
+
     final dept = settingsMap['DesktopEnablePinTop'];
     if (dept != null) {
       _instance.desktopEnablePinTop = normalizedBoolSetting(
@@ -1502,6 +1510,7 @@ class AppSettings {
     'DesktopHoverUnlock': desktopHoverUnlock,
     'DesktopFullscreenHide': desktopFullscreenHide,
     'DesktopEnableStroke': desktopEnableStroke,
+    'DesktopStrokeColor': desktopStrokeColor,
     'DesktopEnablePinTop': desktopEnablePinTop,
     'DesktopUseVerticalDisplayMode': desktopUseVerticalDisplayMode,
     'DesktopShowDoubleLine': desktopShowDoubleLine,

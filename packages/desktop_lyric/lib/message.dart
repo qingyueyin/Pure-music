@@ -440,6 +440,7 @@ class DesktopLyricConfigMessage extends Message {
   final int? lyricTextAlign;
   final int? lyricAnimation;
   final bool? enableStroke;
+  final int? strokeColor;
   final double? backgroundOpacity;
   final int? playedColor;
   final int? unplayedColor;
@@ -474,6 +475,7 @@ class DesktopLyricConfigMessage extends Message {
     this.lyricTextAlign,
     this.lyricAnimation,
     this.enableStroke,
+    this.strokeColor,
     this.backgroundOpacity,
     this.playedColor,
     this.unplayedColor,
@@ -510,6 +512,7 @@ class DesktopLyricConfigMessage extends Message {
       lyricTextAlign: (json['lyricTextAlign'] as num?)?.toInt(),
       lyricAnimation: (json['lyricAnimation'] as num?)?.toInt(),
       enableStroke: json['enableStroke'] as bool?,
+      strokeColor: (json['strokeColor'] as num?)?.toInt(),
       backgroundOpacity: (json['backgroundOpacity'] as num?)?.toDouble(),
       playedColor: (json['playedColor'] as num?)?.toInt(),
       unplayedColor: (json['unplayedColor'] as num?)?.toInt(),
@@ -552,6 +555,7 @@ class DesktopLyricConfigMessage extends Message {
         if (lyricTextAlign != null) 'lyricTextAlign': lyricTextAlign,
         if (lyricAnimation != null) 'lyricAnimation': lyricAnimation,
         if (enableStroke != null) 'enableStroke': enableStroke,
+        if (strokeColor != null) 'strokeColor': strokeColor,
         if (backgroundOpacity != null) 'backgroundOpacity': backgroundOpacity,
         if (playedColor != null) 'playedColor': playedColor,
         if (unplayedColor != null) 'unplayedColor': unplayedColor,

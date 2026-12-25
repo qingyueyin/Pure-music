@@ -173,6 +173,7 @@ void main() {
                 lyricFontSize: 42,
                 showDoubleLine: true,
                 playedColor: 0xFF112233,
+                strokeColor: 0xD9000000,
               ),
             )['message']
             as Map<String, dynamic>;
@@ -180,11 +181,13 @@ void main() {
       'lyricFontSize',
       'showDoubleLine',
       'playedColor',
+      'strokeColor',
     });
     final restored = DesktopLyricConfigMessage.fromJson(message);
     expect(restored.lyricFontSize, 42);
     expect(restored.showDoubleLine, isTrue);
     expect(restored.playedColor, 0xFF112233);
+    expect(restored.strokeColor, 0xD9000000);
   });
 
   test('分帧器按行切分，跨块拼接、丢掉空行与行尾 CR', () {

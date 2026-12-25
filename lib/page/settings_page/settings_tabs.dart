@@ -2231,11 +2231,10 @@ class _DesktopLyricPreview extends StatelessWidget {
     );
   }
 
-  List<Shadow>? _strokeShadows(Color played) {
-    if (!AppSettings.instance.desktopEnableStroke) return null;
-    final outlineColor = shouldUseLightDesktopLyricOutline(played)
-        ? Colors.white.withValues(alpha: 0.55)
-        : Colors.black.withValues(alpha: 0.85);
+  List<Shadow>? _strokeShadows() {
+    final settings = AppSettings.instance;
+    if (!settings.desktopEnableStroke) return null;
+    final outlineColor = Color(settings.desktopStrokeColor.toUnsigned(32));
     return [
       for (final (dx, dy) in const [
         (1.0, 0.0),
@@ -2260,7 +2259,7 @@ class _DesktopLyricPreview extends StatelessWidget {
   List<Widget> _lineChildren(Color color) {
     final settings = AppSettings.instance;
     final vertical = settings.desktopUseVerticalDisplayMode;
-    final shadows = _strokeShadows(color);
+    final shadows = _strokeShadows();
     final mainStyle = _previewStyle(
       color,
       settings.desktopLyricFontSize,
@@ -2297,7 +2296,7 @@ class _DesktopLyricPreview extends StatelessWidget {
   List<Widget> _nextLineChildren(Color color) {
     final settings = AppSettings.instance;
     final vertical = settings.desktopUseVerticalDisplayMode;
-    final shadows = _strokeShadows(color);
+    final shadows = _strokeShadows();
     final mainStyle = _previewStyle(
       color,
       settings.desktopLyricFontSize,
@@ -3926,6 +3925,7 @@ void syncDesktopLyricConfig(BuildContext context) {
         : settings.desktopLyricTextAlign.clamp(0, 2).toInt(),
     lyricAnimation: settings.desktopLyricAnimation.index,
     enableStroke: settings.desktopEnableStroke,
+    strokeColor: settings.desktopStrokeColor,
     backgroundOpacity: settings.desktopBackgroundOpacity,
     playedColor: colors.played.toARGB32(),
     unplayedColor: colors.unplayed.toARGB32(),
@@ -5124,8 +5124,33 @@ class _DesktopStyleGroupState extends State<_DesktopStyleGroup>
             ),
           ),
         ),
+        if (settings.desktopEnableStroke) ...[
+          const SizedBox(height: 16),
+          _DesktopColorSetting(
+            label: '描边颜色',
+            color: settings.desktopStrokeColor,
+            opacity: ((settings.desktopStrokeColor >> 24) & 0xFF) / 255.0,
+            onPickColor: _pickStrokeColor,
+          ),
+        ],
       ],
     );
+  }
+
+  Future<void> _pickStrokeColor() async {
+    final current = settings.desktopStrokeColor;
+    final result = await showDialog<_DesktopColorResult>(
+      context: context,
+      builder: (context) => _DesktopColorPickerDialog(
+        initialColor: Color(current.toUnsigned(32)),
+        initialOpacity: ((current >> 24) & 0xFF) / 255.0,
+        label: '选择描边颜色',
+      ),
+    );
+    if (!mounted || result == null) return;
+    final alpha = (result.opacity * 255).round().clamp(0, 255);
+    final argb = (alpha << 24) | (result.color.toARGB32() & 0x00FFFFFF);
+    updateDesktopLyricConfig(() => settings.desktopStrokeColor = argb);
   }
 
   List<Widget> _styleSliderTiles() {
