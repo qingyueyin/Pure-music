@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:pure_music/lyric/lyric.dart';
+import 'package:pure_music/lyric/lyric_format.dart';
 
 class Vtt extends Lyric {
   Vtt(super.lines, [super.source = LyricFormat.local, super.rawText]);
@@ -69,9 +70,18 @@ class Vtt extends Lyric {
             ? parts.sublist(1).join(separator!).trim()
             : null;
 
+        // 对唱：行首「歌手：」标签拆进 secondary，正文剥掉标签
+        String? secondary;
+        var text = wordContent;
+        final duet = splitDuetLabel(wordContent);
+        if (duet != null && duet.rest.trim().isNotEmpty) {
+          secondary = '${duet.singer}：';
+          text = duet.rest.trim();
+        }
+
         // 行级：整行一个词
         final words = <SyncLyricWord>[
-          SyncLyricWord(start, Duration.zero, wordContent),
+          SyncLyricWord(start, Duration.zero, text),
         ];
         final length = (end != null && end > start)
             ? end - start
@@ -82,6 +92,8 @@ class Vtt extends Lyric {
             length,
             words,
             translation?.isNotEmpty == true ? translation : null,
+            null,
+            secondary,
           ),
         );
       }
@@ -128,6 +140,9 @@ class Vtt extends Lyric {
         }
       }
 
+      // 对唱：按歌手标签分左右声部（v1 左 / v2 右），无标签行继承上一个声部
+      assignDuetAgents(result, duetSingerOf);
+
       return Vtt(result, LyricFormat.local, vtt);
     } catch (e, stack) {
       if (kDebugMode) print('VTT parse failed: $e\n$stack');
@@ -173,5 +188,12 @@ class Vtt extends Lyric {
 }
 
 class VttLine extends SyncLyricLine {
-  VttLine(super.start, super.length, super.words, [super.translation]);
+  VttLine(
+    super.start,
+    super.length,
+    super.words, [
+    super.translation,
+    super.romanLyric,
+    super.secondary,
+  ]);
 }

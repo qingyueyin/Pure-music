@@ -23,7 +23,7 @@ class Lyric {
   int get uniqueAgentCount {
     final agents = <String>{};
     for (final line in lines) {
-      if (line is SyncLyricLine && (line.agent?.isNotEmpty == true)) {
+      if (line.agent?.isNotEmpty == true) {
         agents.add(line.agent!);
       }
     }
@@ -36,9 +36,11 @@ class LyricLine {
   Duration length;
   String? translation;
   String? romanLyric;
+  String? secondary; // 对唱：歌手标签（如 "歌手1："）
+  String? agent; // 对唱声部：v1 左 / v2 右
   bool isMetadata = false;
 
-  LyricLine(this.start, this.length, [this.translation]) : romanLyric = null;
+  LyricLine(this.start, this.length, [this.translation, this.secondary]) : romanLyric = null;
 }
 
 class BackgroundVocal {
@@ -61,7 +63,6 @@ class BackgroundVocal {
 
 class SyncLyricLine extends LyricLine {
   final List<SyncLyricWord> words;
-  String? agent;
   String? bgText;
   List<SyncLyricWord> bgWords = [];
   String? bgTranslation;
@@ -75,6 +76,7 @@ class SyncLyricLine extends LyricLine {
     this.words, [
     super.translation,
     String? romanLyric,
+    super.secondary,
   ]) {
     this.romanLyric = romanLyric;
   }
@@ -151,5 +153,6 @@ class UnsyncLyricLine extends LyricLine {
     this.content, {
     Duration length = Duration.zero,
     String? translation,
-  }) : super(start, length, translation);
+    String? secondary,
+  }) : super(start, length, translation, secondary);
 }

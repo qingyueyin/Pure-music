@@ -35,6 +35,19 @@ final Set<String> _structuredChineseCreditBases = <String>{
   '乐队队长',
   '编外制作',
   '客串',
+  // 单字署名标签（QQ 音乐常用缩写：词：/曲：/编：等）
+  '词',
+  '曲',
+  '词曲',
+  '编',
+  '监',
+  '唱',
+  '奏',
+  // 繁体变体
+  '詞',
+  '編',
+  '監',
+  '合',
 };
 
 final List<String> _structuredChineseCreditSegments = <String>{
@@ -153,6 +166,11 @@ final RegExp _lrcInlineTagPattern = RegExp(
   r'language|kana)\s*[:：]',
   caseSensitive: false,
 );
+// feat 署名行：(feat. XXX) / Featuring XXX，行内只有 feat 和人名
+final RegExp _featCreditPattern = RegExp(
+  r'^\(?\s*(?:featuring|feat\.?|feat)\b[^()\n]{0,40}$',
+  caseSensitive: false,
+);
 
 final RegExp _disclaimerPattern = RegExp(
   r'(?:翻译水平有限|授权.{0,16}(?:网易云音乐|网易云|QQ音乐|酷狗音乐|酷我音乐)|\bTME\b|'
@@ -267,6 +285,7 @@ const Set<String> _englishRoleTokens = {
   'conductor',
   'coordinator',
   'studios',
+  'chorus',
 };
 
 const Set<String> _englishRoleModifiers = {
@@ -571,6 +590,7 @@ bool isLyricMetadataText(String text) {
 
   if (_creditByPattern.hasMatch(cleaned) ||
       _compoundCreditLabelPattern.hasMatch(cleaned) ||
+      _featCreditPattern.hasMatch(cleaned) ||
       _rightsPattern.hasMatch(cleaned) ||
       _lrcInlineTagPattern.hasMatch(cleaned) ||
       _disclaimerPattern.hasMatch(cleaned)) {

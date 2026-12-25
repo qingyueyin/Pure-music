@@ -277,7 +277,8 @@ class Ttml extends Lyric {
         .toList();
     final result = <String, String>{};
     for (int i = 0; i < agents.length; i++) {
-      result[agents[i]] = i == 1 ? 'v2' : 'v1';
+      // 按声明顺序交替：第1位左、第2位右、第3位左……
+      result[agents[i]] = i.isOdd ? 'v2' : 'v1';
     }
     return result;
   }

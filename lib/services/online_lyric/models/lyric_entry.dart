@@ -30,6 +30,7 @@ class LyricEntry {
   final Duration start;
   Duration nextTime;
   final String content;
+  String? secondary; // 对唱：歌手标签（如 "歌手1："）
   String? translation;
   String? romanization;
   List<WordEntry>? words;
@@ -38,6 +39,7 @@ class LyricEntry {
     required this.start,
     this.nextTime = Duration.zero,
     required this.content,
+    this.secondary,
     this.translation,
     this.romanization,
     this.words,
@@ -107,6 +109,7 @@ class ParsedLyricResult {
                 .clamp(0, line.nextTime.inMilliseconds + offset.inMilliseconds),
           ),
           content: line.content,
+          secondary: line.secondary,
           translation: line.translation,
           romanization: line.romanization,
           words: line.words

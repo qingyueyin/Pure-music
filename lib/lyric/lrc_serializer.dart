@@ -10,9 +10,11 @@ String serializeLyricToLrc(
 }) {
   final output = _extractLrcMetadata(lyric.rawText);
   for (final line in lyric.lines) {
+    // 对唱歌手标签不在正文里，写回时补到行首
+    final label = line.secondary ?? '';
     if (line is LrcLine) {
       if (line.isMetadata || line.content.trim().isEmpty) continue;
-      output.add('${_lrcTime(line.start)}${line.content}');
+      output.add('${_lrcTime(line.start)}$label${line.content}');
       _appendSupplementalLines(
         output,
         line,
@@ -28,7 +30,7 @@ String serializeLyricToLrc(
       if (words.isEmpty) {
         final content = line.content;
         if (content.isNotEmpty) {
-          output.add('${_lrcTime(line.start)}$content');
+          output.add('${_lrcTime(line.start)}$label$content');
         }
         _appendSupplementalLines(
           output,
@@ -40,18 +42,17 @@ String serializeLyricToLrc(
       }
       final buffer = StringBuffer();
       if (wordFormat == LyricTagWordFormat.standard) {
-        output.add('${_lrcTime(line.start)}${line.content}');
+        output.add('${_lrcTime(line.start)}$label${line.content}');
       } else {
-        if (wordFormat == LyricTagWordFormat.enhanced) {
+        final enhanced = wordFormat == LyricTagWordFormat.enhanced;
+        if (enhanced) {
           buffer.write(_lrcTime(line.start));
+          buffer.write(label);
         }
-        for (final word in words) {
-          buffer.write(
-            _lrcTime(
-              word.start,
-              enhanced: wordFormat == LyricTagWordFormat.enhanced,
-            ),
-          );
+        for (var i = 0; i < words.length; i++) {
+          final word = words[i];
+          buffer.write(_lrcTime(word.start, enhanced: enhanced));
+          if (i == 0 && !enhanced) buffer.write(label);
           buffer.write(word.content);
         }
         output.add(buffer.toString());
@@ -68,7 +69,7 @@ String serializeLyricToLrc(
       continue;
     }
     if (line is UnsyncLyricLine && line.content.trim().isNotEmpty) {
-      output.add('${_lrcTime(line.start)}${line.content}');
+      output.add('${_lrcTime(line.start)}$label${line.content}');
       _appendSupplementalLines(
         output,
         line,

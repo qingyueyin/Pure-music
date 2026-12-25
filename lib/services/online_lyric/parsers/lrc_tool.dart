@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'package:pure_music/services/online_lyric/models/lyric_entry.dart';
 import 'package:pure_music/services/online_lyric/api/lyric_request_scheduler.dart';
 import 'package:pure_music/lyric/metadata_detector.dart';
+import 'package:pure_music/lyric/lyric_format.dart';
 
 /// 统一歌词解析工具
 /// 综合 lrc/yrc/qrc/krc 解析器
@@ -155,15 +156,30 @@ class LrcTool {
     final reg1 = RegExp(r'<\d{2}:\d{2}\.\d{2,3}>');
     final reg2 = RegExp(r'\[\d{2}:\d{2}\.\d{2,3}\]');
 
+    // 对唱解析：检测「歌手N：」前缀行，拆分主/次文本
     final entries = <LyricEntry>[];
     for (final match in _lrcLineRegex.allMatches(text)) {
       final startSec = _parseTime(match.group(1)!, match.group(2)!);
-      final lyric =
+      final rawLyric =
           match.group(3)!.replaceAll(reg1, '').replaceAll(reg2, '').trim();
-      if (lyric.isEmpty || lyric == '//') continue;
+      if (rawLyric.isEmpty || rawLyric == '//') continue;
+      if (_isLyricMetadata(rawLyric)) continue;
+
+      String lyric = rawLyric;
+      String? secondary;
+      final duetMatch = duetLabelRe.firstMatch(rawLyric);
+      final duetName = duetMatch?.group(1)?.trim() ?? '';
+      if (duetMatch != null && duetName.isNotEmpty) {
+        final rest = duetMatch.group(2) ?? '';
+        if (rest.trim().isNotEmpty) {
+          secondary = '$duetName：';
+          lyric = rest;
+        }
+      }
       entries.add(LyricEntry(
         start: Duration(milliseconds: (startSec * 1000).round()),
         content: lyric,
+        secondary: secondary,
       ));
     }
     return entries;
@@ -173,7 +189,15 @@ class LrcTool {
     final segments = <LyricEntry>[];
     for (final m in _lrcLineRegex.allMatches(text)) {
       final start = _parseTime(m.group(1)!, m.group(2)!);
-      final lyric = m.group(3)!.trim();
+      final rawLyric = m.group(3)!.trim();
+      if (_isLyricMetadata(rawLyric)) continue;
+      String? secondary;
+      var lyric = rawLyric;
+      final duet = splitDuetLabel(rawLyric);
+      if (duet != null && duet.rest.trim().isNotEmpty) {
+        secondary = '${duet.singer}：';
+        lyric = duet.rest;
+      }
       final words =
           _parseWordEntries(lyric, _enhancedLrcWordRegex, (wordMatch) {
         final startSec = _parseTime(wordMatch.group(1)!, wordMatch.group(2)!);
@@ -189,6 +213,7 @@ class LrcTool {
         start: Duration(milliseconds: (start * 1000).round()),
         content: content,
         words: words,
+        secondary: secondary,
       ));
     }
     return segments;
@@ -198,9 +223,10 @@ class LrcTool {
     final segments = <LyricEntry>[];
     for (final m in _lrcLineRegex.allMatches(text)) {
       final start = _parseTime(m.group(1)!, m.group(2)!);
-      final lyric = m.group(3)!.trim();
-      final words =
-          _parseWordEntries(lyric, _wordByWordLrcWordRegex, (wordMatch) {
+      final rawLyric = m.group(3)!.trim();
+      if (_isLyricMetadata(rawLyric)) continue;
+      var words =
+          _parseWordEntries(rawLyric, _wordByWordLrcWordRegex, (wordMatch) {
         final startSec = _parseTime(wordMatch.group(1)!, wordMatch.group(2)!);
         return WordEntry(
           start: Duration(milliseconds: (startSec * 1000).round()),
@@ -208,12 +234,25 @@ class LrcTool {
           content: wordMatch.group(3)?.replaceAll('\n', '') ?? '',
         );
       });
-      final content = words.map((w) => w.content).join();
-      if (content.isEmpty) continue;
+      final lineContent = words.map((w) => w.content).join();
+      if (lineContent.isEmpty) continue;
+
+      // 对唱：行首「歌手：」标签拆进 secondary，正文剥掉标签
+      String? secondary;
+      final duet = splitDuetLabel(lineContent);
+      if (duet != null && duet.rest.trim().isNotEmpty) {
+        secondary = '${duet.singer}：';
+        words = _stripWordEntryPrefix(
+          words,
+          lineContent.length - duet.rest.length,
+        );
+      }
+
       segments.add(LyricEntry(
         start: Duration(milliseconds: (start * 1000).round()),
-        content: content,
+        content: words.map((w) => w.content).join(),
         words: words,
+        secondary: secondary,
       ));
     }
     return segments;
@@ -234,14 +273,58 @@ class LrcTool {
               format == LyricFormat.krc ? (int.tryParse(m.group(1)!) ?? 0) : 0);
       final lineContent = words.map((w) => w.content).join();
       if (lineContent.isEmpty) continue;
+      if (_isLyricMetadata(lineContent)) continue;
+
+      // 对唱：行首「歌手：」标签拆进 secondary，正文剥掉标签
+      String? secondary;
+      var lineWords = words;
+      final duet = splitDuetLabel(lineContent);
+      if (duet != null && duet.rest.trim().isNotEmpty) {
+        secondary = '${duet.singer}：';
+        lineWords = _stripWordEntryPrefix(
+          words,
+          lineContent.length - duet.rest.length,
+        );
+      }
 
       segments.add(LyricEntry(
         start: Duration(milliseconds: startMs),
-        content: lineContent,
-        words: words,
+        content: lineWords.map((w) => w.content).join(),
+        words: lineWords,
+        secondary: secondary,
       ));
     }
     return segments;
+  }
+
+  /// 从词列表开头去掉 [count] 个字符（跨词）。
+  static List<WordEntry> _stripWordEntryPrefix(
+    List<WordEntry> words,
+    int count,
+  ) {
+    var remain = count;
+    final out = <WordEntry>[];
+    for (final w in words) {
+      if (remain > 0) {
+        if (w.content.length <= remain) {
+          remain -= w.content.length;
+          continue;
+        }
+        final text = w.content.substring(remain);
+        remain = 0;
+        if (text.trim().isNotEmpty) {
+          out.add(WordEntry(
+            start: w.start,
+            length: w.length,
+            content: text,
+            nextTime: w.nextTime,
+          ));
+        }
+        continue;
+      }
+      out.add(w);
+    }
+    return out;
   }
 
   static List<WordEntry> _parseKaraOkWords(

@@ -1,6 +1,7 @@
 import 'package:pure_music/lyric/lyric.dart';
 import 'package:pure_music/core/settings.dart';
 import 'package:pure_music/lyric/lrc.dart';
+import 'package:pure_music/lyric/lyric_format.dart';
 
 // ──────────────────────────────────────────────
 // KaraOK 格式（YRC/QRC/KRC）解析器
@@ -96,14 +97,17 @@ List<_Word> _parseWords(
 
 // ──────────────────────────────────────────────
 // 构建 Pure Music 的 SyncLyricLine
+// 对唱：从歌词行提取歌手名（「歌手N：」前缀）
 // ──────────────────────────────────────────────
+
 SyncLyricLine _buildLine(
   Duration lineStart,
   Duration lineLength,
   List<_Word> words,
   String? translation,
+  String? singer,
 ) {
-  final syncWords = words
+  var syncWords = words
       .map(
         (w) => SyncLyricWord(
           Duration(milliseconds: w.startMs),
@@ -113,7 +117,19 @@ SyncLyricLine _buildLine(
       )
       .toList();
 
-  return SyncLyricLine(lineStart, lineLength, syncWords, translation);
+  String? secondary;
+  if (singer != null) {
+    final text = syncWords.map((w) => w.content).join();
+    final m = duetLabelRe.firstMatch(text);
+    final consumed = m == null ? 0 : text.length - (m.group(2)?.length ?? 0);
+    final stripped = stripWordPrefix(syncWords, consumed);
+    if (stripped.isNotEmpty) {
+      secondary = '$singer：';
+      syncWords = stripped;
+    }
+  }
+
+  return SyncLyricLine(lineStart, lineLength, syncWords, translation, null, secondary);
 }
 
 // ──────────────────────────────────────────────
@@ -159,6 +175,7 @@ Lyric? parseKaraokToPureLyric(
         start: Duration(milliseconds: startMs),
         length: Duration(milliseconds: durMs),
         words: words,
+        singer: duetSingerName(lineText),
       ),
     );
   }
@@ -196,6 +213,8 @@ Lyric? parseKaraokToPureLyric(
   // 构建最终的 SyncLyricLine 列表（两指针法匹配翻译）
   final resultLines = <SyncLyricLine>[];
   final metadataResultLines = <SyncLyricLine>{};
+  final agentBySinger = <String, String>{};
+  String? currentAgent;
   const toleranceMs = 300;
   int transIdx = 0;
 
@@ -220,7 +239,16 @@ Lyric? parseKaraokToPureLyric(
       }
     }
 
-    final line = _buildLine(l.start, l.length, l.words, translation);
+    final line = _buildLine(l.start, l.length, l.words, translation, l.singer);
+    if (l.singer != null) {
+      currentAgent = agentBySinger.putIfAbsent(
+        l.singer!,
+        () => agentBySinger.length.isEven ? 'v1' : 'v2',
+      );
+    }
+    if (currentAgent != null && line.words.isNotEmpty) {
+      line.agent = currentAgent;
+    }
     resultLines.add(line);
     if (LrcLine.isLyricMetadataLine(l.words.map((word) => word.text).join())) {
       metadataResultLines.add(line);
@@ -257,10 +285,12 @@ class _LineData {
   final Duration length;
   final List<_Word> words;
   final String? rawText;
+  final String? singer; // 对唱：歌手名
   _LineData({
     required this.start,
     required this.length,
     required this.words,
     this.rawText,
+    this.singer,
   });
 }

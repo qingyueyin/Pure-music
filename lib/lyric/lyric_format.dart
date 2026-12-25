@@ -35,13 +35,14 @@ SyncLyricWord _makeWord(String text, int startMs, int endMs) {
 }
 
 SyncLyricLine _makeLine(List<SyncLyricWord> words, int startMs, int endMs,
-    [String? trans, String? roma]) {
+    [String? trans, String? roma, String? secondary]) {
   final line = SyncLyricLine(
     Duration(milliseconds: startMs),
     Duration(milliseconds: max(endMs - startMs, 0)),
     words,
     trans,
     roma,
+    secondary,
   );
   return line;
 }
@@ -61,10 +62,113 @@ LrcFormatType detectLrcFormat(String content) {
 
 // ── 逐字 LRC 解析 ──
 // 格式：[00:28.850]曲[00:32.455]：[00:36.060]钱
+// 对唱：行首歌手标签（「歌手N：」）拆进 secondary（只存标签），正文标签从文本里剥掉。
+
+/// 对唱标签：可选 {{占位符}} 前缀 + 歌手名 + 冒号。
+final duetLabelRe = RegExp(
+  r'^\s*(?:{{[^}]*}}\s*)?([^：:<>\[\]{}]{1,32}?)\s*[：:]\s*(.*)$',
+);
+
+/// 从行文本剥逐字时间标签。
+String stripWordTags(String text) => text.replaceAll(RegExp(r'<[^>]*>'), '');
+
+/// 提取歌手名；无「歌手：」标签返回 null。
+String? duetSingerName(String lineText) {
+  final m = duetLabelRe.firstMatch(lineText);
+  final name = m?.group(1)?.trim() ?? '';
+  return name.isEmpty ? null : name;
+}
+
+/// 去掉文本开头的 [plainLength] 个可见字符（跳过 <...> 逐字时间标签）。
+String stripPlainPrefix(String raw, int plainLength) {
+  var index = 0;
+  var seen = 0;
+  while (index < raw.length && seen < plainLength) {
+    if (raw[index] == '<') {
+      final close = raw.indexOf('>', index);
+      if (close < 0) break;
+      index = close + 1;
+      continue;
+    }
+    index++;
+    seen++;
+  }
+  return raw.substring(index);
+}
+
+/// 拆对唱标签：返回歌手名 + 去掉「歌手：」前缀后的正文（保留逐字时间标签）。
+/// 无歌手标签返回 null；歌手独占行（冒号后无正文）的 rest 为空串。
+({String singer, String rest})? splitDuetLabel(String lineText) {
+  final plain = stripWordTags(lineText);
+  final m = duetLabelRe.firstMatch(plain);
+  final name = m?.group(1)?.trim() ?? '';
+  if (m == null || name.isEmpty) return null;
+  final rest = m.group(2) ?? '';
+  if (rest.trim().isEmpty) return (singer: name, rest: '');
+  return (
+    singer: name,
+    rest: stripPlainPrefix(lineText, plain.length - rest.length),
+  );
+}
+
+/// 从词列表开头去掉 [count] 个字符（跨词）。
+List<SyncLyricWord> stripWordPrefix(List<SyncLyricWord> words, int count) {
+  final out = <SyncLyricWord>[];
+  var remain = count;
+  for (final w in words) {
+    if (remain > 0) {
+      if (w.content.length <= remain) {
+        remain -= w.content.length;
+        continue;
+      }
+      final text = w.content.substring(remain);
+      remain = 0;
+      if (text.trim().isNotEmpty) {
+        out.add(SyncLyricWord(w.start, w.length, text));
+      }
+      continue;
+    }
+    out.add(w);
+  }
+  return out;
+}
+
+/// 对唱：取一行的歌手名（secondary 标签，或整行就是歌手名时的行文本）。
+String? duetSingerOf(LyricLine line) {
+  final secondary = line.secondary;
+  if (secondary != null && secondary.isNotEmpty) return secondary;
+  if (line is SyncLyricLine) return duetSingerName(line.content);
+  if (line is UnsyncLyricLine) return duetSingerName(line.content);
+  return null;
+}
+
+/// 对唱：按歌手名首次出现顺序交替分声部（第1位左 v1、第2位右 v2、第3位左…），
+/// 无歌手名的行继承上一个声部。
+void assignDuetAgents(
+  List<LyricLine> lines,
+  String? Function(LyricLine line) singerOf,
+) {
+  final agentBySinger = <String, String>{};
+  String? currentAgent;
+  for (final line in lines) {
+    final singer = singerOf(line)?.replaceAll(RegExp(r'[：:]\s*$'), '').trim();
+    if (singer != null && singer.isNotEmpty) {
+      currentAgent = agentBySinger.putIfAbsent(
+        singer,
+        () => agentBySinger.length.isEven ? 'v1' : 'v2',
+      );
+    }
+    if (currentAgent == null) continue;
+    if (line is SyncLyricLine && line.words.isEmpty) continue;
+    line.agent = currentAgent;
+  }
+}
 
 List<SyncLyricLine> parseWordByWordLrc(String content) {
   final result = <SyncLyricLine>[];
   SyncLyricLine? prevLine;
+  final agentBySinger = <String, String>{};
+  String? currentAgent;
   final wordByWordRe = RegExp(r'\[(\d{1,3}):(\d{2})\.(\d{1,3})\]([^\[\]]*)');
 
   for (final raw in content.split(RegExp(r'\r?\n'))) {
@@ -114,7 +218,36 @@ List<SyncLyricLine> parseWordByWordLrc(String content) {
         }
       }
 
-      final lineObj = _makeLine(words, actualStart, endMs);
+      final lineText = words.map((w) => w.content).join();
+      final duetName = duetSingerName(stripWordTags(lineText));
+      String? duet;
+      var lineWords = words;
+      if (duetName != null) {
+        duet = '$duetName：';
+        final plain = stripWordTags(lineText);
+        final m = duetLabelRe.firstMatch(plain)!;
+        final stripped = stripWordPrefix(
+          words,
+          plain.length - (m.group(2)?.length ?? 0),
+        );
+        if (stripped.isEmpty) {
+          // 歌手独占行：整行就是歌手名，保留原样显示
+          duet = null;
+        } else {
+          lineWords = stripped;
+        }
+      }
+      final lineObj = _makeLine(lineWords, actualStart, endMs, null, null, duet);
+      if (duetName != null) {
+        currentAgent = agentBySinger.putIfAbsent(
+          duetName,
+          () => agentBySinger.length.isEven ? 'v1' : 'v2',
+        );
+      }
+      if (currentAgent != null && lineWords.isNotEmpty) {
+        lineObj.agent = currentAgent;
+      }
+
 
       // 更新 prevLine.endTime
       if (words.isNotEmpty) {

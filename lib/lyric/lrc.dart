@@ -62,6 +62,7 @@ class EnhancedLrcLine extends SyncLyricLine {
     super.words, [
     super.translation,
     super.romanLyric,
+    super.secondary,
   ]);
 }
 
@@ -85,8 +86,10 @@ class LrcLine extends UnsyncLyricLine {
     bool isMetadata = false,
     super.translation,
     super.length,
-  }) : isBlank = requiredIsBlank {
+    String? secondary,
+  })  : isBlank = requiredIsBlank {
     this.isMetadata = isMetadata;
+    this.secondary = secondary;
   }
 
   static LrcLine defaultLine = LrcLine(
@@ -141,11 +144,26 @@ class LrcLine extends UnsyncLyricLine {
 
     final isMetadata = content.isNotEmpty && isLyricMetadataLine(content);
 
+    // 对唱：主文本带歌手前缀（"歌手N："）时拆出来，secondary 只存「歌手：」标签
+    String? duetLabel;
+    var primaryContent = content;
+    final duetMatch = duetLabelRe.firstMatch(primaryContent);
+    final duetName = duetMatch?.group(1)?.trim() ?? '';
+    if (duetMatch != null && duetName.isNotEmpty) {
+      final rest = duetMatch.group(2) ?? '';
+      // 歌手独占行（冒号后无正文）保留整行文本
+      if (rest.trim().isNotEmpty) {
+        duetLabel = '$duetName：';
+        primaryContent = rest;
+      }
+    }
+
     return LrcLine(
       Duration(milliseconds: max(inMilliseconds - (offset ?? 0), 0)),
-      content,
-      requiredIsBlank: content.isEmpty,
+      primaryContent,
+      requiredIsBlank: primaryContent.isEmpty,
       isMetadata: isMetadata,
+      secondary: duetLabel,
     );
   }
 }
@@ -753,6 +771,9 @@ class Lrc extends Lyric {
         }
       }
     }
+
+    // 对唱：按歌手标签分左右声部（v1 左 / v2 右），无标签行继承上一个声部
+    assignDuetAgents(lines, duetSingerOf);
 
     // 插入间奏空白行（开头前奏 + 中间间奏）
     final linesWithInterludes = <LrcLine>[];
@@ -1450,7 +1471,18 @@ class Lrc extends Lyric {
 
       // First main line is the primary text
       if (mainLines.isEmpty) continue;
-      final primaryContent = mainLines.first;
+      // 对唱：主文本带歌手前缀（"歌手N："）时拆出歌手名；剥 <mm:ss.xxx> 时间标签再匹配
+      String? duetLabel;
+      var primaryContent = mainLines.first.replaceAll(RegExp(r'<\d{1,2}:\d{2}(?:\.\d{1,3})?>'), '');
+      final duetMatch = duetLabelRe.firstMatch(primaryContent);
+      final duetName = duetMatch?.group(1)?.trim() ?? '';
+      if (duetMatch != null && duetName.isNotEmpty) {
+        final rest = duetMatch.group(2) ?? '';
+        if (rest.trim().isNotEmpty) {
+          duetLabel = '$duetName：';
+          primaryContent = rest;
+        }
+      }
       final primaryWords = <EnhancedLrcWord>[];
 
       // Parse syllable timestamps from primary
@@ -1529,6 +1561,8 @@ class Lrc extends Lyric {
         Duration.zero,
         primaryWords,
         translations.isEmpty ? null : translations.join(separator ?? '┃'),
+        null,
+        duetLabel,
       );
 
       parsedLines.add(line);
@@ -1662,6 +1696,9 @@ class Lrc extends Lyric {
         );
       }
     }
+
+    // 对唱：按歌手标签分左右声部（v1 左 / v2 右）
+    assignDuetAgents(finalLines, duetSingerOf);
 
     cleanLyricBlankLines(finalLines);
     return EnhancedLrc(finalLines.cast<EnhancedLrcLine>(), source);
@@ -2137,6 +2174,7 @@ class Lrc extends Lyric {
     }
 
     final parsedLines = <EnhancedLrcLine>[];
+    final duetSingerByLine = <EnhancedLrcLine, String>{};
     final explicitLineEndMsByStart = <Duration, int>{};
     Duration? firstLyricLineStart;
     Duration? firstLyricWordStart;
@@ -2147,6 +2185,9 @@ class Lrc extends Lyric {
 
       // Identify primary (one with most word tags, ignoring inline translations)
       // Also separate romanization lines from translation lines
+      // 对唱：提取歌手标签（"歌手N："），主文本去掉前缀
+      String? duetLabel;
+      String? duetSinger;
       String primaryText = contents.first;
       final translations = <String>[];
       String? romanText;
@@ -2286,7 +2327,20 @@ class Lrc extends Lyric {
       final primaryParts = separator == null
           ? <String>[primaryRaw]
           : primaryRaw.split(separator);
-      primaryText = primaryParts.first;
+      // 对唱：主文本带歌手前缀（"歌手1：xxx"）时拆出歌手名，正文去掉前缀
+      final duetSplit = splitDuetLabel(primaryParts.first);
+      if (duetSplit != null) {
+        duetSinger = duetSplit.singer;
+        if (duetSplit.rest.trim().isEmpty) {
+          // 歌手独占行：整行就是歌手名，保留原样显示
+          primaryText = primaryParts.first;
+        } else {
+          duetLabel = '${duetSplit.singer}：';
+          primaryText = duetSplit.rest;
+        }
+      } else {
+        primaryText = primaryParts.first;
+      }
       if (primaryParts.length > 1) {
         translations.add(primaryParts.sublist(1).join(separator ?? '').trim());
       }
@@ -2411,15 +2465,16 @@ class Lrc extends Lyric {
         continue;
       }
 
-      parsedLines.add(
-        EnhancedLrcLine(
-          start,
-          Duration.zero,
-          words,
-          translationText?.isEmpty == true ? null : translationText,
-          romanText?.isEmpty == true ? null : romanText,
-        ),
+      final parsedLine = EnhancedLrcLine(
+        start,
+        Duration.zero,
+        words,
+        translationText?.isEmpty == true ? null : translationText,
+        romanText?.isEmpty == true ? null : romanText,
+        duetLabel,
       );
+      parsedLines.add(parsedLine);
+      if (duetSinger != null) duetSingerByLine[parsedLine] = duetSinger;
 
       Duration? meaningfulWordStart;
       for (final word in words) {
@@ -2584,6 +2639,14 @@ class Lrc extends Lyric {
           EnhancedLrcLine(introStart, firstLineStart - introStart, []),
         );
       }
+    }
+
+    // 对唱：按歌手标签分左右声部（v1 左 / v2 右），渲染层按 agent 对齐
+    if (duetSingerByLine.isNotEmpty) {
+      assignDuetAgents(
+        finalLines,
+        (line) => duetSingerByLine[line] ?? duetSingerOf(line),
+      );
     }
 
     cleanLyricBlankLines(finalLines);
