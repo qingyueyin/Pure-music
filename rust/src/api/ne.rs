@@ -525,13 +525,14 @@ impl NetEaseCloud {
         &self,
         keyword: String,
         limit: i32,
+        offset: i32,
     ) -> Result<Vec<HashMap<String, String>>, String> {
         self.init()?;
-        ne_log!("I", "search: starting request, limit={}", limit);
+        ne_log!("I", "search: starting request, limit={}, offset={}", limit, offset);
 
         let params = serde_json::json!({
             "limit": limit.to_string(),
-            "offset": "0",
+            "offset": offset.to_string(),
             "keyword": keyword,
             "scene": "NORMAL",
             "needCorrect": "true",
@@ -664,8 +665,12 @@ pub fn ne_lyric(song_id: i64) -> Result<String, String> {
 }
 
 #[flutter_rust_bridge::frb]
-pub fn ne_search(keyword: String, limit: i32) -> Result<Vec<HashMap<String, String>>, String> {
-    NETEASE_CLOUD.search(keyword, limit)
+pub fn ne_search(
+    keyword: String,
+    limit: i32,
+    offset: i32,
+) -> Result<Vec<HashMap<String, String>>, String> {
+    NETEASE_CLOUD.search(keyword, limit, offset)
 }
 
 #[cfg(test)]
@@ -707,3 +712,5 @@ mod tests {
         assert_eq!(payload["format"], "lrc");
     }
 }
+
+

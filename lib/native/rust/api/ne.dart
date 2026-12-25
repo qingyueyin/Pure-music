@@ -16,7 +16,12 @@ Future<String> neLyric({required PlatformInt64 songId}) =>
 Future<List<Map<String, String>>> neSearch({
   required String keyword,
   required int limit,
-}) => RustLib.instance.api.crateApiNeNeSearch(keyword: keyword, limit: limit);
+  required int offset,
+}) => RustLib.instance.api.crateApiNeNeSearch(
+  keyword: keyword,
+  limit: limit,
+  offset: offset,
+);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<NetEaseCloud>>
 abstract class NetEaseCloud implements RustOpaqueInterface {
@@ -35,6 +40,7 @@ abstract class NetEaseCloud implements RustOpaqueInterface {
   Future<List<Map<String, String>>> search({
     required String keyword,
     required int limit,
+    required int offset,
   });
 }
 

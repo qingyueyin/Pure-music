@@ -278,7 +278,11 @@ Future<List<NeSearchItem>> neSearchLyric({
   if (page <= 1) {
     try {
       final rawResults = await rust_ne
-          .neSearch(keyword: keyword, limit: pageSize)
+          .neSearch(
+            keyword: keyword,
+            limit: pageSize,
+            offset: (page - 1) * pageSize,
+          )
           .timeout(searchTimeout);
       return rawResults
           .map(_neSearchItemFromMap)

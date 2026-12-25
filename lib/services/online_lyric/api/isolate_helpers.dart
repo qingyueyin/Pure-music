@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:pure_music/native/rust/api/qq.dart' as qq_rust;
 import 'package:pure_music/services/online_lyric/api/lyric_request_scheduler.dart';
 
 const _kgSearchUrl = 'https://mobilecdn.kugou.com/api/v3/search/song';
@@ -14,7 +15,6 @@ const _kgSearchLrcUrl = 'https://lyrics.kugou.com/search';
 const _kgDownloadLrcUrl = 'https://lyrics.kugou.com/download';
 const _neSearchUrl = 'https://music.163.com/api/cloudsearch/pc';
 const _neLrcUrl = 'https://music.163.com/api/song/lyric';
-const _qmSearchUrl = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const _qmMusicuHosts = ['u.y.qq.com', 'shu6.y.qq.com'];
 const _qmBrowserHeaders = {
   'User-Agent':
@@ -639,161 +639,6 @@ Future<Map<String, String?>> neLyricIsolate({
   );
 }
 
-Future<List<dynamic>> _qqSearchInIsolate(Map<String, dynamic> params) async {
-  return _qqFirstNonEmpty<List<dynamic>>(
-    tasks: [
-      for (final host in _qmMusicuHosts)
-        _qqDesktopSearchRequestBody(
-          params,
-          host: host,
-        ).then(_qqSearchParseBody),
-      _qqWebSearchRequestBody(params).then(_qqSearchParseBody),
-      _qqSearchRequestBody(params).then(_qqSearchParseBody),
-    ],
-    hasValue: (value) => value.isNotEmpty,
-    empty: const [],
-  );
-}
-
-Future<String?> _qqDesktopSearchRequestBody(
-  Map<String, dynamic> params, {
-  required String host,
-}) async {
-  return _httpPost(
-    'https://$host/cgi-bin/musicu.fcg',
-    jsonEncode({
-      'comm': {'ct': '19', 'cv': '1873', 'uin': '0'},
-      'req_0': {
-        'method': 'DoSearchForQQMusicDesktop',
-        'module': 'music.search.SearchCgiService',
-        'param': {
-          'grp': 1,
-          'num_per_page': params['limit'],
-          'page_num': params['offset'],
-          'query': params['text'],
-          'search_type': 0,
-        },
-      },
-    }),
-    {
-      ..._qmBrowserHeaders,
-      'Origin': 'https://y.qq.com',
-      'Cookie': 'tmeLoginType=-1',
-      'Content-Type': 'application/json',
-    },
-  );
-}
-
-Future<String?> _qqWebSearchRequestBody(Map<String, dynamic> params) async {
-  return _httpGet('https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp', {
-    'w': '${params['text']}',
-    'format': 'json',
-    'inCharset': 'utf8',
-    'outCharset': 'utf8',
-    'p': '${params['offset']}',
-    'n': '${params['limit']}',
-  }, _qmBrowserHeaders);
-}
-
-Future<String?> _qqSearchRequestBody(Map<String, dynamic> params) async {
-  final now = DateTime.now().millisecondsSinceEpoch;
-  final random = (now * 123456789) % 1000000000000000;
-  final searchId = (10000000000000000 + random).toString();
-  final body = await _httpPost(
-    _qmSearchUrl,
-    jsonEncode({
-      'comm': {
-        'ct': '11',
-        'cv': '1003006',
-        'v': '1003006',
-        'os_ver': '15',
-        'phonetype': '24122RKC7C',
-        'tmeAppID': 'qqmusiclight',
-        'nettype': 'NETWORK_WIFI',
-      },
-      'req_0': {
-        'method': 'DoSearchForQQMusicLite',
-        'module': 'music.search.SearchCgiService',
-        'param': {
-          'search_id': searchId,
-          'remoteplace': 'search.android.keyboard',
-          'query': params['text'],
-          'search_type': 0,
-          'num_per_page': params['limit'],
-          'page_num': params['offset'],
-          'highlight': 0,
-          'nqc_flag': 0,
-          'page_id': 1,
-          'grp': 1,
-        },
-      },
-    }),
-    {..._qmBrowserHeaders, 'Content-Type': 'text/plain; charset=utf-8'},
-  );
-  return body;
-}
-
-List<dynamic> _qqSearchParseBody(String? body) {
-  if (body == null || body.isEmpty) return [];
-  try {
-    final Map<String, dynamic> data = jsonDecode(body);
-    final songList = _qqSearchRawSongs(data);
-    if (songList == null) return [];
-    return songList.whereType<Map<String, dynamic>>().map((item) {
-      final singerList = item['singer'] as List?;
-      String? singer;
-      if (singerList != null && singerList.isNotEmpty) {
-        singer = singerList
-            .map((s) => s['name']?.toString())
-            .where((n) => n != null)
-            .join('、');
-      }
-      final album = item['album'];
-      final albumMid =
-          item['albummid']?.toString() ??
-          (album is Map ? album['mid']?.toString() ?? '' : '');
-      final albumName =
-          item['albumname']?.toString() ??
-          (album is Map ? album['name']?.toString() ?? '' : '');
-      final picUrl = albumMid.isNotEmpty
-          ? 'https://y.gtimg.cn/music/photo_new/T002R800x800M000$albumMid.jpg'
-          : '';
-      final title = item['title']?.toString() ?? item['songname']?.toString();
-      final name = item['name']?.toString();
-      return {
-        'id': (item['id'] ?? item['songid'])?.toString() ?? '',
-        'mid': (item['mid'] ?? item['songmid'])?.toString() ?? '',
-        'title': (title != null && title.isNotEmpty)
-            ? title
-            : (name != null && name.isNotEmpty ? name : 'UNKNOWN'),
-        'artist': singer ?? 'UNKNOWN',
-        'album': albumName,
-        'interval': int.tryParse(item['interval']?.toString() ?? '0') ?? 0,
-        'picUrl': picUrl,
-      };
-    }).toList();
-  } catch (_) {
-    return [];
-  }
-}
-
-List<dynamic>? _qqSearchRawSongs(Map<String, dynamic> data) {
-  for (final key in const ['req_0', 'req_1', 'music.search.SearchCgiService']) {
-    final body = data[key]?['data']?['body'];
-    if (body is! Map) continue;
-    final itemSong = body['item_song'];
-    if (itemSong is List && itemSong.isNotEmpty) return itemSong;
-    final song = body['song'];
-    if (song is Map) {
-      final list = song['list'];
-      if (list is List && list.isNotEmpty) return list;
-    }
-  }
-  final webList = data['data']?['song']?['list'];
-  if (webList is List && webList.isNotEmpty) return webList;
-  return null;
-}
-
 Future<List<dynamic>> qqSearchIsolate({
   required String text,
   required int offset,
@@ -801,7 +646,10 @@ Future<List<dynamic>> qqSearchIsolate({
   Duration? timeout,
 }) async {
   return _runCancelable(
-    () => _qqSearchInIsolate({'text': text, 'offset': offset, 'limit': limit}),
+    () async {
+      final results = await qq_rust.qqSearch(keyword: text, offset: offset, limit: limit);
+      return results.cast<Map<String, dynamic>>();
+    },
     timeout: _effectiveTimeout(timeout, const Duration(seconds: 8)),
     timeoutValue: const [],
   );
