@@ -622,9 +622,13 @@ function Test-KeyFiles([string]$appDir) {
         "dll\BASS\bass_fx.dll",
         "dll\BASS\bassmix.dll",
         "desktop_lyric\desktop_lyric.exe",
+        "desktop_lyric\data\app.so",
         "desktop_lyric\fonts\PretendardVariable.ttf",
         "desktop_lyric\fonts\MaterialIcons-Regular.otf"
     )
+    if (-not (Test-Path -LiteralPath (Join-Path $appDir "desktop_lyric\data\flutter_assets") -PathType Container)) {
+        $missing += "desktop_lyric\data\flutter_assets"
+    }
     $missing = @()
     foreach ($rp in $required) {
         if (-not (Test-Path -LiteralPath (Join-Path $appDir $rp) -PathType Leaf)) { $missing += $rp }
