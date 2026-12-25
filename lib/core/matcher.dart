@@ -6,6 +6,7 @@ import 'package:pure_music/library/audio_library.dart';
 import 'package:pure_music/services/online_lyric/models/lyric_entry.dart'
     hide LyricFormat;
 import 'package:pure_music/lyric/lrc.dart';
+import 'package:pure_music/lyric/lyric_format.dart';
 import 'package:pure_music/lyric/lyric.dart';
 import 'package:pure_music/lyric/lyric_source.dart';
 import 'package:pure_music/lyric/krc.dart';
@@ -1934,7 +1935,7 @@ Future<Lyric?> _getQQSyncLyric(
 
     final parsed = await lyricResult.toParsedLyric();
     if (parsed != null && parsed.isNotEmpty) {
-      return _parsedToLyric(parsed, rawText: lyricResult.mainLyric);
+      return parsedToLyric(parsed, rawText: lyricResult.mainLyric);
     }
     log.onlineLyric.debug(
       'legacy',
@@ -1982,22 +1983,24 @@ Future<Lyric?> _getKugouSyncLyric(
           }).toList();
           final length = entry.nextTime - entry.start;
           syncLines.add(
-            SyncLyricLine(entry.start, length, words, entry.translation)
+            SyncLyricLine(entry.start, length, words, entry.translation, null, entry.secondary)
               ..romanLyric = entry.romanization,
           );
         } else {
           final length = entry.nextTime - entry.start;
           if (entry.content.isEmpty) {
-            syncLines.add(SyncLyricLine(entry.start, length, []));
+            syncLines.add(SyncLyricLine(entry.start, length, [], null, null, entry.secondary));
           } else {
             syncLines.add(
               SyncLyricLine(entry.start, length, [
                 SyncLyricWord(entry.start, length, entry.content),
-              ], entry.translation)..romanLyric = entry.romanization,
+              ], entry.translation, entry.romanization, entry.secondary),
             );
           }
         }
       }
+      // 对唱：按歌手标签分左右声部（v1 左 / v2 右），无标签行继承上一个声部
+      assignDuetAgents(syncLines, duetSingerOf);
       final result = Krc(syncLines, LyricFormat.local, lyricResult.mainLyric);
       return _postStripMetadata(result);
     }
@@ -2029,7 +2032,7 @@ Future<Lyric?> _getNeSyncLyric(int neSongId, {Duration? timeout}) async {
 
     final parsed = await lyricResult.toParsedLyric();
     if (parsed != null && parsed.isNotEmpty) {
-      return _parsedToLyric(parsed, rawText: lyricResult.mainLyric);
+      return parsedToLyric(parsed, rawText: lyricResult.mainLyric);
     }
     log.onlineLyric.debug(
       'legacy',
@@ -2082,7 +2085,8 @@ Future<Lyric?> getAmllLyric(String id) async {
   return getOnlineLyric(amllTtmlFile: id);
 }
 
-Lyric? _parsedToLyric(ParsedLyricResult parsed, {String? rawText}) {
+/// 在线歌词解析结果转 Lyric：补对唱歌手标签（secondary）与左右声部（agent）。
+Lyric? parsedToLyric(ParsedLyricResult parsed, {String? rawText}) {
   log.onlineLyric.info(
     'legacy',
     '[parsedToLyric] hasWordByWord=${parsed.hasWordByWord} format=${parsed.format.name} lines=${parsed.lines.length}',
@@ -2102,8 +2106,14 @@ Lyric? _parsedToLyric(ParsedLyricResult parsed, {String? rawText}) {
         }).toList();
         final length = entry.nextTime - entry.start;
         syncLines.add(
-          SyncLyricLine(entry.start, length, words, entry.translation)
-            ..romanLyric = entry.romanization,
+          SyncLyricLine(
+            entry.start,
+            length,
+            words,
+            entry.translation,
+            entry.romanization,
+            entry.secondary,
+          ),
         );
       } else {
         final length = entry.nextTime - entry.start;
@@ -2112,13 +2122,20 @@ Lyric? _parsedToLyric(ParsedLyricResult parsed, {String? rawText}) {
           syncLines.add(SyncLyricLine(entry.start, length, []));
         } else {
           syncLines.add(
-            SyncLyricLine(entry.start, length, [
-              SyncLyricWord(entry.start, length, entry.content),
-            ], entry.translation)..romanLyric = entry.romanization,
+            SyncLyricLine(
+              entry.start,
+              length,
+              [SyncLyricWord(entry.start, length, entry.content)],
+              entry.translation,
+              entry.romanization,
+              entry.secondary,
+            ),
           );
         }
       }
     }
+    // 对唱：按歌手标签分左右声部（v1 左 / v2 右），无标签行继承上一个声部
+    assignDuetAgents(syncLines, duetSingerOf);
     final result = Qrc(syncLines, LyricFormat.local, rawText);
     return _postStripMetadata(result);
   }
@@ -2137,6 +2154,7 @@ Lyric? _parsedToLyric(ParsedLyricResult parsed, {String? rawText}) {
       entry.content,
       requiredIsBlank: entry.content.isEmpty,
       translation: entry.translation,
+      secondary: entry.secondary,
     )..romanLyric = entry.romanization;
     // 设置歌词行时长：前奏/间奏空白行需要正确的 length 才能被 UI 显示
     if (entry.content.isEmpty) {
@@ -2148,6 +2166,8 @@ Lyric? _parsedToLyric(ParsedLyricResult parsed, {String? rawText}) {
     }
     unsyncLines.add(line);
   }
+  // 对唱：按歌手标签分左右声部（v1 左 / v2 右），无标签行继承上一个声部
+  assignDuetAgents(unsyncLines, duetSingerOf);
   final result = Lrc(unsyncLines, LyricFormat.web, rawText);
   return _postStripMetadata(result);
 }
