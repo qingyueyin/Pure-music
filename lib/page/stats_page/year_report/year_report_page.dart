@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -12,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:pure_music/component/motion.dart';
+import 'package:pure_music/core/color_extraction.dart';
 import 'package:pure_music/core/design_tokens.dart';
 import 'package:pure_music/core/paths.dart' as app_paths;
 import 'package:pure_music/core/settings.dart';
@@ -20,6 +20,7 @@ import 'package:pure_music/library/audio_library.dart';
 import 'package:pure_music/page/stats_page/stats_shared.dart';
 import 'package:pure_music/page/stats_page/year_report/year_report_data.dart';
 import 'package:pure_music/remote/remote_library.dart';
+import 'package:pure_music/services/native/media_metadata_service.dart';
 import 'package:pure_music/services/native/playback_stats_service.dart';
 
 enum _Chapter {
@@ -61,8 +62,7 @@ abstract final class _Yr {
 
 /// 年度收听报告：整屏分页的沉浸式报告。
 ///
-/// 每章占满一屏，用滚轮或方向键翻页；宽窗口左侧固定章节目录，中窗口用顶部 chip 条，
-/// 窄窗口只保留返回按钮。视觉全部走主题 token 与统计页现成组件。
+/// 每章占满一屏，用滚轮或方向键翻页；宽窗口顶部 chip 条导航；窄窗口只保留返回按钮。视觉全部走主题 token 与统计页现成组件。
 class YearReportPage extends StatefulWidget {
   const YearReportPage({super.key, this.year});
 
@@ -96,6 +96,8 @@ class _YearReportPageState extends State<YearReportPage>
   int _activeChapter = 0;
   final Set<int> _revealed = {0};
 
+  final Map<int, Color> _chapterSeedColors = {};
+
   bool get _reduceMotion =>
       !AppSettings.instance.enableContentTransitionMotion ||
       MediaQuery.disableAnimationsOf(context);
@@ -103,7 +105,7 @@ class _YearReportPageState extends State<YearReportPage>
   @override
   void initState() {
     super.initState();
-    if (!kDebugMode && !yearReportWindowOpen(DateTime.now())) {
+    if (!yearReportWindowOpen(DateTime.now())) {
       _loading = false;
       return;
     }
@@ -128,6 +130,7 @@ class _YearReportPageState extends State<YearReportPage>
         _report = report;
         _loading = false;
       });
+      unawaited(_extractChapterColors(report));
       _startIntro();
     } catch (_) {
       if (!mounted) return;
@@ -136,6 +139,45 @@ class _YearReportPageState extends State<YearReportPage>
         _failed = true;
       });
     }
+  }
+
+  Future<void> _extractChapterColors(YearReport report) async {
+    Future<Color?> seedFor(Audio? audio) async {
+      if (audio == null) return null;
+      try {
+        final result = await MediaMetadataService.instance.getPictureAndColors(
+          path: audio.path,
+          width: 64,
+          height: 64,
+          numColors: 4,
+        );
+        if (result.colors.isEmpty) return null;
+        return selectThemeSeedColor(result.colors.map(Color.new).toList());
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final topSong = report.song?.audio;
+    final busiestDaySong = report.busiestDay?.topTrack?.audio;
+    final loopSong = report.loop?.track.audio;
+
+    final results = await Future.wait([
+      seedFor(topSong),
+      seedFor(busiestDaySong),
+      seedFor(loopSong),
+    ]);
+
+    if (!mounted) return;
+    setState(() {
+      // 序章/节拍：纯统计无代表乐曲，fallback 主题色
+      // 加冕：年度歌曲封面
+      if (results[0] != null) _chapterSeedColors[2] = results[0]!;
+      // 高光之日：最忙那天播放最多的歌
+      if (results[1] != null) _chapterSeedColors[3] = results[1]!;
+      // 朝夕相伴：单曲循环的歌
+      if (results[2] != null) _chapterSeedColors[4] = results[2]!;
+    });
   }
 
   void _close() {
@@ -297,7 +339,7 @@ class _YearReportPageState extends State<YearReportPage>
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final report = _report;
-    final closed = !kDebugMode && !yearReportWindowOpen(DateTime.now());
+    final closed = !yearReportWindowOpen(DateTime.now());
     return Scaffold(
       backgroundColor: scheme.surface,
       body: Focus(
@@ -309,7 +351,10 @@ class _YearReportPageState extends State<YearReportPage>
           child: Stack(
             children: [
               Positioned.fill(
-                child: _ReportBackground(variant: _activeChapter),
+                child: _ReportBackground(
+                  variant: _activeChapter,
+                  seedColor: _chapterSeedColors[_activeChapter],
+                ),
               ),
               Positioned.fill(
                 child: SafeArea(
@@ -413,21 +458,6 @@ class _YearReportPageState extends State<YearReportPage>
   Widget _content(YearReport report) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final useRail =
-            constraints.maxWidth >= 1100 && constraints.maxHeight >= 360;
-        if (useRail) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _ChapterRail(
-                year: report.year,
-                active: _activeChapter,
-                onSelected: _goToChapter,
-              ),
-              Expanded(child: _pagerView(report)),
-            ],
-          );
-        }
         return Column(
           children: [
             if (constraints.maxWidth >= 640)
@@ -2407,119 +2437,6 @@ class _IntroVeil extends StatelessWidget {
   }
 }
 
-class _ChapterRail extends StatelessWidget {
-  const _ChapterRail({
-    required this.year,
-    required this.active,
-    required this.onSelected,
-  });
-
-  final int year;
-  final int active;
-  final ValueChanged<int> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: 200,
-      padding: const EdgeInsets.fromLTRB(
-        Spacing.md,
-        Spacing.lg,
-        Spacing.sm,
-        Spacing.lg,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(left: Spacing.sm),
-            child: Text(
-              '$year',
-              style: TextStyle(
-                fontSize: AppType.display,
-                height: 1,
-                fontWeight: AppType.weightBold,
-                color: scheme.onSurface,
-              ),
-            ),
-          ),
-          const SizedBox(height: Spacing.xs),
-          Padding(
-            padding: const EdgeInsets.only(left: Spacing.sm),
-            child: Text(
-              '目 录',
-              style: TextStyle(
-                fontSize: AppType.microlabel,
-                letterSpacing: 4,
-                fontWeight: AppType.weightSemibold,
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          const SizedBox(height: Spacing.lg),
-          for (var i = 0; i < _Chapter.values.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: Spacing.xs),
-              child: _railItem(context, i, scheme),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _railItem(BuildContext context, int index, ColorScheme scheme) {
-    final chapter = _Chapter.values[index];
-    final selected = index == active;
-    final foreground = selected
-        ? scheme.onSecondaryContainer
-        : scheme.onSurfaceVariant;
-    return Material(
-      color: selected ? scheme.secondaryContainer : Colors.transparent,
-      borderRadius: AppRadius.smCircular,
-      child: InkWell(
-        onTap: () => onSelected(index),
-        borderRadius: AppRadius.smCircular,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: Spacing.md,
-            vertical: 10,
-          ),
-          child: Row(
-            children: [
-              Icon(chapter.icon, size: 18, color: foreground),
-              const SizedBox(width: Spacing.sm),
-              Expanded(
-                child: Text(
-                  chapter.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.body,
-                    fontWeight: selected
-                        ? AppType.weightSemibold
-                        : AppType.weightRegular,
-                    color: foreground,
-                  ),
-                ),
-              ),
-              const SizedBox(width: Spacing.sm),
-              Text(
-                '0${index + 1}',
-                style: TextStyle(
-                  fontSize: AppType.microlabel,
-                  letterSpacing: 1,
-                  fontWeight: AppType.weightSemibold,
-                  color: foreground.withValues(alpha: selected ? 0.8 : 0.45),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 class _ChapterChips extends StatelessWidget {
   const _ChapterChips({required this.active, required this.onSelected});
@@ -2563,19 +2480,35 @@ class _ChapterChips extends StatelessWidget {
   }
 }
 
-/// 年度报告背景：用当前主题的配色铺一层静态光斑，换章时按构图淡入切换。
-/// 不挂着色器、不挂 Ticker，翻页时零重绘；颜色跟随应用主题的明暗与主色。
+/// 年度报告背景：用本章代表性歌曲封面取色铺一层静态光斑，换章时按构图淡入切换。
+/// 不挂着色器、不挂 Ticker，翻页时零重绘；无封面时 fallback 到主题色。
 class _ReportBackground extends StatelessWidget {
-  const _ReportBackground({this.variant = 0});
+  const _ReportBackground({this.variant = 0, this.seedColor});
 
   /// 章节序号，决定光斑构图，让每章背景不一样。
   final int variant;
+
+  /// 从本章代表性歌曲封面提取的种子色；null 时用主题色。
+  final Color? seedColor;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final veil = dark ? const [0.6, 0.82, 0.96] : const [0.78, 0.9, 0.97];
+    final washColors = seedColor != null
+        ? [
+            seedColor!,
+            Color.lerp(seedColor!, scheme.primary, 0.35)!,
+            Color.lerp(seedColor!, scheme.tertiary, 0.55)!,
+            Color.lerp(seedColor!, scheme.secondary, 0.75)!,
+          ]
+        : [
+            scheme.primary,
+            scheme.tertiary,
+            scheme.primaryContainer,
+            scheme.secondary,
+          ];
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -2589,14 +2522,9 @@ class _ReportBackground extends StatelessWidget {
             children: [...previousChildren, ?currentChild],
           ),
           child: RepaintBoundary(
-            key: ValueKey('$variant#$dark'),
+            key: ValueKey('$variant#$dark#${seedColor?.toARGB32 ?? 0}'),
             child: _ThemeWash(
-              colors: [
-                scheme.primary,
-                scheme.tertiary,
-                scheme.primaryContainer,
-                scheme.secondary,
-              ],
+              colors: washColors,
               dark: dark,
               variant: variant,
             ),

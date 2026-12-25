@@ -292,7 +292,7 @@ class _StatsPageState extends State<StatsPage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (kDebugMode || yearReportWindowOpen(DateTime.now())) ...[
+          if (yearReportWindowOpen(DateTime.now())) ...[
             _yearReportBanner(scheme),
             const SizedBox(height: Spacing.lg),
           ],

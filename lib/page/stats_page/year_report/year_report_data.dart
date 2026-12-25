@@ -1,16 +1,13 @@
 import 'package:pure_music/library/audio_library.dart';
 import 'package:pure_music/services/native/playback_stats_service.dart';
 
-/// 临时开关：测试期间常开，显示当年报告；上线前改回 false。
-const bool _yearReportAlwaysOpen = false;
-
 /// 年度报告归属的年份：12 月为当年，其余月份看上一期报告。
 int yearReportYear(DateTime now) =>
-    _yearReportAlwaysOpen || now.month == 12 ? now.year : now.year - 1;
+    now.month == 12 ? now.year : now.year - 1;
 
 /// 报告只在每年 12 月 1 日至次年 1 月 31 日可读。
 bool yearReportWindowOpen(DateTime now) =>
-    _yearReportAlwaysOpen || now.month == 12 || now.month == 1;
+    now.month == 12 || now.month == 1;
 
 class YearReportTrack {
   const YearReportTrack(this.audio, this.plays);
