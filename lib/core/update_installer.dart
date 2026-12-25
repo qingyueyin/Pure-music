@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:path/path.dart' as p;
+import 'package:pure_music/core/preference.dart';
 import 'package:pure_music/core/settings.dart';
 import 'package:pure_music/core/update_checker.dart';
 import 'package:pure_music/core/utils.dart';
@@ -828,7 +830,18 @@ class UpdateInstaller {
     required CancelToken cancelToken,
     required UpdateProgressCallback onProgress,
   }) async {
-    final response = await Dio().get<ResponseBody>(
+    final dio = Dio();
+    final proxy = AppPreference.instance.downloadProxy;
+    if (proxy != null && proxy.isNotEmpty) {
+      dio.httpClientAdapter = IOHttpClientAdapter(
+        createHttpClient: () {
+          final client = HttpClient();
+          client.findProxy = (uri) => 'PROXY $proxy';
+          return client;
+        },
+      );
+    }
+    final response = await dio.get<ResponseBody>(
       url,
       cancelToken: cancelToken,
       options: Options(
