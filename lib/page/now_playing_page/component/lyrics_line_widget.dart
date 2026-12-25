@@ -116,7 +116,7 @@ class LyricsLineWidget extends StatefulWidget {
   final VoidCallback? onTap;
   final ValueChanged<double>? onSeekCollapseHeightDelta;
 
-  /// 保留给内存监控调用；歌词模糊已改为 painter 内绘制。
+  /// 保留给内存监控调用；歌词模糊在 painter 内绘制。
   static void clearBlurFilterCache() {}
 
   @override

@@ -285,7 +285,7 @@ bool lyricUsesSoftLift(String text) {
 
 /// 软弹簧参数：m=0.9 / k=90 / c=15（ζ≈0.833）。
 /// 0.15s 过半、0.31s 到 90%、0.40s 到 98%，峰值速度约 8px/s（2px 幅度）；
-/// 原来的 120–280ms 临界阻尼快 4 倍，看起来像抽一下。
+/// 临界阻尼会使上抬产生抖动。
 double lyricLiftSpring(double tSec) {
   if (tSec <= 0) return 0;
   const mass = 0.9;
@@ -4152,7 +4152,7 @@ class LyricsLinePainter extends CustomPainter {
   /// 翻译/罗马音段落：同样的文本、样式、宽度直接复用上一次的排版结果。
   ///
   /// 副轨文字在一行显示期间不会变，但主行逐字高亮每帧都会重画整行，
-  /// 之前每帧都要重排这几段（实测每帧 6 段、约 2.7ms），是 UI 线程最大的一笔。
+  /// 每帧重排这几段是 UI 线程最大的性能开销。
   TextPainter _obtainSubPainter({
     required String text,
     required Color color,

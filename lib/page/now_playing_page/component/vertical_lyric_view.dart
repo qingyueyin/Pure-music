@@ -3147,7 +3147,7 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
                     child: ListView.builder(
                       key: const ValueKey('lyric_list_view_inner'),
                       controller: scrollController,
-                      addAutomaticKeepAlives: true, // 改为 true，保持 Widget 状态
+                      addAutomaticKeepAlives: true, // 保持 Widget 状态
                       // 每行单独成层：只有正在唱的那行每帧重画，其它行由引擎复用。
                       addRepaintBoundaries: true,
                       scrollCacheExtent: ScrollCacheExtent.pixels(

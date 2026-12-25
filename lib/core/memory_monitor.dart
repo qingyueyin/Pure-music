@@ -498,10 +498,8 @@ class MemoryMonitorService {
     if (!WindowRenderGate.instance.framesEnabled.value) return;
     final now = DateTime.now();
     final playingPath = PlayService.existingPlaybackService?.nowPlaying?.path;
-    // 实测这个应用播放/浏览时常驻 400–500MB。原来 550/700/800 高于常驻占用，
-    // 等于从不触发。三档改到 420/540/660：正常使用能跑到 tier-1 缓存卫生，
-    // 超过 540 再收冷封面，660 做泄漏兜底；tier-3 不换出工作集，
-    // 真正的内存压力仍由 hidden deep clean 按系统可用内存处理。
+    // 三档阈值：正常使用触发 tier-1 缓存卫生，超 tier-2 清理冷封面，
+    // tier-3 不换出工作集，实际内存压力仍由 hidden deep clean 按系统可用内存处理。
     const tier1Threshold = 420;
     const tier2Threshold = 540;
     const tier3Threshold = 660;
@@ -653,8 +651,7 @@ class MemoryMonitorService {
     AudioLibrary.instance.trimCollectionThumbnailRetention(64);
     CoverImageCache.instance.trimMemory(keepPath: playingPath);
     CoverImageCache.instance.trimSmall(keepEntries: 64);
-    // 省内存模式：切歌后的 8 秒是自然空档，这时把工作集还给系统，
-    // 实测 60 分钟 12 切歌能稳在 203/299MB（不开是 382/470）。
+    // 省内存模式：切歌后 8 秒的空闲窗口，把工作集还给系统。
     // 代价是要重新触页（磁盘 I/O），属于「用 I/O 换内存」。
     if (AppSettings.instance.aggressiveMemoryTrim) {
       final dropped = _trimWorkingSet();

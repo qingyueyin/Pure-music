@@ -136,7 +136,7 @@ class MediaMetadataService {
     required int numColors,
   }) async {
     // remote:// 不是真实文件路径，送进 Rust 会报「路径过长」并刷屏。
-    // 远程曲目改为：先拿到封面字节，再在 Dart 侧量化主色，
+    // 远程曲目：先获取封面字节，再在 Dart 侧量化主色，
     // 否则播放页的背景渐变会整块消失（取不到色就没有渐变）。
     if (remoteSourceIdOf(path) != null) {
       final target = math.max(math.max(width, height), 160);

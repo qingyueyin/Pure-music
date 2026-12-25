@@ -24,7 +24,7 @@ class FlowingLightTuning {
     this.coverViewportEdges = false,
   });
 
-  /// 2026-10 到 2026-12 在用的参数，留作 A/B 的 before 侧。
+  /// A/B 对照基线参数：decodeSize 256、downsampleLow 8.0、frameInterval 66ms、primaryBlurScale 1.0。
   static const legacy = FlowingLightTuning(
     decodeSize: 256,
     downsampleLow: 8.0,
@@ -33,8 +33,7 @@ class FlowingLightTuning {
     primaryBlurScale: 1.0,
   );
 
-  /// 2026-12-24 起的参数：封面解码 512、取景 1/4（高 dpi 1/6）、出帧间隔 33ms
-  /// （Windows 定时器粒度 15.625ms，实际落在 31.25ms，约 32fps）。
+  /// 当前配置：decodeSize 512、downsampleLow 4.0、frameInterval 33ms（约 32fps，受 Windows 定时器粒度 15.625ms 约束）。
   static const current = FlowingLightTuning();
 
   /// 封面解码后的最长边像素。
