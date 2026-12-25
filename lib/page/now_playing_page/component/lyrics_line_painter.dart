@@ -978,6 +978,22 @@ bool _isOkuriganaBreakBefore(List<String> chars, int index) {
   return i >= 0 && _isKanjiChar(chars[i]);
 }
 
+/// 断行单元是否是单字 CJK 词：单元只含一个汉字/中文字符。
+/// 两侧都是单字 CJK 的相邻边界最容易碎，断行时加重惩罚。
+bool _isSingleCjkUnit(List<String> flatChars, int start, String first) {
+  final code = first.runes.first;
+  final isCjk = (code >= 0x4E00 && code <= 0x9FFF) ||
+      (code >= 0x3400 && code <= 0x4DBF) ||
+      (code >= 0x3000 && code <= 0x30FF);
+  if (!isCjk) return false;
+  if (start + 1 >= flatChars.length) return true;
+  final nextCode = flatChars[start + 1].runes.first;
+  final nextIsCjk = (nextCode >= 0x4E00 && nextCode <= 0x9FFF) ||
+      (nextCode >= 0x3400 && nextCode <= 0x4DBF) ||
+      (nextCode >= 0x3000 && nextCode <= 0x30FF);
+  return !nextIsCjk;
+}
+
 class _MeasuredWord {
   final List<String> chars;
   final List<double> widths;
@@ -1108,6 +1124,8 @@ Set<int>? balancedLyricBreaks({
   final punctBonus = maxWidth * maxWidth * 0.03;
   final scriptBonus = maxWidth * maxWidth * 0.05;
   final inTokenPenalty = maxWidth * maxWidth * 0.06;
+  // 单字 CJK 词相邻：两侧断行单元都是单字 CJK，边界极易碎，惩罚高于普通汉字交界
+  final singleCjkPenalty = maxWidth * maxWidth * 0.14;
   // 没有假名的行（中文等）用虚词规则，避免拆开「的就」「都写」这类组合
   final cjkOnly = !flatChars.any(_isKanaChar);
   for (var u = 1; u < n; u++) {
@@ -1145,6 +1163,10 @@ Set<int>? balancedLyricBreaks({
       }
     } else if (_isKanjiChar(prevLast) && _isKanjiChar(first)) {
       breakCost[u] += kanjiPenalty;
+    } else if (cjkOnly &&
+        _isSingleCjkUnit(flatChars, unitStarts[u - 1], unitFirst[u - 1]) &&
+        _isSingleCjkUnit(flatChars, unitStarts[u], unitFirst[u])) {
+      breakCost[u] += singleCjkPenalty;
     }
   }
 
