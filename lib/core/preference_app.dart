@@ -89,6 +89,7 @@ class AppPreference {
   String updateRepoSlug = defaultUpdateRepoSlug;
   String? updateChannel;
   bool autoCheckUpdate = true;
+  String? downloadProxy;
   String? lastUpdateCheckTime;
   String? lastSeenUpdateTag;
   List<String> updateCheckUrls = List.of(defaultUpdateCheckUrls);
@@ -204,6 +205,7 @@ class AppPreference {
       prefMap['autoCheckUpdate'],
       defaultValue: true,
     );
+    downloadProxy = _normalizedNullableString(prefMap['downloadProxy']);
     lastUpdateCheckTime = _normalizedNullableString(
       prefMap['lastUpdateCheckTime'],
     );
@@ -259,6 +261,7 @@ class AppPreference {
         'updateRepoSlug': updateRepoSlug,
         'updateChannel': updateChannel,
         'autoCheckUpdate': autoCheckUpdate,
+        'downloadProxy': downloadProxy,
         'lastUpdateCheckTime': lastUpdateCheckTime,
         'lastSeenUpdateTag': lastSeenUpdateTag,
         'updateCheckUrls': updateCheckUrls,

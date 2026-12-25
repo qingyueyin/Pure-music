@@ -36,6 +36,8 @@ class AboutTabContent extends StatelessWidget {
         const _AboutUpdateChannelItem(),
         const SizedBox(height: 16.0),
         const _AboutAutoUpdateItem(),
+        const SizedBox(height: 16.0),
+        const _AboutDownloadProxyItem(),
         const SizedBox(height: 24.0),
         const SettingsSectionHeader('相关链接'),
         const SizedBox(height: 4.0),
@@ -482,6 +484,46 @@ class _AboutAutoUpdateItemState extends State<_AboutAutoUpdateItem> {
           setState(() => AppPreference.instance.autoCheckUpdate = value);
           await AppPreference.instance.save();
         },
+      ),
+    );
+  }
+}
+
+class _AboutDownloadProxyItem extends StatefulWidget {
+  const _AboutDownloadProxyItem();
+
+  @override
+  State<_AboutDownloadProxyItem> createState() => _AboutDownloadProxyItemState();
+}
+
+class _AboutDownloadProxyItemState extends State<_AboutDownloadProxyItem> {
+  late TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: AppPreference.instance.downloadProxy ?? '');
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsTile(
+      description: '下载代理',
+      subtitle: _controller.text.isEmpty ? '自动检测' : _controller.text,
+      action: TextButton(
+        onPressed: () async {
+          final proxy = _controller.text.trim();
+          AppPreference.instance.downloadProxy = proxy.isEmpty ? null : proxy;
+          await AppPreference.instance.save();
+          if (mounted) setState(() {});
+        },
+        child: const Text('保存'),
       ),
     );
   }
