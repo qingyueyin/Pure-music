@@ -2434,7 +2434,12 @@ class LyricsLinePainter extends CustomPainter {
       final bw = bounds.width <= 0 ? 1.0 : bounds.width;
       final sweepP = ((highlightR - left) / bw).clamp(0.0, 1.0);
       final feather = (_featherPx / bw).clamp(0.04, 0.18);
-      final p1 = (sweepP + feather * 0.35).clamp(sweepP, 1.0);
+      // 淡出段整个落在唱标之前：唱标右侧还没扫到的字不再被渐变带带亮，
+      // 静息透明度固定、不随唱标漂移。段宽从 0.35 收窄到 0.25，
+      // 扫光前沿更实，已扫与未扫的对比更明显。
+      final featherSpan = feather * 0.25;
+      final p0 = (sweepP - featherSpan).clamp(0.0, sweepP);
+      final p1 = sweepP;
       final featherEnd = left + bw * p1;
       final clippedHighlightR = highlightR.clamp(left, right).toDouble();
       final clipPad = fontSize * 0.35 + 12.0;
@@ -2453,7 +2458,7 @@ class LyricsLinePainter extends CustomPainter {
             playedTextColor,
             playedTextColor.withValues(alpha: 0.0),
           ],
-          stops: [0.0, sweepP, p1],
+          stops: [0.0, p0, p1],
         ).createShader(bounds);
 
       if (isMainVocalActive && config.liftStyle == LyricLiftStyle.cosine) {
