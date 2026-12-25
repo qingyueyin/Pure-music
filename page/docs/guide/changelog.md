@@ -70,7 +70,7 @@ description: Pure Music 更新日志，自 2.0.0 起按版本折叠。
 
 **此次更新贡献者**
 
-- @Timer
+- @Timer-u
 
 </details>
 
