@@ -4746,16 +4746,17 @@ class _DesktopBasicGroupState extends State<_DesktopBasicGroup>
             ),
           ),
           const SizedBox(height: 16),
-          SettingsTile(
-            description: '对唱模式',
-            subtitle: '识别「歌手：」前缀，拆分为主/次文本分角色显示',
-            action: Switch(
-              value: settings.desktopDuetMode,
-              onChanged: (v) => updateDesktopLyricConfig(
-                () => settings.desktopDuetMode = v,
-              ),
-            ),
-          ),
+          // 对唱模式：渲染侧未实现，暂不展示开关
+          // SettingsTile(
+          //   description: '对唱模式',
+          //   subtitle: '识别「歌手：」前缀，拆分为主/次文本分角色显示',
+          //   action: Switch(
+          //     value: settings.desktopDuetMode,
+          //     onChanged: (v) => updateDesktopLyricConfig(
+          //       () => settings.desktopDuetMode = v,
+          //     ),
+          //   ),
+          // ),
         ],
       ],
     );
