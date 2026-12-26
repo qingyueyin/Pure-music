@@ -205,6 +205,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client init failed: {}", e))?;
+    let mut last_err: Option<String> = None;
 
     // ag-1 加密接口
     if !keyword.is_empty() {
@@ -238,6 +239,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
                 }
             }
         }
+        last_err = Some("ag-1 no songs".to_string());
     }
 
     // 降级：desktop 接口（双 host）
@@ -272,6 +274,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
                 }
             }
         }
+        last_err = Some("desktop no songs".to_string());
     }
 
     // 降级：web 接口（GET）
@@ -301,6 +304,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
                 }
             }
         }
+        last_err = Some("web no songs".to_string());
     }
 
     // 降级：lite 接口
@@ -337,9 +341,10 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
                 return Ok(songs);
             }
         }
+        last_err = Some("lite no songs".to_string());
     }
 
-    Ok(vec![])
+    Err(last_err.unwrap_or_else(|| "QQ search failed".to_string()))
 }
 
 #[cfg(test)]
