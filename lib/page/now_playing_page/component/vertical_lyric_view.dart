@@ -2030,6 +2030,32 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
     );
   }
 
+  /// 目标行整行是否已在视口外：阶梯跳变对视口外的目标相当于硬切，
+  /// 这种情况改走平滑滚动把焦点接回来。
+  bool _isLineOutsideViewport(int lineIndex) {
+    final offsets = _cachedOffsets;
+    final heights = _cachedHeights;
+    if (!scrollController.hasClients ||
+        offsets == null ||
+        heights == null ||
+        lineIndex < 0 ||
+        lineIndex >= offsets.length ||
+        lineIndex >= heights.length) {
+      return false;
+    }
+    final position = scrollController.position;
+    final topPadding = lyricListTopPadding(
+      viewportHeight: position.viewportDimension,
+      centerVertically: widget.centerVertically,
+      enableEdgeSpacer: widget.enableEdgeSpacer,
+      alignment: widget.currentLineAlignment,
+    );
+    final lineTop = topPadding + offsets[lineIndex];
+    final lineBottom = lineTop + heights[lineIndex];
+    return lineBottom <= position.pixels ||
+        lineTop >= position.pixels + position.viewportDimension;
+  }
+
   double? _targetScrollOffsetFor(int lineIndex) {
     if (!scrollController.hasClients) return null;
     if (_cachedOffsets == null ||
@@ -2347,11 +2373,15 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
           _staggerTargetOffset(request.lineIndex) ??
           _targetScrollOffsetFor(request.lineIndex);
       if (staggerTarget != null) {
-        _staggerScrollTo(
-          staggerTarget,
-          clearPendingStagger: request.lineIndex == _mainLine,
-        );
-        _scrollState = LyricScrollState.idle;
+        if (_isLineOutsideViewport(request.lineIndex)) {
+          _animateTo(staggerTarget);
+        } else {
+          _staggerScrollTo(
+            staggerTarget,
+            clearPendingStagger: request.lineIndex == _mainLine,
+          );
+          _scrollState = LyricScrollState.idle;
+        }
         return;
       }
     }
