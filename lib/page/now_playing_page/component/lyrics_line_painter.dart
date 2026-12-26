@@ -1163,10 +1163,12 @@ Set<int>? balancedLyricBreaks({
       }
     } else if (_isKanjiChar(prevLast) && _isKanjiChar(first)) {
       breakCost[u] += kanjiPenalty;
-    } else if (cjkOnly &&
-        _isSingleCjkUnit(flatChars, unitStarts[u - 1], unitFirst[u - 1]) &&
-        _isSingleCjkUnit(flatChars, unitStarts[u], unitFirst[u])) {
-      breakCost[u] += singleCjkPenalty;
+      // 两侧都是单字 CJK 词时加重惩罚；这条分支先匹配，必须在这里叠加
+      if (cjkOnly &&
+          _isSingleCjkUnit(flatChars, unitStarts[u - 1], unitFirst[u - 1]) &&
+          _isSingleCjkUnit(flatChars, unitStarts[u], unitFirst[u])) {
+        breakCost[u] += singleCjkPenalty;
+      }
     }
   }
 
