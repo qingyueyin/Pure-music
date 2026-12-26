@@ -227,13 +227,16 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
         let ts = now_ms();
         let enc = ag1_encrypt_base64(body_str)?;
         let url = format!("https://u.y.qq.com/cgi-bin/musics.fcg?_={}&encoding=ag-1&sign={}", ts, sign);
-        let raw = http_post(&client, &url, &enc, &[])?;
-        // ag-1 响应是 XOR 后的原始字节，不是 base64。
-        let json_str = ag1_decrypt_base64_to_text(&raw)?;
-        let data: Value = serde_json::from_str(&json_str).map_err(|e| format!("ag-1 json parse: {}", e))?;
-        let songs = parse_qq_songs(&data);
-        if !songs.is_empty() {
-            return Ok(songs);
+        // ag-1 失败不阻断降级链：解密或解析失败时跳到 desktop/web/lite
+        if let Ok(raw) = http_post(&client, &url, &enc, &[]) {
+            if let Ok(json_str) = ag1_decrypt_base64_to_text(&raw) {
+                if let Ok(data) = serde_json::from_str::<Value>(&json_str) {
+                    let songs = parse_qq_songs(&data);
+                    if !songs.is_empty() {
+                        return Ok(songs);
+                    }
+                }
+            }
         }
     }
 
@@ -253,7 +256,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
                 },
             },
         });
-        let text = http_post(
+        if let Ok(text) = http_post(
             &client,
             &format!("https://{}/cgi-bin/musicu.fcg", host),
             &body.to_string(),
@@ -261,11 +264,13 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
                 ("Origin", "https://y.qq.com"),
                 ("Cookie", QM_DESKTOP_COOKIE),
             ],
-        )?;
-        let data: Value = serde_json::from_str(&text).map_err(|e| format!("desktop json parse: {}", e))?;
-        let songs = parse_qq_songs(&data);
-        if !songs.is_empty() {
-            return Ok(songs);
+        ) {
+            if let Ok(data) = serde_json::from_str::<Value>(&text) {
+                let songs = parse_qq_songs(&data);
+                if !songs.is_empty() {
+                    return Ok(songs);
+                }
+            }
         }
     }
 
@@ -284,16 +289,18 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
     ]);
     request = request.header("User-Agent", QM_BROWSER_UA);
     request = request.header("Referer", QM_BROWSER_REFERER);
-    let resp = request.send().map_err(|e| format!("GET web: {}", e))?;
-    let status = resp.status();
-    let text = resp.text().map_err(|e| format!("read body: {}", e))?;
-    if !status.is_success() {
-        return Err(format!("GET web -> {}: {}", status.as_u16(), text));
-    }
-    let data: Value = serde_json::from_str(&text).map_err(|e| format!("web json parse: {}", e))?;
-    let songs = parse_qq_songs(&data);
-    if !songs.is_empty() {
-        return Ok(songs);
+    if let Ok(resp) = request.send() {
+        let status = resp.status();
+        if let Ok(text) = resp.text() {
+            if status.is_success() {
+                if let Ok(data) = serde_json::from_str::<Value>(&text) {
+                    let songs = parse_qq_songs(&data);
+                    if !songs.is_empty() {
+                        return Ok(songs);
+                    }
+                }
+            }
+        }
     }
 
     // 降级：lite 接口
@@ -323,11 +330,13 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
             },
         },
     });
-    let text = http_post(&client, "https://u.y.qq.com/cgi-bin/musicu.fcg", &body.to_string(), &[])?;
-    let data: Value = serde_json::from_str(&text).map_err(|e| format!("lite json parse: {}", e))?;
-    let songs = parse_qq_songs(&data);
-    if !songs.is_empty() {
-        return Ok(songs);
+    if let Ok(text) = http_post(&client, "https://u.y.qq.com/cgi-bin/musicu.fcg", &body.to_string(), &[]) {
+        if let Ok(data) = serde_json::from_str::<Value>(&text) {
+            let songs = parse_qq_songs(&data);
+            if !songs.is_empty() {
+                return Ok(songs);
+            }
+        }
     }
 
     Ok(vec![])
