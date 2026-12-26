@@ -38,7 +38,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
 import 'package:pure_music/core/perf_probe.dart';
 
-const _opacityBase = 0.88;
+const _opacityBase = 0.72;
 const _opacityMinClamp = 0.30;
 const _opacityMaxClamp = 0.90;
 const _staggerMaxMs = 600;
