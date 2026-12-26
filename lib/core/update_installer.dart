@@ -470,11 +470,13 @@ class UpdateInstaller {
       portableBuild: portableBuild,
     );
 
+    final dio = _buildDio();
     final expectedSha = await _resolveExpectedSha256(
       info: info,
       channel: channel,
       portableBuild: portableBuild,
       cancelToken: cancelToken,
+      dio: dio,
     );
     final expectedSize = info.downloadSize(portableBuild: portableBuild);
     final savePath = await _prepareResumeSave(
@@ -492,6 +494,7 @@ class UpdateInstaller {
         expectedSize: expectedSize,
         cancelToken: cancelToken,
         onProgress: onProgress,
+        dio: dio,
       );
     } on DioException {
       rethrow;
@@ -660,6 +663,7 @@ class UpdateInstaller {
     required UpdateChannel channel,
     required bool portableBuild,
     required CancelToken cancelToken,
+    required Dio dio,
   }) async {
     ensureUpdateHasChecksum(
       info: info,
@@ -687,7 +691,7 @@ class UpdateInstaller {
     }
 
     try {
-      final response = await Dio().get<String>(
+      final response = await dio.get<String>(
         checksumUrl,
         cancelToken: cancelToken,
         options: Options(
@@ -786,6 +790,7 @@ class UpdateInstaller {
     required int? expectedSize,
     required CancelToken cancelToken,
     required UpdateProgressCallback onProgress,
+    Dio? dio,
   }) async {
     final file = File(savePath);
     var startAt = await file.exists() ? await file.length() : 0;
@@ -812,6 +817,7 @@ class UpdateInstaller {
         useRange: useRange,
         cancelToken: cancelToken,
         onProgress: onProgress,
+        dio: dio,
       );
       if (!restart) return;
       await _deleteQuietly(savePath);
@@ -821,15 +827,8 @@ class UpdateInstaller {
     throw UpdateInstallException('下载失败');
   }
 
-  static Future<bool> _transferUpdate({
-    required String url,
-    required String savePath,
-    required int existingBytes,
-    required int? expectedSize,
-    required bool useRange,
-    required CancelToken cancelToken,
-    required UpdateProgressCallback onProgress,
-  }) async {
+  /// 按「下载代理」设置构造 Dio：留空走默认，配置了走系统代理。
+  static Dio _buildDio() {
     final dio = Dio();
     final proxy = AppPreference.instance.downloadProxy;
     if (proxy != null && proxy.isNotEmpty) {
@@ -841,7 +840,21 @@ class UpdateInstaller {
         },
       );
     }
-    final response = await dio.get<ResponseBody>(
+    return dio;
+  }
+
+  static Future<bool> _transferUpdate({
+    required String url,
+    required String savePath,
+    required int existingBytes,
+    required int? expectedSize,
+    required bool useRange,
+    required CancelToken cancelToken,
+    required UpdateProgressCallback onProgress,
+    Dio? dio,
+  }) async {
+    final effectiveDio = dio ?? _buildDio();
+    final response = await effectiveDio.get<ResponseBody>(
       url,
       cancelToken: cancelToken,
       options: Options(
@@ -908,7 +921,7 @@ class UpdateInstaller {
     try {
       await for (final chunk in stream) {
         await handle.writeFrom(chunk);
-        received += chunk.length;
+        received += chunk.length.toInt();
         onProgress(received, total);
       }
     } finally {
