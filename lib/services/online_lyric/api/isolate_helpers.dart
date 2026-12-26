@@ -647,8 +647,12 @@ Future<List<dynamic>> qqSearchIsolate({
 }) async {
   return _runCancelable(
     () async {
-      final results = await qq_rust.qqSearch(keyword: text, offset: offset, limit: limit);
-      return results.cast<Map<String, dynamic>>();
+      final List<dynamic> results = await qq_rust.qqSearch(
+        keyword: text,
+        offset: offset,
+        limit: limit,
+      );
+      return results;
     },
     timeout: _effectiveTimeout(timeout, const Duration(seconds: 8)),
     timeoutValue: const [],
@@ -725,11 +729,13 @@ Future<Map<String, String?>?> _qqLyricFromPlayLyric({
     'Cookie': 'tmeLoginType=-1',
     'Content-Type': 'application/json',
   };
+  final sign = await qq_rust.zzcSign(plainText: payload);
+  final ts = DateTime.now().millisecondsSinceEpoch;
   return _qqFirstNonEmpty<Map<String, String?>?>(
     tasks: [
       for (final host in _qmMusicuHosts)
         _httpPost(
-          'https://$host/cgi-bin/musicu.fcg',
+          'https://$host/cgi-bin/musics.fcg?_=$ts&sign=$sign',
           payload,
           headers,
         ).then(_qqParsePlayLyricBody),

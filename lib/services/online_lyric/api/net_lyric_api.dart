@@ -164,7 +164,7 @@ Future<List<QmSearchItem>> qqSearchLyric({
       title: item['title'] as String,
       artist: item['artist'] as String,
       album: item['album'] as String,
-      durationMs: (item['interval'] as int) * 1000,
+      durationMs: (int.tryParse('${item['interval'] ?? ''}') ?? 0) * 1000,
       picUrl: item['picUrl']?.toString() ?? '',
     );
   }).toList();

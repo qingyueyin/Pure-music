@@ -85,10 +85,14 @@ pub fn ag1_decrypt_base64_to_text(b64_resp: &str) -> Result<String, String> {
     let raw = BASE64
         .decode(b64_resp.trim().as_bytes())
         .map_err(|e| format!("ag-1 base64 decode failed: {}", e))?;
+    ag1_decrypt_bytes(&raw)
+}
+
+fn ag1_decrypt_bytes(raw: &[u8]) -> Result<String, String> {
     let xored: Vec<u8> = raw
         .iter()
         .enumerate()
-        .map(|(i, b)| b ^ AG1_RESP_KEY[i % 21])
+        .map(|(i, &b)| b ^ AG1_RESP_KEY[i % 21])
         .collect();
     String::from_utf8(xored).map_err(|_| "ag-1 utf8 decode failed".to_string())
 }
@@ -98,6 +102,8 @@ fn http_post(client: &reqwest::blocking::Client, url: &str, body: &str, extra_he
     request = request.header("User-Agent", QM_BROWSER_UA);
     request = request.header("Referer", QM_BROWSER_REFERER);
     request = request.header("Content-Type", "application/json");
+    // 未启用解压，要求返回未压缩响应
+    request = request.header("Accept-Encoding", "identity");
     for (k, v) in extra_headers {
         request = request.header(*k, *v);
     }
@@ -111,11 +117,30 @@ fn http_post(client: &reqwest::blocking::Client, url: &str, body: &str, extra_he
     Ok(text)
 }
 
+fn http_post_bytes(client: &reqwest::blocking::Client, url: &str, body: &str, extra_headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    let mut request = client.post(url);
+    request = request.header("User-Agent", QM_BROWSER_UA);
+    request = request.header("Referer", QM_BROWSER_REFERER);
+    request = request.header("Content-Type", "text/plain");
+    request = request.header("Accept-Encoding", "identity");
+    for (k, v) in extra_headers {
+        request = request.header(*k, *v);
+    }
+    request = request.body(body.to_string());
+    let resp = request.send().map_err(|e| format!("POST {}: {}", url, e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("POST {} -> {}", url, status.as_u16()));
+    }
+    resp.bytes()
+        .map_err(|e| format!("read body: {}", e))
+        .map(|b| b.to_vec())
+}
+
 fn parse_qq_songs(data: &Value) -> Vec<HashMap<String, String>> {
     let raw = find_raw_songs(data);
     let Some(raw) = raw else { return vec![]; };
-    let items: &[Value] = raw.as_array().unwrap_or(&[]);
-    items
+    raw
         .iter()
         .filter_map(|item| {
             let singer_list = item.get("singer").and_then(|s| s.as_array());
@@ -127,16 +152,18 @@ fn parse_qq_songs(data: &Value) -> Vec<HashMap<String, String>> {
                         .join("、")
                 })
                 .unwrap_or_default();
-            let album_mid = item
-                .get("albummid")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let album_name = item
-                .get("albumname")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            // album 为 {name, mid} 对象，兼容 albummid / albumname 扁平字段
+            let album_obj = item.get("album");
+            let album_mid = json_text(
+                album_obj
+                    .and_then(|a| a.get("mid"))
+                    .or_else(|| item.get("albummid")),
+            );
+            let album_name = json_text(
+                album_obj
+                    .and_then(|a| a.get("name"))
+                    .or_else(|| item.get("albumname")),
+            );
             let pic_url = if album_mid.is_empty() {
                 String::new()
             } else {
@@ -154,16 +181,28 @@ fn parse_qq_songs(data: &Value) -> Vec<HashMap<String, String>> {
                 singer
             };
             let mut map = HashMap::new();
-            map.insert("id".to_string(), item.get("id").or_else(|| item.get("songid")).and_then(|v| v.as_str()).unwrap_or("").to_string());
-            map.insert("mid".to_string(), item.get("mid").or_else(|| item.get("songmid")).and_then(|v| v.as_str()).unwrap_or("").to_string());
+            map.insert("id".to_string(), json_text(item.get("id").or_else(|| item.get("songid"))));
+            map.insert("mid".to_string(), json_text(item.get("mid").or_else(|| item.get("songmid"))));
             map.insert("title".to_string(), title);
             map.insert("artist".to_string(), artist);
             map.insert("album".to_string(), album_name);
-            map.insert("interval".to_string(), item.get("interval").and_then(|v| v.as_str()).unwrap_or("0").to_string());
+            let interval = json_text(item.get("interval"));
+            map.insert(
+                "interval".to_string(),
+                if interval.is_empty() { "0".to_string() } else { interval },
+            );
             map.insert("picUrl".to_string(), pic_url);
             Some(map)
         })
         .collect()
+}
+
+fn json_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
 }
 
 fn find_raw_songs(data: &Value) -> Option<&Vec<Value>> {
@@ -229,8 +268,8 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
         let enc = ag1_encrypt_base64(body_str)?;
         let url = format!("https://u.y.qq.com/cgi-bin/musics.fcg?_={}&encoding=ag-1&sign={}", ts, sign);
         // ag-1 失败不阻断降级链：解密或解析失败时跳到 desktop/web/lite
-        if let Ok(raw) = http_post(&client, &url, &enc, &[]) {
-            if let Ok(json_str) = ag1_decrypt_base64_to_text(&raw) {
+        if let Ok(raw) = http_post_bytes(&client, &url, &enc, &[]) {
+            if let Ok(json_str) = ag1_decrypt_bytes(&raw) {
                 if let Ok(data) = serde_json::from_str::<Value>(&json_str) {
                     let songs = parse_qq_songs(&data);
                     if !songs.is_empty() {
@@ -258,10 +297,12 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
                 },
             },
         });
+        let body_str = body.to_string();
+        let signed_url = format!("https://{}/cgi-bin/musics.fcg?sign={}", host, zzc_sign(&body_str));
         if let Ok(text) = http_post(
             &client,
-            &format!("https://{}/cgi-bin/musicu.fcg", host),
-            &body.to_string(),
+            &signed_url,
+            &body_str,
             &[
                 ("Origin", "https://y.qq.com"),
                 ("Cookie", QM_DESKTOP_COOKIE),
@@ -334,7 +375,9 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
             },
         },
     });
-    if let Ok(text) = http_post(&client, "https://u.y.qq.com/cgi-bin/musicu.fcg", &body.to_string(), &[]) {
+    let lite_body = body.to_string();
+    let lite_url = format!("https://u.y.qq.com/cgi-bin/musics.fcg?sign={}", zzc_sign(&lite_body));
+    if let Ok(text) = http_post(&client, &lite_url, &lite_body, &[]) {
         if let Ok(data) = serde_json::from_str::<Value>(&text) {
             let songs = parse_qq_songs(&data);
             if !songs.is_empty() {
