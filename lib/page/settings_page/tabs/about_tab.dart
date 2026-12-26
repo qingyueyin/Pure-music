@@ -518,10 +518,39 @@ class _AboutDownloadProxyItemState extends State<_AboutDownloadProxyItem> {
       subtitle: _controller.text.isEmpty ? '自动检测' : _controller.text,
       action: TextButton(
         onPressed: () async {
-          final proxy = _controller.text.trim();
-          AppPreference.instance.downloadProxy = proxy.isEmpty ? null : proxy;
-          await AppPreference.instance.save();
-          if (mounted) setState(() {});
+          final proxy = await showDialog<String>(
+            context: context,
+            builder: (ctx) {
+              final c = TextEditingController(text: _controller.text);
+              return AlertDialog(
+                title: const Text('下载代理'),
+                content: TextField(
+                  controller: c,
+                  decoration: const InputDecoration(
+                    labelText: '代理地址',
+                    hintText: '如 127.0.0.1:7890，留空自动检测',
+                  ),
+                  autofocus: true,
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('取消'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, c.text.trim()),
+                    child: const Text('确定'),
+                  ),
+                ],
+              );
+            },
+          );
+          if (proxy != null) {
+            _controller.text = proxy;
+            AppPreference.instance.downloadProxy = proxy.isEmpty ? null : proxy;
+            await AppPreference.instance.save();
+            if (mounted) setState(() {});
+          }
         },
         child: const Text('保存'),
       ),
