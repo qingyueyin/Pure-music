@@ -2375,6 +2375,11 @@ class _VerticalLyricScrollViewState extends State<_VerticalLyricScrollView>
       if (staggerTarget != null) {
         if (_isLineOutsideViewport(request.lineIndex)) {
           _animateTo(staggerTarget);
+          // 离屏恢复指向主行时清掉待处理标志，否则后续 _scrollToCurrent
+          // 会把当前行当成交错请求，可能跳动而不是平滑跟随。
+          if (request.lineIndex == _mainLine) {
+            _pendingStaggerScroll = false;
+          }
         } else {
           _staggerScrollTo(
             staggerTarget,
