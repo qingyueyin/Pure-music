@@ -158,6 +158,21 @@ double lyricWordProgress({
   return ((nowMs - wordStartMs) / duration).clamp(0.0, 1.0);
 }
 
+/// 对唱交叠：另一声部接手后本行失去 highlight，但本行自己的词还没唱完。
+/// 字级高亮保留到本行最后一个词的结束时间，避免被另一个声部打断。
+@visibleForTesting
+bool lyricOwnWordsStillHighlighting({
+  required bool isHighlightActive,
+  required LyricLine? line,
+  required double currentTimeMs,
+}) {
+  if (isHighlightActive) return true;
+  if (line is! SyncLyricLine || line.words.isEmpty) return false;
+  final lastWordEndMs =
+      (line.words.last.start + line.words.last.length).inMilliseconds.toDouble();
+  return currentTimeMs < lastWordEndMs;
+}
+
 double lyricCharWaveProgress({
   required double wordProgress,
   required int charIndex,
@@ -1247,6 +1262,13 @@ class LyricsLinePainter extends CustomPainter {
   bool get isMainLine => params.isMainLine;
   bool get isHighlightActive => params.isHighlightActive;
   bool get isMainVocalActive => params.isMainVocalActive ?? isHighlightActive;
+
+  bool get _ownWordsStillHighlighting => lyricOwnWordsStillHighlighting(
+    isHighlightActive: isHighlightActive,
+    line: line,
+    currentTimeMs: _effectiveCurrentTimeMs,
+  );
+
   bool get isBackgroundActive => params.isBackgroundActive;
   bool get accelerateTailHighlight => params.accelerateTailHighlight;
   bool get useMaterialYouColor => params.useMaterialYouColor;
@@ -2353,7 +2375,7 @@ class LyricsLinePainter extends CustomPainter {
         wc.hasLift = hasLift;
       }
 
-      if (!isHighlightActive) {
+      if (!isHighlightActive && !_ownWordsStillHighlighting) {
         final fadeEffects =
             PerfLayers.glow && config.enableGlow && exitMix > 0.01;
         for (final wc in words) {
