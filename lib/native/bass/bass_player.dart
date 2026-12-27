@@ -3234,7 +3234,23 @@ class BassPlayer {
       scheduleMicrotask(() => _beginAutoTransition(generation, current));
       return;
     }
-    final triggerBytes = _bass.BASS_ChannelSeconds2Bytes(current, triggerPos);
+    // 源流位置由解码领先真正出声的混音位置一个播放缓冲，位置同步按解码
+    // 位置触发，不补差会让淡出整体提前一个缓冲。
+    final sourcePositionBytes = _bass.BASS_ChannelGetPosition(
+      current,
+      bass.BASS_POS_BYTE,
+    );
+    final decodeAheadBytes =
+        currentPositionBytes >= 0 && sourcePositionBytes > currentPositionBytes
+        ? sourcePositionBytes - currentPositionBytes
+        : 0;
+    final triggerBytes =
+        _bass.BASS_ChannelSeconds2Bytes(current, triggerPos) +
+        decodeAheadBytes;
+    if (sourcePositionBytes >= 0 && triggerBytes <= sourcePositionBytes) {
+      scheduleMicrotask(() => _beginAutoTransition(generation, current));
+      return;
+    }
     final syncHandle = sync.channelSetSync(
       current,
       bassSyncPos | bassSyncOnetime,
@@ -3255,7 +3271,9 @@ class BassPlayer {
       'legacy',
       '[bass] auto transition scheduled: mode=${mode.name} '
           'fadeOut=${fadeOutMs}ms fadeIn=${fadeInMs}ms '
-          'triggerAt=${triggerPos.toStringAsFixed(2)}s len=${currentLength.toStringAsFixed(2)}s',
+          'triggerAt=${triggerPos.toStringAsFixed(2)}s '
+          'len=${currentLength.toStringAsFixed(2)}s '
+          'decodeAhead=${(_bass.BASS_ChannelBytes2Seconds(current, decodeAheadBytes) * 1000).round()}ms',
     );
   }
 
