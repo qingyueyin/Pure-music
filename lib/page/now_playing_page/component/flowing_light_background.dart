@@ -82,6 +82,13 @@ const _kCoverPeriod1 = 75.0;
 const _kCoverPeriod2 = 55.0;
 const _kCoverPeriod3 = 62.0;
 const _kPrefilterPadding = 32;
+// 柔层贴图的边缘淡出渐变色（dstIn 只取 alpha）：边缘透明、padding 内侧不透明。
+const _kEdgeFadeColors = <Color>[
+  Color(0x00000000),
+  Color(0xFF000000),
+  Color(0xFF000000),
+  Color(0x00000000),
+];
 // 1280×720 参考窗口下的预模糊 sigma；其他尺寸按画布大小换算。
 const _kReferencePrimarySigma = 12.6;
 const _kReferenceSoftSigma = 11.5;
@@ -746,7 +753,11 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     ui.Image? softSource;
     try {
       softSource = await _downscaleCover(source);
-      final soft = await _prefilterCoverImage(softSource, sigmas.soft);
+      final soft = await _prefilterCoverImage(
+        softSource,
+        sigmas.soft,
+        fadeEdges: true,
+      );
       return _CoverTextures(primary, soft);
     } catch (_) {
       primary.dispose();
@@ -775,7 +786,11 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     }
   }
 
-  Future<ui.Image> _prefilterCoverImage(ui.Image source, double sigma) async {
+  Future<ui.Image> _prefilterCoverImage(
+    ui.Image source,
+    double sigma, {
+    bool fadeEdges = false,
+  }) async {
     final width = source.width + _kPrefilterPadding * 2;
     final height = source.height + _kPrefilterPadding * 2;
     final recorder = ui.PictureRecorder();
@@ -824,6 +839,9 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
           ..filterQuality = FilterQuality.medium
           ..imageFilter = filter,
       );
+      if (fadeEdges) {
+        _applyEdgeFade(blurCanvas, width.toDouble(), height.toDouble());
+      }
       final blurPicture = blurRecorder.endRecording();
       try {
         blurred = await blurPicture.toImage(width, height);
@@ -840,6 +858,33 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
       horizontal?.dispose();
       vertical?.dispose();
     }
+  }
+
+  // 模糊核会采到 padding 外，贴图矩形边缘仍带残余 alpha；
+  // 用 dstIn 把四边 alpha 线性压到 0，drawImage 的硬切就切在全透明像素上。
+  void _applyEdgeFade(Canvas canvas, double width, double height) {
+    final pad = _kPrefilterPadding.toDouble();
+    final paint = Paint()..blendMode = BlendMode.dstIn;
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, width, height),
+      paint
+        ..shader = ui.Gradient.linear(
+          Offset.zero,
+          Offset(width, 0),
+          _kEdgeFadeColors,
+          <double>[0, pad / width, 1 - pad / width, 1],
+        ),
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, width, height),
+      paint
+        ..shader = ui.Gradient.linear(
+          Offset.zero,
+          Offset(0, height),
+          _kEdgeFadeColors,
+          <double>[0, pad / height, 1 - pad / height, 1],
+        ),
+    );
   }
 
   ui.ImageFilter _fallbackBlurFilter(double sigma) {
