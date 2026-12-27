@@ -156,7 +156,8 @@
     "outgoing_bpm": 120.0,
     "outgoing_cue_ms": 232000,
     "outgoing_effective_speed": 1.0,
-    "raw_ratio": 1.0
+    "raw_ratio": 1.0,
+    "reason": "beat_aligned: phase only at 120.00bpm"
   },
   "beat_matched": {
     "bass_tempo_percent": 2.5,
@@ -315,7 +316,8 @@
     "outgoing_bpm": 120.0,
     "outgoing_cue_ms": 232000,
     "outgoing_effective_speed": 1.025,
-    "raw_ratio": 1.025
+    "raw_ratio": 1.025,
+    "reason": "beat_matched: 1.0250x"
   },
   "energy": {
     "bass_tempo_percent": 0.0,
@@ -474,7 +476,8 @@
     "outgoing_bpm": 130.0,
     "outgoing_cue_ms": 236308,
     "outgoing_effective_speed": 1.0,
-    "raw_ratio": 0.7692307692307693
+    "raw_ratio": 0.7692307692307693,
+    "reason": "plain_blend: energy_crossfade fade=3692ms"
   },
   "gapless": {
     "bass_tempo_percent": 0.0,
@@ -629,7 +632,8 @@
     "outgoing_bpm": 120.0,
     "outgoing_cue_ms": 240000,
     "outgoing_effective_speed": 1.0,
-    "raw_ratio": 1.0
+    "raw_ratio": 1.0,
+    "reason": "gapless: caller candidate"
   },
   "silence_trim": {
     "bass_tempo_percent": 0.0,
@@ -788,6 +792,7 @@
     "outgoing_bpm": 120.0,
     "outgoing_cue_ms": 239000,
     "outgoing_effective_speed": 1.0,
-    "raw_ratio": 1.0
+    "raw_ratio": 1.0,
+    "reason": "silence_trim: region shorter than 2000 ms"
   }
 }
