@@ -101,15 +101,21 @@ fn eapi_response_decrypt(data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// eapi 响应可能是明文 JSON（当前线上）或 AES 加密（旧版），两种都兼容
-fn eapi_response_json(data: &[u8]) -> Result<serde_json::Value, String> {
+/// 空体、或既不是 JSON 也不是整块密文的响应（如网关错误页）返回 None，表示请求被服务端拒绝、无数据
+fn eapi_response_json(data: &[u8]) -> Result<Option<serde_json::Value>, String> {
     if data.is_empty() {
-        return Err("empty response".to_string());
+        return Ok(None);
     }
     if let Ok(json) = serde_json::from_slice(data) {
-        return Ok(json);
+        return Ok(Some(json));
+    }
+    if !data.len().is_multiple_of(16) {
+        return Ok(None);
     }
     let decrypted = eapi_response_decrypt(data)?;
-    serde_json::from_slice(&decrypted).map_err(|e| format!("invalid response JSON: {}", e))
+    let json =
+        serde_json::from_slice(&decrypted).map_err(|e| format!("invalid response JSON: {}", e))?;
+    Ok(Some(json))
 }
 
 fn get_cache_key(data: &str) -> String {
@@ -382,10 +388,22 @@ impl NetEaseCloud {
                 response_bytes.len()
             );
 
-            let json = eapi_response_json(response_bytes.as_ref()).map_err(|e| {
-                ne_log!("E", "init: response decode failed: {}", e);
-                format!("response decode failed: {}", e)
-            })?;
+            let json = match eapi_response_json(response_bytes.as_ref()) {
+                Ok(Some(json)) => json,
+                Ok(None) => {
+                    // 空响应体说明这次注册请求没被服务端接受，换设备标识重试
+                    ne_log!("W", "init: empty response body, attempt={}", attempt);
+                    if attempt >= 3 {
+                        return Err("Anon login failed: empty response".to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(500 * attempt as u64));
+                    continue;
+                }
+                Err(e) => {
+                    ne_log!("E", "init: response decode failed: {}", e);
+                    return Err(format!("response decode failed: {}", e));
+                }
+            };
 
             let code = json["code"].as_i64().unwrap_or(-1);
             if code == 200 {
@@ -491,10 +509,21 @@ impl NetEaseCloud {
             response_bytes.len()
         );
 
-        eapi_response_json(response_bytes.as_ref()).map_err(|e| {
-            ne_log!("E", "get_lyric: response decode failed: {}", e);
-            format!("response decode failed: {}", e)
-        })
+        match eapi_response_json(response_bytes.as_ref()) {
+            Ok(Some(json)) => Ok(json),
+            Ok(None) => {
+                ne_log!(
+                    "W",
+                    "get_lyric: empty response, no lyric for song_id={}",
+                    song_id
+                );
+                Err("empty lyric response".to_string())
+            }
+            Err(e) => {
+                ne_log!("E", "get_lyric: response decode failed: {}", e);
+                Err(format!("response decode failed: {}", e))
+            }
+        }
     }
 
     pub fn get_lyric(&self, song_id: i64) -> Result<LyricResult, String> {
@@ -573,10 +602,17 @@ impl NetEaseCloud {
             response_bytes.len()
         );
 
-        let json = eapi_response_json(response_bytes.as_ref()).map_err(|e| {
-            ne_log!("E", "search: response decode failed: {}", e);
-            format!("response decode failed: {}", e)
-        })?;
+        let json = match eapi_response_json(response_bytes.as_ref()) {
+            Ok(Some(json)) => json,
+            Ok(None) => {
+                ne_log!("W", "search: empty response");
+                return Err("empty search response".to_string());
+            }
+            Err(e) => {
+                ne_log!("E", "search: response decode failed: {}", e);
+                return Err(format!("response decode failed: {}", e));
+            }
+        };
 
         let code = json["code"].as_i64().unwrap_or(-1);
         ne_log!("D", "search: response code={}", code);
@@ -711,6 +747,36 @@ mod tests {
         assert_eq!(payload["roma"], "line-roma");
         assert_eq!(payload["format"], "lrc");
     }
+
+    #[test]
+    fn eapi_response_json_treats_empty_body_as_no_data() {
+        assert!(matches!(eapi_response_json(b""), Ok(None)));
+    }
+
+    #[test]
+    fn eapi_response_json_treats_non_block_body_as_no_data() {
+        assert!(matches!(
+            eapi_response_json(b"<html>502 Bad Gateway</html>"),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn eapi_response_json_parses_plain_json_body() {
+        let json = eapi_response_json(br#"{"code":200}"#).unwrap().unwrap();
+        assert_eq!(json["code"], 200);
+    }
+
+    #[test]
+    fn eapi_response_json_decrypts_encrypted_body() {
+        let encrypted = aes_encrypt(br#"{"code":200}"#, EAPI_KEY);
+        let json = eapi_response_json(&encrypted).unwrap().unwrap();
+        assert_eq!(json["code"], 200);
+    }
+
+    #[test]
+    fn eapi_response_json_keeps_error_for_undecryptable_block() {
+        let garbage = [0xABu8; 16];
+        assert!(eapi_response_json(&garbage).is_err());
+    }
 }
-
-
