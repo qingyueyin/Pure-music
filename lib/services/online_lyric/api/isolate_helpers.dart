@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:pure_music/native/rust/api/qq.dart' as qq_rust;
 import 'package:pure_music/services/online_lyric/api/lyric_request_scheduler.dart';
 
@@ -36,7 +37,12 @@ const _kgApiHeaders = {
 final _networkRequestScopeKey = Object();
 const int _maxNetworkResponseBytes = 8 * 1024 * 1024;
 
-class _NetworkRequestScope {
+/// 一次可取消请求内创建的 HTTP 连接集合。
+///
+/// 关闭时先把集合摘成快照再逐个断开：在途请求的 finally 会回调 [remove]，
+/// 若直接遍历原集合并发修改会抛 ConcurrentModificationError。
+@visibleForTesting
+class NetworkRequestScope {
   final _clients = <HttpClient>{};
   var _closed = false;
 
@@ -55,7 +61,8 @@ class _NetworkRequestScope {
   void close() {
     if (_closed) return;
     _closed = true;
-    // force close 会让在途请求同步进入 finally 并从 _clients 移除，先摘下来再关闭
+    // 在途请求结束时会在 finally 里回调 remove，先摘出快照再逐个关闭，
+    // 避免遍历期间集合被修改
     final clients = List<HttpClient>.of(_clients);
     _clients.clear();
     for (final client in clients) {
@@ -70,7 +77,7 @@ Future<T> _runCancelable<T>(
   required T timeoutValue,
 }) {
   if (timeout <= Duration.zero) return Future<T>.value(timeoutValue);
-  final scope = _NetworkRequestScope();
+  final scope = NetworkRequestScope();
   final cancellation = currentLyricRequestToken;
   if (cancellation?.isCancelled == true) {
     return Future<T>.value(timeoutValue);
@@ -95,8 +102,8 @@ Future<T> _runCancelable<T>(
   }, zoneValues: {_networkRequestScopeKey: scope});
 }
 
-_NetworkRequestScope? get _networkRequestScope =>
-    Zone.current[_networkRequestScopeKey] as _NetworkRequestScope?;
+NetworkRequestScope? get _networkRequestScope =>
+    Zone.current[_networkRequestScopeKey] as NetworkRequestScope?;
 
 Duration _effectiveTimeout(Duration? requested, Duration fallback) {
   if (requested == null) return fallback;
