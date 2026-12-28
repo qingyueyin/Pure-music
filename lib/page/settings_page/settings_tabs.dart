@@ -3172,7 +3172,7 @@ class _FontPickerTileState extends State<_FontPickerTile> {
     } catch (err, trace) {
       log.settings.error('legacy', '恢复默认字体失败', error: err, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('恢复默认字体失败，请查看日志');
+        showTextOnSnackBar('恢复默认字体失败，$logHint', variant: ToastVariant.error);
       }
     }
   }
@@ -3193,14 +3193,14 @@ class _FontPickerTileState extends State<_FontPickerTile> {
       if (!saved) {
         _writeSettings(family: old.family, path: old.path);
         _applyTheme(old.family);
-        showTextOnSnackBar('保存字体设置失败');
+        showTextOnSnackBar('保存字体设置失败', variant: ToastVariant.error);
       } else if (mounted) {
         showTextOnSnackBar('已应用字体');
       }
     } catch (err, trace) {
       log.settings.error('legacy', '应用字体失败', error: err, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('应用字体失败，请查看日志');
+        showTextOnSnackBar('应用字体失败，$logHint', variant: ToastVariant.error);
       }
     }
   }

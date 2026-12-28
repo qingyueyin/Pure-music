@@ -269,7 +269,7 @@ class _ArtistNoSplitEditDialogState extends State<_ArtistNoSplitEditDialog> {
     if (!saved) {
       appSettings.artistNoSplitNames = oldNames;
       if (context.mounted) {
-        showTextOnSnackBar('保存不拆分名单失败');
+        showTextOnSnackBar('保存不拆分名单失败', variant: ToastVariant.error);
       }
       return;
     }

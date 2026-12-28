@@ -318,7 +318,7 @@ class _ContributorTile extends StatelessWidget {
       contributor.profileUrl,
     );
     if (!opened && context.mounted) {
-      showTextOnSnackBar('打开链接失败');
+      showTextOnSnackBar('打开链接失败', variant: ToastVariant.error);
     }
   }
 }
@@ -579,7 +579,7 @@ class _AboutLinkItem extends StatelessWidget {
         onPressed: () async {
           final opened = await PlatformService.instance.launchInBrowser(url);
           if (!opened) {
-            showTextOnSnackBar('打开链接失败');
+            showTextOnSnackBar('打开链接失败', variant: ToastVariant.error);
           }
         },
         icon: Icon(icon, size: 18),

@@ -13,7 +13,7 @@ import 'package:pure_music/services/native/platform_service.dart';
 Future<void> _launchBrowserUrl(String uri) async {
   final opened = await PlatformService.instance.launchInBrowser(uri);
   if (!opened) {
-    showTextOnSnackBar('打开链接失败');
+    showTextOnSnackBar('打开链接失败', variant: ToastVariant.error);
   }
 }
 

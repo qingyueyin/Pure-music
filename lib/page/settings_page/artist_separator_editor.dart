@@ -54,7 +54,7 @@ class _FeatArtistSplitSwitchState extends State<FeatArtistSplitSwitch> {
       settings.syncArtistSplitPattern();
       if (mounted) {
         setState(() => _saving = false);
-        showTextOnSnackBar('保存合作艺人拆分失败');
+        showTextOnSnackBar('保存合作艺人拆分失败', variant: ToastVariant.error);
       }
       return;
     }
@@ -306,7 +306,7 @@ class __ArtistSeparatorEditDialogState
       appSettings.artistSeparator = oldSeparators;
       appSettings.syncArtistSplitPattern();
       if (context.mounted) {
-        showTextOnSnackBar('保存艺术家分隔符失败');
+        showTextOnSnackBar('保存艺术家分隔符失败', variant: ToastVariant.error);
       }
       return;
     }

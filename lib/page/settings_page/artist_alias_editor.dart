@@ -291,7 +291,7 @@ class _ArtistAliasEditDialogState extends State<_ArtistAliasEditDialog> {
     if (!saved) {
       appSettings.artistAliases = oldAliases;
       if (context.mounted) {
-        showTextOnSnackBar('保存艺术家别名失败');
+        showTextOnSnackBar('保存艺术家别名失败', variant: ToastVariant.error);
       }
       return;
     }

@@ -315,7 +315,10 @@ class _AudioEchoLogRecordControlState extends State<AudioEchoLogRecordControl> {
             onPressed: () async {
               final opened = await recorder.openLogDir();
               if (!context.mounted) return;
-              showTextOnSnackBar(opened ? '已打开日志目录' : '日志目录打开失败');
+              showTextOnSnackBar(
+                opened ? '已打开日志目录' : '日志目录打开失败',
+                variant: opened ? ToastVariant.info : ToastVariant.error,
+              );
             },
             icon: const Icon(Symbols.folder),
           ),
@@ -380,7 +383,10 @@ class _AudioEchoLogRecordControlState extends State<AudioEchoLogRecordControl> {
       }
     } catch (_) {
       if (mounted) {
-        showTextOnSnackBar(value ? '日志录制启动失败' : '日志录制停止失败');
+        showTextOnSnackBar(
+          value ? '日志录制启动失败' : '日志录制停止失败',
+          variant: ToastVariant.error,
+        );
       }
     } finally {
       if (mounted) {
