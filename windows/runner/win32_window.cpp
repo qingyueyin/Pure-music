@@ -1,5 +1,6 @@
 #include "win32_window.h"
 
+#include <algorithm>
 #include <dwmapi.h>
 #include <flutter_windows.h>
 #include <iostream>
@@ -131,13 +132,24 @@ bool Win32Window::Create(const std::wstring& title,
   const POINT target_point = {static_cast<LONG>(origin.x),
                               static_cast<LONG>(origin.y)};
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
-  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  const double scale_factor = dpi == 0 ? 1.0 : dpi / 96.0;
+  LONG x = Scale(origin.x, scale_factor);
+  LONG y = Scale(origin.y, scale_factor);
+  LONG width = Scale(size.width, scale_factor);
+  LONG height = Scale(size.height, scale_factor);
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (GetMonitorInfoW(monitor, &info)) {
+    const RECT& work = info.rcWork;
+    width = std::min(width, work.right - work.left);
+    height = std::min(height, work.bottom - work.top);
+    x = std::clamp(x, work.left, work.right - width);
+    y = std::clamp(y, work.top, work.bottom - height);
+  }
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, x, y, width, height,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -150,15 +162,11 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-#ifndef DWMWA_GPU_PREFERENCE
-#define DWMWA_GPU_PREFERENCE 38
-#endif
-#ifndef DWMWA_GPU_PREFERENCE_HIGH_PERFORMANCE
-#define DWMWA_GPU_PREFERENCE_HIGH_PERFORMANCE 2
-#endif
-  DWORD gpu_preference = DWMWA_GPU_PREFERENCE_HIGH_PERFORMANCE;
-  DwmSetWindowAttribute(window_handle_, DWMWA_GPU_PREFERENCE,
-                        &gpu_preference, sizeof(gpu_preference));
+  // 兼容尚未定义 DWMWA_SYSTEMBACKDROP_TYPE 和 DWMSBT_MAINWINDOW 的 SDK。
+  constexpr DWORD kSystemBackdropType = 38;
+  constexpr DWORD kMainWindowBackdrop = 2;
+  DwmSetWindowAttribute(window_handle_, kSystemBackdropType,
+                        &kMainWindowBackdrop, sizeof(kMainWindowBackdrop));
   return ShowWindow(window_handle_, SW_SHOWNORMAL);
 }
 

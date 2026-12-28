@@ -81,13 +81,12 @@ Future<void> initWindow() async {
   unawaited(
     windowManager.waitUntilReadyToShow(windowOptions, () async {
       if (WindowLifecycleService.instance.isExiting) return;
-      if (restorePlacementPx != null) {
-        await _applyWindowPhysicalRect(restorePlacementPx);
-        if (WindowLifecycleService.instance.isExiting) return;
-      } else if (restorePosition != null) {
+      if (restorePosition != null) {
         await windowManager.setPosition(restorePosition);
         if (WindowLifecycleService.instance.isExiting) return;
       }
+      await _applyStartupPlacement(restorePlacementPx);
+      if (WindowLifecycleService.instance.isExiting) return;
       // 冷启动首个内容帧有约 180ms 的一次性开销（纹理/字形/管线初始化）。
       // 等首屏画稳再显示窗口，避免把这段卡顿暴露成「窗口打开就僵住」。
       await _waitForUiSettled();
@@ -202,10 +201,14 @@ WindowPhysicalRect? _restoreWindowPhysicalRect() {
   return null;
 }
 
-Future<void> _applyWindowPhysicalRect(WindowPhysicalRect rect) async {
+Future<void> _applyStartupPlacement(WindowPhysicalRect? saved) async {
   try {
     final hwnd = await windowManager.getId();
     if (hwnd <= 0) return;
+    final target = saved ?? windowsWindowPhysicalRect(hwnd);
+    if (target == null) return;
+    final rect = fitWindowToWorkArea(target);
+    if (saved == null && rect == target) return;
     if (!setWindowsWindowPhysicalRect(hwnd: hwnd, rect: rect)) return;
     // 跨屏移动会触发 WM_DPICHANGED，引擎按建议矩形重设窗口，
     // 让出一个事件循环回合后再按保存值摆放一次兜底

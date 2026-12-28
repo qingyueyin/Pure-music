@@ -1,8 +1,10 @@
 import 'dart:ffi' hide Size;
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:ffi/ffi.dart';
+import 'package:win32/win32.dart' as win32;
 
 typedef WindowVirtualScreen = ({int x, int y, int width, int height});
 // 窗口矩形，单位为物理像素（GetWindowRect 的屏幕坐标）
@@ -166,6 +168,35 @@ WindowPhysicalRect? windowsWindowPhysicalRect(int hwnd) {
   } finally {
     calloc.free(rect);
   }
+}
+
+// 只在启动时按目标屏幕的可用区域收回越界的窗口，排除任务栏。
+WindowPhysicalRect fitWindowToWorkArea(WindowPhysicalRect rect) {
+  if (!Platform.isWindows) return rect;
+  return using((arena) {
+    final bounds = arena<win32.RECT>();
+    bounds.ref
+      ..left = rect.x
+      ..top = rect.y
+      ..right = rect.x + rect.width
+      ..bottom = rect.y + rect.height;
+    final monitor = win32.MonitorFromRect(
+      bounds,
+      win32.MONITOR_DEFAULTTONEAREST,
+    );
+    final info = arena<win32.MONITORINFO>();
+    info.ref.cbSize = sizeOf<win32.MONITORINFO>();
+    if (win32.GetMonitorInfo(monitor, info) == 0) return rect;
+    final work = info.ref.rcWork;
+    final width = math.min(rect.width, work.right - work.left);
+    final height = math.min(rect.height, work.bottom - work.top);
+    return (
+      x: rect.x.clamp(work.left, work.right - width).toInt(),
+      y: rect.y.clamp(work.top, work.bottom - height).toInt(),
+      width: width,
+      height: height,
+    );
+  });
 }
 
 // 按物理像素直接摆放窗口。跨屏移动会触发 WM_DPICHANGED，
