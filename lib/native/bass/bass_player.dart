@@ -4608,8 +4608,13 @@ class BassPlayer {
   /// It is not necessary to individually free the samples/streams/musics
   /// as these are all automatically freed after [setSource] or [free] is called.
   ///
-  /// do nothing if [setSource] hasn't been called
+  /// 释放流后不再轮询播放位置，也不能让延迟暂停覆盖停止状态。
   void freeFStream() {
+    _cancelPendingPause();
+    _positionUpdaterVersion++;
+    _positionUpdater?.cancel();
+    _positionUpdater = null;
+    _playerStateStreamController.add(PlayerState.stopped);
     _cancelOutputGainFade(keepTarget: true);
     _fadeInTimer?.cancel();
     _fadeInTimer = null;
