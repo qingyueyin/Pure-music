@@ -1891,7 +1891,7 @@ class PlaybackService extends ChangeNotifier {
         stackTrace: trace,
       );
       if (reportFailure) {
-        _reportPlaybackLoadFailure('播放失败，请查看日志');
+        _reportPlaybackLoadFailure('播放失败，$logHint');
       }
       return false;
     } finally {
@@ -2829,7 +2829,7 @@ class PlaybackService extends ChangeNotifier {
       });
     } catch (err, trace) {
       log.playback.error('legacy', '暂停播放失败', error: err, stackTrace: trace);
-      showTextOnSnackBar('暂停播放失败，请查看日志', variant: ToastVariant.error);
+      showTextOnSnackBar('暂停播放失败，$logHint', variant: ToastVariant.error);
     }
   }
 
@@ -2851,7 +2851,7 @@ class PlaybackService extends ChangeNotifier {
       });
     } catch (err, trace) {
       log.playback.error('legacy', '恢复播放失败', error: err, stackTrace: trace);
-      showTextOnSnackBar('恢复播放失败，请查看日志', variant: ToastVariant.error);
+      showTextOnSnackBar('恢复播放失败，$logHint', variant: ToastVariant.error);
     }
   }
 

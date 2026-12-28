@@ -23,11 +23,6 @@ import 'package:pure_music/core/paths.dart' as app_paths;
 import 'package:flutter/services.dart';
 import 'package:pure_music/services/native/platform_service.dart';
 
-const bool enableIssueReporting = bool.fromEnvironment(
-  'ENABLE_ISSUE_REPORTING',
-  defaultValue: true,
-);
-
 class CreateIssueTile extends StatelessWidget {
   const CreateIssueTile({super.key});
 
@@ -313,7 +308,7 @@ class _SettingsIssuePageState extends State<SettingsIssuePage> {
       await Clipboard.setData(ClipboardData(text: snapshot));
       if (mounted) showTextOnSnackBar('已复制日志到剪贴板');
     } catch (_) {
-      if (mounted) showTextOnSnackBar('日志获取失败');
+      if (mounted) showTextOnSnackBar('日志获取失败', variant: ToastVariant.error);
     } finally {
       if (mounted) {
         setState(() => _isPreparingLog = false);
@@ -378,14 +373,17 @@ class _SettingsIssuePageState extends State<SettingsIssuePage> {
         uri.toString(),
       );
       if (!opened) {
-        showTextOnSnackBar('打开链接失败');
+        showTextOnSnackBar('打开链接失败', variant: ToastVariant.error);
       } else if (copiedLog) {
         showTextOnSnackBar('已复制日志。请粘贴到 GitHub 的「完整日志」，并补全安装方式和问题分类。');
       } else {
-        showTextOnSnackBar('已打开 GitHub。日志复制失败，请稍后点「获取日志」再粘贴。');
+        showTextOnSnackBar(
+          '已打开 GitHub。日志复制失败，请稍后点「获取日志」再粘贴。',
+          variant: ToastVariant.error,
+        );
       }
     } catch (_) {
-      showTextOnSnackBar('打开链接失败');
+      showTextOnSnackBar('打开链接失败', variant: ToastVariant.error);
     } finally {
       if (mounted) setState(() => _isPreparingLog = false);
     }

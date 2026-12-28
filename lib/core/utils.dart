@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'package:flutter/material.dart';
 import 'package:pure_music/core/design_tokens.dart';
+import 'package:pure_music/core/log/issue_report.dart';
 
 export 'log/diagnostic_redaction.dart';
 export 'log/app_log.dart' show log, LogMemory;
@@ -469,11 +470,15 @@ class AppPopupRouteObserver extends NavigatorObserver {
 
 enum ToastVariant { info, success, error }
 
+const logHint = enableIssueReporting
+    ? '可在「设置 → 关于 → 报告问题」获取日志'
+    : '请稍后重试';
+
 void showTextOnSnackBar(
   String text, {
   IconData? icon,
   ToastVariant variant = ToastVariant.info,
-  Duration duration = const Duration(seconds: 2),
+  Duration? duration,
 }) {
   final context =
       scaffoldMessengerKey.currentContext ?? routerKey.currentContext;
@@ -511,7 +516,9 @@ void showTextOnSnackBar(
     visible.value = true;
   });
 
-  _toastTimer = Timer(duration, () {
+  final displayTime =
+      duration ?? Duration(seconds: variant == ToastVariant.error ? 4 : 2);
+  _toastTimer = Timer(displayTime, () {
     visible.value = false;
     _toastRemovalTimer = Timer(const Duration(milliseconds: 160), () {
       if (!identical(_toastEntry, entry)) return;
@@ -815,7 +822,12 @@ class _SnackToastBubble extends StatelessWidget {
           children: [
             Icon(icon, size: 16, color: txtColor),
             const SizedBox(width: Spacing.sm),
-            Text(text, style: textTheme.labelLarge?.copyWith(color: txtColor)),
+            Flexible(
+              child: Text(
+                text,
+                style: textTheme.labelLarge?.copyWith(color: txtColor),
+              ),
+            ),
           ],
         ),
       ),

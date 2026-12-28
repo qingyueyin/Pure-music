@@ -1,3 +1,8 @@
+const bool enableIssueReporting = bool.fromEnvironment(
+  'ENABLE_ISSUE_REPORTING',
+  defaultValue: true,
+);
+
 const issueBugTemplateFile = '01-bug_report.yml';
 const issueUrlMaxChars = 6000;
 
