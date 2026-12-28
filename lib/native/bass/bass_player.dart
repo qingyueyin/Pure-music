@@ -500,6 +500,7 @@ class BassPlayer {
     String deviceKey, {
     bool force = false,
     bool persist = true,
+    void Function()? beforeRebuild,
   }) {
     final normalized = _normalizeDeviceKey(deviceKey);
     final pref = AppPreference.instance.playbackPref;
@@ -523,6 +524,7 @@ class BassPlayer {
       );
     }
 
+    beforeRebuild?.call();
     final effective = fellBack ? '' : normalized;
     // 设备暂时不可用时保留用户选择，等它重新接入再恢复。
     if (persist) {
@@ -1600,6 +1602,7 @@ class BassPlayer {
     final channel = _effectHandle;
     if (channel == null) return;
     _eqChannel = channel;
+    _appliedEqGains.setAll(0, _eqGains);
 
     if (_bassFx != null) {
       _bfxEqHandle = _bass.BASS_ChannelSetFX(
@@ -1609,7 +1612,6 @@ class BassPlayer {
       );
       if (_bfxEqHandle != 0) {
         for (int i = 0; i < 10; i++) {
-          _appliedEqGains[i] = _eqGains[i];
           _updateEQ(i);
         }
         return;
@@ -2109,7 +2111,8 @@ class BassPlayer {
           ffi.nullptr,
         ) ==
         0) {
-      switch (_bass.BASS_ErrorGetCode()) {
+      final error = _bass.BASS_ErrorGetCode();
+      switch (error) {
         case bass.BASS_ERROR_DEVICE:
           throw const FormatException('device is invalid.');
         case bass.BASS_ERROR_NOTAVAIL:
@@ -2138,6 +2141,8 @@ class BassPlayer {
           throw const FormatException(
             'Some other mystery problem! Maybe Something else has exclusive use of the device.',
           );
+        default:
+          throw FormatException('Failed to initialize BASS (BASS $error).');
       }
     }
 
@@ -2164,7 +2169,8 @@ class BassPlayer {
 
   bool _startDevice() {
     if (_bass.BASS_Start() == bass.FALSE) {
-      switch (_bass.BASS_ErrorGetCode()) {
+      final error = _bass.BASS_ErrorGetCode();
+      switch (error) {
         case bass.BASS_ERROR_INIT:
           _bassInit();
           return false;
@@ -2180,14 +2186,11 @@ class BassPlayer {
           throw const FormatException(
             'Some other mystery problem! Maybe Something else has exclusive use of the device.',
           );
+        default:
+          throw FormatException('Failed to start output device (BASS $error).');
       }
     }
     return true;
-  }
-
-  void _restoreSharedSource(String audioPath, double position) {
-    _fPath = audioPath;
-    _createSharedStream(audioPath, position);
   }
 
   /// load bass.dll from the exe's path\\dll\\BASS
@@ -3560,16 +3563,13 @@ class BassPlayer {
             'legacy',
             '[bass] wasapi exclusive init failed, fallback to shared: $err',
           );
+          _releaseWasapiOutput();
           _bass.BASS_StreamFree(decodeHandle);
           _fstream = oldSource;
           _streamWasapiExclusive = false;
           wasapiExclusive = false;
-          _wasapiOutputInfo = 'off';
           refreshEQ();
-          if (wasPlaying) {
-            _bass.BASS_ChannelStart(oldHandle);
-            _startPositionUpdater();
-          }
+          if (wasPlaying) start();
           showTextOnSnackBar('独占模式初始化失败', variant: ToastVariant.error);
           return false;
         }
@@ -3596,12 +3596,8 @@ class BassPlayer {
           0.0,
         );
         if (lastPos > 0) seek(lastPos);
-        if (wasPlaying && _bassWasapi.BASS_WASAPI_Start() == bass.FALSE) {
-          _fallbackFromExclusive();
-          onExclusiveModeChanged?.call(false);
-          return false;
-        }
         if (wasPlaying) {
+          _startWasapiOutput();
           _fadeInWasapiVolume(targetVolume);
         } else {
           setVolumeDsp(targetVolume);
@@ -3620,7 +3616,7 @@ class BassPlayer {
         _positionUpdater?.cancel();
         _positionUpdater = null;
         _releaseWasapiOutput();
-        _bass.BASS_StreamFree(_fstream!);
+        if (_fstream != null) _bass.BASS_StreamFree(_fstream!);
         _fstream = null;
         _streamWasapiExclusive = false;
         wasapiExclusive = false;
@@ -3641,9 +3637,13 @@ class BassPlayer {
       log.bass.error('legacy', '切换独占模式失败', error: err, stackTrace: trace);
       // 切换中途失败时回到共享输出，避免留下无效句柄
       if (_streamWasapiExclusive || wasapiExclusive) {
-        _fallbackFromExclusive(seekPos: lastPos);
+        try {
+          _fallbackFromExclusive(seekPos: lastPos);
+        } catch (error, stack) {
+          log.bass.error('legacy', '恢复共享输出失败', error: error, stackTrace: stack);
+        }
       }
-      showTextOnSnackBar('切换独占模式失败，请查看日志');
+      showTextOnSnackBar('切换独占模式失败，$logHint', variant: ToastVariant.error);
       _playerStateStreamController.add(playerState);
     }
     wasapiExclusive = _fstream != null && _streamWasapiExclusive;
@@ -3792,12 +3792,23 @@ class BassPlayer {
     double seekTo, {
     bool startPlayback = true,
   }) {
+    _prepareSharedStream(path, seekTo);
+    if (startPlayback) {
+      start();
+    } else {
+      _playerStateStreamController.add(PlayerState.paused);
+    }
+  }
+
+  void _prepareSharedStream(String path, double seekTo) {
     final handle = _createSharedPlaybackSource(path);
     if (handle == 0) {
-      throw Exception('Failed to create shared source');
+      final error = _bass.BASS_ErrorGetCode();
+      throw FormatException('Failed to create shared source (BASS $error).');
     }
 
     _fstream = handle;
+    _fPath = path;
     _streamWasapiExclusive = false;
     _refreshStreamSampleRate();
     _refreshCachedLength();
@@ -3809,11 +3820,6 @@ class BassPlayer {
     }
     refreshAudioEffects();
     _applyPlaybackGains();
-    if (startPlayback) {
-      start();
-    } else {
-      _playerStateStreamController.add(PlayerState.paused);
-    }
   }
 
   /// Crossfade: 淡出旧流
@@ -3969,9 +3975,20 @@ class BassPlayer {
       _cachedLengthSeconds = null;
       _streamWasapiExclusive = false;
     }
-    final handle = wasapiExclusive
-        ? _createDecodeStream(path)
-        : _createSharedPlaybackSource(path);
+    _fPath = null;
+    final exclusive = wasapiExclusive;
+    final createSource = exclusive
+        ? _createDecodeStream
+        : _createSharedPlaybackSource;
+    var handle = createSource(path);
+    if (handle == 0 && _bass.BASS_ErrorGetCode() == bass.BASS_ERROR_INIT) {
+      try {
+        _bassInit();
+      } finally {
+        wasapiExclusive = exclusive;
+      }
+      handle = createSource(path);
+    }
 
     if (handle != 0) {
       _fstream = handle;
@@ -3992,14 +4009,13 @@ class BassPlayer {
       _logAudioState('setSource(ok)');
     } else {
       _fstream = null;
-      _fPath = null;
       _cachedLengthSeconds = null;
       _streamWasapiExclusive = false;
-      switch (_bass.BASS_ErrorGetCode()) {
+      final error = _bass.BASS_ErrorGetCode();
+      _publishAudioFiles();
+      switch (error) {
         case bass.BASS_ERROR_INIT:
-          _bassInit();
-          setSource(path);
-          break;
+          throw const FormatException('BASS is not initialized.');
         case bass.BASS_ERROR_NOTAVAIL:
           throw const FormatException(
             'The BASS_STREAM_AUTOFREE flag cannot be combined with the BASS_STREAM_DECODE flag.',
@@ -4034,6 +4050,8 @@ class BassPlayer {
           throw const FormatException('Could not initialize 3D support.');
         case bass.BASS_ERROR_UNKNOWN:
           throw const FormatException('Some other mystery problem!');
+        default:
+          throw FormatException('Failed to create audio stream (BASS $error).');
       }
     }
     _publishAudioFiles();
@@ -4155,7 +4173,9 @@ class BassPlayer {
   }
 
   void _bassWasapiInit() {
-    if (_fstream == null) return;
+    if (_fstream == null) {
+      throw const FormatException('WASAPI source is unavailable.');
+    }
 
     // 重置WASAPI状态
     _wasapiOutputInfo = 'initializing';
@@ -4199,22 +4219,21 @@ class BassPlayer {
       if (result != bass.FALSE) break; // 成功，跳出循环
 
       final errCode = _bass.BASS_ErrorGetCode();
-      if (errCode != bass.BASS_ERROR_BUSY) break; // 非 BUSY 错误，不重试
+      if (errCode != bass.BASS_ERROR_BUSY || attempt == 2) break;
 
       // 等待 50ms 让流完全释放后再重试
       _sleepSync(50);
     }
 
     if (result == bass.FALSE) {
-      switch (_bass.BASS_ErrorGetCode()) {
+      final error = _bass.BASS_ErrorGetCode();
+      switch (error) {
         case bass_wasapi.BASS_ERROR_WASAPI:
           throw const FormatException('WASAPI is not available.');
         case bass.BASS_ERROR_DEVICE:
           throw const FormatException('device is invalid.');
         case bass.BASS_ERROR_ALREADY:
-          _releaseWasapiOutput(updateInfo: false);
-          _bassWasapiInit();
-          break;
+          throw const FormatException('WASAPI is already initialized.');
         case bass.BASS_ERROR_NOTAVAIL:
           throw const FormatException(
             'Exclusive mode and/or event-driven buffering is unavailable on the device, or WASAPIPROC_PUSH is unavailable on input devices and when using event-driven buffering.',
@@ -4249,39 +4268,45 @@ class BassPlayer {
           );
         case bass.BASS_ERROR_UNKNOWN:
           throw const FormatException('Some other mystery problem!');
+        default:
+          throw FormatException('Failed to initialize WASAPI (BASS $error).');
       }
-    } else {
-      _wasapiInitialized = true;
-      _wasapiStarted = false;
-      _refreshWasapiOutputInfo(bufferSec);
     }
+    _wasapiInitialized = true;
+    _wasapiStarted = false;
+    _refreshWasapiOutputInfo(bufferSec);
+  }
+
+  void _startWasapiOutput() {
+    var started = _bassWasapi.BASS_WASAPI_Start();
+    if (started == bass.FALSE &&
+        _bass.BASS_ErrorGetCode() == bass.BASS_ERROR_INIT) {
+      _bassWasapiInit();
+      started = _bassWasapi.BASS_WASAPI_Start();
+    }
+    if (started == bass.FALSE) {
+      final error = _bass.BASS_ErrorGetCode();
+      throw FormatException('Failed to start WASAPI (BASS $error).');
+    }
+    _wasapiStarted = true;
   }
 
   void _startWasapiExclusive() {
     try {
       _bassWasapiInit();
+      _startWasapiOutput();
     } catch (err) {
       log.bass.warn(
         'legacy',
-        '[bass] wasapi exclusive init failed, fallback to shared: $err',
+        '[bass] wasapi exclusive start failed, fallback to shared: $err',
       );
-      showTextOnSnackBar('独占模式初始化失败，已切回共享模式', variant: ToastVariant.error);
-      _fallbackFromExclusive();
-      onExclusiveModeChanged?.call(false);
-      return;
-    }
-
-    if (_bassWasapi.BASS_WASAPI_Start() == bass.FALSE) {
-      switch (_bass.BASS_ErrorGetCode()) {
-        case bass.BASS_ERROR_INIT:
-          _bassWasapiInit();
-          _startWasapiExclusive();
-          return;
-        case bass.BASS_ERROR_UNKNOWN:
-          throw const FormatException('Some other mystery problem!');
+      try {
+        _fallbackFromExclusive();
+      } finally {
+        onExclusiveModeChanged?.call(wasapiExclusive);
       }
-    } else {
-      _wasapiStarted = true;
+      showTextOnSnackBar('独占模式启动失败，已切回共享模式', variant: ToastVariant.error);
+      return;
     }
 
     // 正常启动（切歌/恢复），直接应用当前输出增益，不做淡入
@@ -4308,12 +4333,10 @@ class BassPlayer {
     wasapiExclusive = false;
     _streamWasapiExclusive = false;
     _bassInit();
-    if (sourcePath != null) {
-      _positionUpdaterVersion++;
-      _positionUpdater?.cancel();
-      _positionUpdater = null;
-      _restoreSharedSource(sourcePath, resumePos);
+    if (sourcePath == null) {
+      throw const FormatException('BASS source is unavailable.');
     }
+    _createSharedStream(sourcePath, resumePos);
   }
 
   void _fadeInWasapiVolume(double target) {
@@ -4348,11 +4371,12 @@ class BassPlayer {
     }
     _logAudioState('start(normal)');
 
-    final output = _sharedOutputHandle!;
+    var output = _sharedOutputHandle!;
     _bass.BASS_ChannelSetAttribute(output, bass.BASS_ATTRIB_VOL, 0.0);
 
     if (_bass.BASS_ChannelStart(output) == 0) {
-      switch (_bass.BASS_ErrorGetCode()) {
+      final error = _bass.BASS_ErrorGetCode();
+      switch (error) {
         case bass.BASS_ERROR_HANDLE:
           throw const FormatException('handle is not a valid channel.');
         case bass.BASS_ERROR_DECODE:
@@ -4366,13 +4390,16 @@ class BassPlayer {
             if (restartPath == null) {
               throw const FormatException('BASS source is unavailable.');
             }
-            _restoreSharedSource(restartPath, restartPosition);
-            return;
+            _prepareSharedStream(restartPath, restartPosition);
+            output = _sharedOutputHandle!;
           }
           if (_bass.BASS_ChannelStart(output) == 0) {
-            throw const FormatException('Failed to start output device.');
+            final retryError = _bass.BASS_ErrorGetCode();
+            throw FormatException('Failed to start output (BASS $retryError).');
           }
           break;
+        default:
+          throw FormatException('Failed to start audio stream (BASS $error).');
       }
     }
 

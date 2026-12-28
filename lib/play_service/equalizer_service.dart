@@ -59,7 +59,14 @@ class EqualizerService {
   /// 当前实际输出设备对应的配置 key。优先用已套用的 key，避免每次读取都重新枚举设备。
   String get activeDeviceKey {
     if (_appliedDeviceKey.isNotEmpty) return _appliedDeviceKey;
-    return _player.resolveSharedDeviceKey(_pref.sharedOutputDevice);
+    return _resolveSharedDeviceKey();
+  }
+
+  String _resolveSharedDeviceKey() {
+    final current = _player.currentSharedDeviceKey;
+    return current.isNotEmpty
+        ? current
+        : _player.resolveSharedDeviceKey(_pref.sharedOutputDevice);
   }
 
   double _computeEqAutoGainDb() {
@@ -160,8 +167,17 @@ class EqualizerService {
   bool restoreAfterExclusiveMode() {
     if (!_exclusiveOverride || _player.wasapiExclusive) return false;
     _exclusiveOverride = false;
+    final key = _resolveSharedDeviceKey();
+    if (key != _appliedDeviceKey) {
+      if (_appliedDeviceKey.isNotEmpty) captureActiveDeviceProfile(touch: false);
+      if (key.isNotEmpty && _pref.deviceAudioProfiles.containsKey(key)) {
+        applyDeviceProfile(key);
+        return true;
+      }
+      _appliedDeviceKey = key;
+    }
     _applyPlayerFromPrefs();
-    captureActiveDeviceProfile();
+    if (key.isNotEmpty) captureActiveDeviceProfile();
     return true;
   }
 
@@ -172,9 +188,7 @@ class EqualizerService {
 
   /// 把当前 EQ / DSP 状态写进当前设备的配置。
   void captureActiveDeviceProfile({bool touch = true}) {
-    final key = _appliedDeviceKey.isNotEmpty
-        ? _appliedDeviceKey
-        : activeDeviceKey;
+    final key = activeDeviceKey;
     if (key.isEmpty) return;
     final existing = _pref.deviceAudioProfiles[key];
     // touch 为 false 只表示把参数写回旧设备，没有档案就不该凭空建档。
@@ -231,8 +245,12 @@ class EqualizerService {
 
   /// 套用当前实际输出设备的配置。
   void applyActiveDeviceProfile({bool refresh = true}) {
-    final key = activeDeviceKey;
-    if (key.isEmpty) return;
+    if (_player.wasapiExclusive || _exclusiveOverride) return;
+    final key = _resolveSharedDeviceKey();
+    if (key.isEmpty) {
+      _appliedDeviceKey = '';
+      return;
+    }
     applyDeviceProfile(key, refresh: refresh);
   }
 

@@ -1192,7 +1192,6 @@ class PlaybackService extends ChangeNotifier {
       );
     }
     final requestId = ++_outputDeviceRequestId;
-    _eq.captureActiveDeviceProfile(touch: false);
     final faded = await _player.fadeOutForDeviceSwitch();
     if (_closed) {
       if (faded) _player.resetDeviceSwitchGain();
@@ -1211,17 +1210,25 @@ class PlaybackService extends ChangeNotifier {
       );
     }
     AudioOutputApplyResult result;
+    var rebuildSharedTransitions = false;
     try {
+      _eq.captureActiveDeviceProfile(touch: false);
       result = _player.applyOutputDevice(
         deviceKey,
         force: force,
         persist: persist,
+        beforeRebuild: () {
+          if (_player.wasapiExclusive) return;
+          _invalidateGaplessPreparation();
+          rebuildSharedTransitions = true;
+        },
       );
+      _wasapiExclusive.value = _player.wasapiExclusive;
+      _eq.applyActiveDeviceProfile();
     } finally {
       if (faded) _player.resetDeviceSwitchGain();
     }
-    _wasapiExclusive.value = _player.wasapiExclusive;
-    _eq.applyActiveDeviceProfile();
+    if (rebuildSharedTransitions) _rebuildGaplessPreparation();
     if (result.succeeded) {
       _outputDeviceRevision.value++;
       // 设备配置在切换后才套用，保存要放在这之后。
@@ -2832,6 +2839,7 @@ class PlaybackService extends ChangeNotifier {
       log.playback.debug('legacy', '[action] start');
       AudioEchoLogRecorder.instance.mark('start');
       _synchronizeGaplessTransition();
+      if (!_player.hasAudioSource) return;
       _player.start();
       _rebuildGaplessPreparation();
       unawaited(_smtc.updateState(SMTCState.playing));
