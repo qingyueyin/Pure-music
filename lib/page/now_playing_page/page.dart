@@ -611,6 +611,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
               alignment: AlignmentDirectional.center,
               children: [
                 _buildBackground(brightness),
+                // 播放列表会隐藏顶栏。拖动区放在内容下方，保留排序和清空按钮的交互。
+                if (!immersive) _playlistDragArea(),
                 _playbackLayer(scheme, immersive),
                 const ConcertActCue(),
                 if (immersive) const _ImmersiveHelpOverlay(),
@@ -671,6 +673,21 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           }
           return Colors.transparent;
         }),
+      ),
+    );
+  }
+
+  Widget _playlistDragArea() {
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      height: nowPlayingTopChromeHeight,
+      child: ValueListenableBuilder(
+        valueListenable: nowPlayingViewMode,
+        builder: (context, mode, _) => mode == NowPlayingViewMode.withPlaylist
+            ? const DragToMoveArea(child: SizedBox.expand())
+            : const SizedBox.shrink(),
       ),
     );
   }
@@ -747,6 +764,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           if (!cursorHidden) return const SizedBox.shrink();
           return const MouseRegion(
             cursor: SystemMouseCursors.none,
+            // 光标隐藏时也要把首次按下传给下方的拖动区和控件。
+            hitTestBehavior: HitTestBehavior.translucent,
             child: SizedBox.expand(),
           );
         },
