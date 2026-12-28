@@ -6,6 +6,7 @@ mod windows_executor {
     use std::path::Path;
     use std::ptr;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
     use std::sync::{Arc, Mutex, OnceLock, RwLock};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -81,10 +82,21 @@ mod windows_executor {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn LoadLibraryW(filename: *const u16) -> *mut c_void;
+        fn FreeLibrary(module: *mut c_void) -> i32;
         fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     }
 
+    struct Library(*mut c_void);
+
+    impl Drop for Library {
+        fn drop(&mut self) {
+            unsafe { FreeLibrary(self.0) };
+        }
+    }
+
     struct BassApi {
+        _mix: Library,
+        _bass: Library,
         bass_version: u32,
         bassmix_version: u32,
         error_get_code: BassErrorGetCode,
@@ -108,8 +120,10 @@ mod windows_executor {
 
     impl BassApi {
         fn load(bass_dir: &str) -> Result<Self, String> {
-            let bass_module = load_library(&Path::new(bass_dir).join("bass.dll"))?;
-            let mix_module = load_library(&Path::new(bass_dir).join("bassmix.dll"))?;
+            let bass = load_library(&Path::new(bass_dir).join("bass.dll"))?;
+            let mix = load_library(&Path::new(bass_dir).join("bassmix.dll"))?;
+            let bass_module = bass.0;
+            let mix_module = mix.0;
             let get_version: unsafe extern "system" fn() -> u32 =
                 unsafe { required(bass_module, "BASS_GetVersion")? };
             let mixer_get_version: BassMixerGetVersion =
@@ -147,6 +161,8 @@ mod windows_executor {
                 mixer_channel_set_envelope: unsafe {
                     required(mix_module, "BASS_Mixer_ChannelSetEnvelope")?
                 },
+                _mix: mix,
+                _bass: bass,
             };
             if api.bassmix_version < 0x02040c00 {
                 return Err(format!(
@@ -179,7 +195,7 @@ mod windows_executor {
         }
     }
 
-    fn load_library(path: &Path) -> Result<*mut c_void, String> {
+    fn load_library(path: &Path) -> Result<Library, String> {
         let wide = OsStr::new(path)
             .encode_wide()
             .chain(std::iter::once(0))
@@ -188,7 +204,7 @@ mod windows_executor {
         if module.is_null() {
             Err(format!("failed to load {}", path.display()))
         } else {
-            Ok(module)
+            Ok(Library(module))
         }
     }
 
@@ -297,8 +313,7 @@ mod windows_executor {
         callback_in_flight: AtomicUsize,
         started_pending: AtomicBool,
         terminal_pending: AtomicBool,
-        started_emitted: AtomicBool,
-        terminal_emitted: AtomicBool,
+        wake: SyncSender<()>,
         adopted: AtomicBool,
         outgoing_detached: AtomicBool,
         event_sequence: AtomicU64,
@@ -378,7 +393,9 @@ mod windows_executor {
         context.callback_in_flight.fetch_add(1, Ordering::AcqRel);
         if !context.quiescing.load(Ordering::Acquire) {
             match slot.kind {
-                CALLBACK_START_NODE if data >> 16 == 1 => {
+                CALLBACK_START_NODE | CALLBACK_START_POSITION
+                    if slot.kind == CALLBACK_START_POSITION || data >> 16 == 1 =>
+                {
                     if context
                         .state
                         .compare_exchange(
@@ -390,20 +407,7 @@ mod windows_executor {
                         .is_ok()
                     {
                         context.started_pending.store(true, Ordering::Release);
-                    }
-                }
-                CALLBACK_START_POSITION => {
-                    if context
-                        .state
-                        .compare_exchange(
-                            STATE_ARMED,
-                            STATE_STARTED,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        )
-                        .is_ok()
-                    {
-                        context.started_pending.store(true, Ordering::Release);
+                        let _ = context.wake.try_send(());
                     }
                 }
                 CALLBACK_COMPLETE => {
@@ -418,6 +422,7 @@ mod windows_executor {
                         .is_ok()
                     {
                         context.terminal_pending.store(true, Ordering::Release);
+                        let _ = context.wake.try_send(());
                     }
                 }
                 _ => {}
@@ -433,7 +438,7 @@ mod windows_executor {
         next_callback_id: AtomicU64,
         deferred_reclaims: AtomicUsize,
         sink: RwLock<Option<StreamSink<String>>>,
-        worker_started: AtomicBool,
+        worker: Mutex<Option<thread::JoinHandle<()>>>,
     }
 
     fn executor() -> &'static Executor {
@@ -445,7 +450,7 @@ mod windows_executor {
             next_callback_id: AtomicU64::new(1),
             deferred_reclaims: AtomicUsize::new(0),
             sink: RwLock::new(None),
-            worker_started: AtomicBool::new(false),
+            worker: Mutex::new(None),
         })
     }
 
@@ -457,21 +462,13 @@ mod windows_executor {
             }
             let loaded = Arc::new(BassApi::load(bass_dir)?);
             *api = Some(loaded.clone());
-            self.ensure_worker();
             Ok(loaded)
         }
 
-        fn ensure_worker(&self) {
-            if self
-                .worker_started
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                thread::Builder::new()
-                    .name("smart-transition-events".to_string())
-                    .spawn(worker_loop)
-                    .expect("failed to start smart transition event worker");
-            }
+        fn lock_worker(&self) -> std::sync::MutexGuard<'_, Option<thread::JoinHandle<()>>> {
+            self.worker
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
         }
 
         fn emit(&self, context: &Context, event: &str) {
@@ -491,61 +488,38 @@ mod windows_executor {
         }
     }
 
-    fn worker_loop() {
-        loop {
-            let contexts = executor()
-                .contexts
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .values()
-                .cloned()
-                .collect::<Vec<_>>();
-            for context in contexts {
-                if context.started_pending.swap(false, Ordering::AcqRel)
-                    && !context.started_emitted.swap(true, Ordering::AcqRel)
+    fn worker_loop(context: Arc<Context>, wake: Receiver<()>) {
+        while wake.recv().is_ok() {
+            if context.started_pending.swap(false, Ordering::AcqRel) {
+                executor().emit(&context, "started");
+                if !context.overlap
+                    && context
+                        .state
+                        .compare_exchange(
+                            STATE_STARTED,
+                            STATE_COMPLETING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
                 {
-                    executor().emit(&context, "started");
-                    if !context.overlap
-                        && context
-                            .state
-                            .compare_exchange(
-                                STATE_STARTED,
-                                STATE_COMPLETING,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            )
-                            .is_ok()
-                    {
-                        context.terminal_pending.store(true, Ordering::Release);
-                    }
-                }
-                if context.terminal_pending.swap(false, Ordering::AcqRel) {
-                    finish_started(&context);
-                }
-                let state = context.state.load(Ordering::Acquire);
-                if matches!(state, STATE_CANCELLED | STATE_FAILED)
-                    && !context.terminal_emitted.swap(true, Ordering::AcqRel)
-                {
-                    executor().emit(
-                        &context,
-                        if state == STATE_FAILED {
-                            "failed"
-                        } else {
-                            "cancelled"
-                        },
-                    );
-                } else if state == STATE_COMPLETED
-                    && !context.terminal_emitted.swap(true, Ordering::AcqRel)
-                {
-                    executor().emit(&context, "completed");
+                    context.terminal_pending.store(true, Ordering::Release);
                 }
             }
-            thread::sleep(Duration::from_millis(4));
+            if context.terminal_pending.swap(false, Ordering::AcqRel) {
+                finish_started(&context);
+            }
+            let state = context.state.load(Ordering::Acquire);
+            if matches!(state, STATE_CANCELLED | STATE_FAILED | STATE_COMPLETED) {
+                executor().emit(&context, state_name(state));
+                return;
+            }
         }
     }
 
     pub fn init_events(bass_dir: String, sink: StreamSink<String>) -> Result<(), String> {
         executor().initialize(&bass_dir)?;
+        let _worker = executor().lock_worker();
         *executor()
             .sink
             .write()
@@ -554,10 +528,23 @@ mod windows_executor {
     }
 
     pub fn close_events() {
+        let mut worker = executor().lock_worker();
         *executor()
             .sink
             .write()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        let contexts = std::mem::take(
+            &mut *executor()
+                .contexts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        for context in contexts.into_values() {
+            cancel_context(&context, "close");
+        }
+        if let Some(handle) = worker.take() {
+            let _ = handle.join();
+        }
     }
 
     pub fn capabilities_json(bass_dir: String) -> String {
@@ -610,6 +597,7 @@ mod windows_executor {
             Ok(api) => api,
             Err(error) => return outcome_json(false, None, Some(error)),
         };
+        let mut worker = executor().lock_worker();
         {
             let contexts = executor()
                 .contexts
@@ -637,6 +625,7 @@ mod windows_executor {
         );
         let plan_mode = mode_name(request.plan.mode);
         let plan_reason = request.plan.reason.clone();
+        let (wake, events) = sync_channel(1);
         let context = Arc::new(Context {
             api: api.clone(),
             transition_id: request.transition_id,
@@ -654,8 +643,7 @@ mod windows_executor {
             callback_in_flight: AtomicUsize::new(0),
             started_pending: AtomicBool::new(false),
             terminal_pending: AtomicBool::new(false),
-            started_emitted: AtomicBool::new(false),
-            terminal_emitted: AtomicBool::new(false),
+            wake,
             adopted: AtomicBool::new(false),
             outgoing_detached: AtomicBool::new(false),
             event_sequence: AtomicU64::new(0),
@@ -664,6 +652,17 @@ mod windows_executor {
             error: Mutex::new(None),
             last_bass_error: AtomicU64::new(0),
         });
+        if let Some(handle) = worker.take() {
+            let _ = handle.join();
+        }
+        let worker_context = context.clone();
+        let handle = thread::Builder::new()
+            .name("smart-transition-events".to_string())
+            .spawn(move || worker_loop(worker_context, events));
+        match handle {
+            Ok(handle) => *worker = Some(handle),
+            Err(error) => return outcome_json(false, None, Some(error.to_string())),
+        }
         executor()
             .contexts
             .lock()
@@ -988,6 +987,7 @@ mod windows_executor {
         }
         context.state.store(terminal_state, Ordering::Release);
         context.terminal_pending.store(false, Ordering::Release);
+        let _ = context.wake.try_send(());
     }
 
     fn finish_started(context: &Arc<Context>) {
@@ -1007,6 +1007,7 @@ mod windows_executor {
             ));
         }
         context.state.store(STATE_COMPLETED, Ordering::Release);
+        let _ = context.wake.try_send(());
     }
 
     fn claim_finish(state: &AtomicU8) -> bool {
@@ -1091,6 +1092,7 @@ mod windows_executor {
     }
 
     pub fn cancel_json(transition_id: u64, reason: String) -> String {
+        let _worker = executor().lock_worker();
         let context = {
             executor()
                 .contexts
@@ -1106,6 +1108,11 @@ mod windows_executor {
             }))
             .unwrap_or_default();
         };
+        cancel_context(&context, &reason);
+        serde_json::to_string(&context.snapshot()).unwrap_or_default()
+    }
+
+    fn cancel_context(context: &Arc<Context>, reason: &str) {
         loop {
             let state = context.state.load(Ordering::Acquire);
             match state {
@@ -1120,8 +1127,8 @@ mod windows_executor {
                         )
                         .is_ok()
                     {
-                        context.record_error(reason.clone());
-                        rollback_prestart(&context, STATE_CANCELLED);
+                        context.record_error(reason.to_string());
+                        rollback_prestart(context, STATE_CANCELLED);
                         break;
                     }
                 }
@@ -1136,23 +1143,22 @@ mod windows_executor {
                         )
                         .is_ok()
                     {
-                        finish_started(&context);
+                        finish_started(context);
                         break;
                     }
                 }
                 STATE_COMPLETING => {
-                    finish_started(&context);
-                    wait_for_finish(&context);
+                    finish_started(context);
+                    wait_for_finish(context);
                     break;
                 }
                 STATE_FINALIZING => {
-                    wait_for_finish(&context);
+                    wait_for_finish(context);
                     break;
                 }
                 _ => break,
             }
         }
-        serde_json::to_string(&context.snapshot()).unwrap_or_default()
     }
 
     pub fn adopt_json(transition_id: u64) -> String {

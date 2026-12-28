@@ -14,7 +14,7 @@ use crate::smart_transition::config::{analysis_config_hash, AnalysisConfig};
 use crate::smart_transition::model::TrackProfile;
 use crate::smart_transition::planner::{plan_transition, Relationship, RuntimeConstraints};
 use crate::smart_transition::profile_store::{
-    normalize_profile_key, strip_verbatim_prefix, CacheKey, ProfileStore,
+    normalize_profile_key, strip_verbatim_prefix, CacheKey, ProfileStore, StoreError,
 };
 
 const MEMORY_PROFILE_LIMIT: usize = 64;
@@ -219,6 +219,7 @@ struct ProfileCacheStats {
     memory_hits: AtomicU64,
     sqlite_hits: AtomicU64,
     misses: AtomicU64,
+    sqlite_errors: Mutex<HashMap<&'static str, u64>>,
 }
 
 fn profile_cache_stats() -> &'static ProfileCacheStats {
@@ -228,11 +229,35 @@ fn profile_cache_stats() -> &'static ProfileCacheStats {
 
 pub(crate) fn profile_cache_stats_json() -> serde_json::Value {
     let stats = profile_cache_stats();
+    let errors = stats
+        .sqlite_errors
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     serde_json::json!({
         "memoryHits": stats.memory_hits.load(Ordering::Relaxed),
         "sqliteHits": stats.sqlite_hits.load(Ordering::Relaxed),
         "misses": stats.misses.load(Ordering::Relaxed),
+        "sqliteErrors": *errors,
     })
+}
+
+fn cache_result<T>(operation: &str, result: Result<T, StoreError>) -> Option<T> {
+    let category = match result {
+        Ok(value) => return Some(value),
+        Err(StoreError::Busy) => "busy",
+        Err(StoreError::ReadOnly) => "readOnly",
+        Err(StoreError::Corrupt) => "corrupt",
+        Err(StoreError::InvalidBlob(_)) => "invalidBlob",
+        Err(StoreError::Other(_)) => "other",
+    };
+    let mut errors = profile_cache_stats()
+        .sqlite_errors
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *errors.entry(category).or_default() += 1;
+    drop(errors);
+    log::warn!(target: "smart_transition", "profile cache {operation} failed: {category}");
+    None
 }
 
 fn analyze_with_cache(
@@ -257,17 +282,17 @@ fn analyze_with_cache(
             .to_string_lossy(),
     );
     let database_path = Path::new(library_root).join("library.sqlite");
-    let mut store = database_path
-        .to_str()
-        .and_then(|database_path| ProfileStore::open(database_path).ok());
+    let mut store = cache_result("open", ProfileStore::open(database_path));
     // 调用方未传 media_id 时按路径从 audios 表解析；传入值优先。
     let resolved_media_id = media_id
         .filter(|id| !id.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            store
-                .as_ref()
-                .and_then(|store| store.lookup_media_id_by_path(path).ok().flatten())
+            cache_result(
+                "lookupMediaId",
+                store.as_ref()?.lookup_media_id_by_path(path),
+            )
+            .flatten()
         });
     let key = CacheKey {
         profile_key: normalize_profile_key(resolved_media_id.as_deref(), &absolute_path),
@@ -279,7 +304,7 @@ fn analyze_with_cache(
         config_hash,
     };
     if let Some(store) = store.as_mut() {
-        if let Ok(Some(profile)) = store.lookup_profile(&key) {
+        if let Some(Some(profile)) = cache_result("lookup", store.lookup_profile(&key)) {
             profile_cache_stats()
                 .sqlite_hits
                 .fetch_add(1, Ordering::Relaxed);
@@ -302,10 +327,9 @@ fn analyze_with_cache(
     if cancelled.load(Ordering::Acquire) {
         return Err("analysis cancelled".to_string());
     }
-    let mut persisted = false;
-    if let Some(store) = store.as_mut() {
-        persisted = store.upsert_profile(&key, &profile).is_ok();
-    }
+    let persisted = store.as_mut().is_some_and(|store| {
+        cache_result("upsert", store.upsert_profile(&key, &profile)).is_some()
+    });
     if !persisted {
         memory_cache()
             .lock()

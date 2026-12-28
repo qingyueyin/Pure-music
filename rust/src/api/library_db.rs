@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock, Weak,
 };
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -29,7 +29,36 @@ const COVER_PRUNE_WRITE_BATCH: i64 = 16;
 const COVER_ACCESS_REFRESH_INTERVAL_MS: i64 = 6 * 60 * 60 * 1000;
 const DATABASE_LAYOUT_VERSION: &str = "2";
 static INDEX_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static INDEX_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+#[derive(Default)]
+struct LibraryAccess {
+    index_write: Mutex<()>,
+    layout: Mutex<()>,
+    cover: Mutex<Option<Connection>>,
+}
+
+fn library_access(index_dir: &Path) -> Result<Arc<LibraryAccess>> {
+    static LIBRARIES: OnceLock<Mutex<HashMap<PathBuf, Weak<LibraryAccess>>>> = OnceLock::new();
+    let directory = index_dir.join(".");
+    let key = match fs::canonicalize(&directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(&directory)?;
+            fs::canonicalize(&directory)?
+        }
+        result => result?,
+    };
+    let mut libraries = LIBRARIES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| anyhow!("library registry lock poisoned"))?;
+    if let Some(access) = libraries.get(&key).and_then(Weak::upgrade) {
+        return Ok(access);
+    }
+    libraries.retain(|_, entry| entry.strong_count() > 0);
+    let access = Arc::new(LibraryAccess::default());
+    libraries.insert(key, Arc::downgrade(&access));
+    Ok(access)
+}
 
 #[derive(Clone)]
 pub struct IndexAudio {
@@ -217,9 +246,10 @@ fn write_index_json(index_dir: &Path, index: &serde_json::Value) -> io::Result<(
     )
 }
 
-fn with_index_write_lock<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
-    let _guard = INDEX_WRITE_LOCK
-        .get_or_init(|| Mutex::new(()))
+fn with_index_write_lock<T>(index_dir: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    let access = library_access(index_dir)?;
+    let _guard = access
+        .index_write
         .lock()
         .map_err(|_| anyhow!("index write lock poisoned"))?;
     operation()
@@ -233,7 +263,7 @@ fn write_index_snapshot_with<F>(
 where
     F: FnOnce(),
 {
-    with_index_write_lock(|| {
+    with_index_write_lock(index_dir, || {
         write_index_json(index_dir, index)?;
         after_json_write();
         write_index_value_to_sqlite(index_dir, index)
@@ -374,7 +404,7 @@ fn open_raw_connection(db_path: &Path) -> Result<Connection> {
         std::fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(db_path)?;
-    conn.busy_timeout(Duration::from_secs(2))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
     Ok(conn)
 }
 
@@ -528,12 +558,10 @@ fn rebuild_database_from_legacy(index_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-type DatabaseLayoutLock = OnceLock<Mutex<()>>;
-static DATABASE_LAYOUT_LOCK: DatabaseLayoutLock = OnceLock::new();
-
 fn ensure_database_layout(index_dir: &Path) -> Result<()> {
-    let _guard = DATABASE_LAYOUT_LOCK
-        .get_or_init(|| Mutex::new(()))
+    let access = library_access(index_dir)?;
+    let _guard = access
+        .layout
         .lock()
         .map_err(|_| anyhow!("database layout lock poisoned"))?;
     let current_path = sqlite_path(index_dir);
@@ -1019,27 +1047,24 @@ fn write_cover_thumbnail(
     Ok(())
 }
 
-type CoverConnections = OnceLock<Mutex<HashMap<PathBuf, Connection>>>;
-static COVER_CONNECTIONS: CoverConnections = OnceLock::new();
-
 fn with_cover_connection<T>(
+    access: &LibraryAccess,
     index_dir: &Path,
     operation: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<T> {
-    let mut connections = COVER_CONNECTIONS
-        .get_or_init(|| Mutex::new(HashMap::new()))
+    let mut connection = access
+        .cover
         .lock()
         .map_err(|_| anyhow!("cover database lock poisoned"))?;
-    if !connections.contains_key(index_dir) {
-        let conn = open_connection(index_dir)?;
-        init_schema(&conn)?;
-        connections.insert(index_dir.to_path_buf(), conn);
-    }
-    operation(
-        connections
-            .get(index_dir)
-            .ok_or_else(|| anyhow!("cover database connection missing"))?,
-    )
+    let conn = match connection.as_ref() {
+        Some(conn) => conn,
+        None => {
+            let conn = open_connection(index_dir)?;
+            init_schema(&conn)?;
+            connection.insert(conn)
+        }
+    };
+    operation(conn)
 }
 
 pub fn get_cached_cover(
@@ -1053,7 +1078,8 @@ pub fn get_cached_cover(
         Err(_) => return Ok(None),
     };
     let index_dir = PathBuf::from(index_path);
-    if let Some(png) = with_cover_connection(&index_dir, |conn| {
+    let access = library_access(&index_dir).map_err(|e| e.to_string())?;
+    if let Some(png) = with_cover_connection(&access, &index_dir, |conn| {
         read_cover_thumbnail(conn, &path, width, height, source_modified, source_size)
     })
     .map_err(|e| e.to_string())?
@@ -1065,7 +1091,7 @@ pub fn get_cached_cover(
     else {
         return Ok(None);
     };
-    with_cover_connection(&index_dir, |conn| {
+    with_cover_connection(&access, &index_dir, |conn| {
         write_cover_thumbnail(
             conn,
             &path,
@@ -1527,7 +1553,7 @@ fn write_index_value_to_sqlite(index_dir: &Path, index: &serde_json::Value) -> R
 
 pub fn migrate_index_json_to_sqlite(index_path: String) -> Result<()> {
     let index_dir = PathBuf::from(index_path);
-    with_index_write_lock(|| {
+    with_index_write_lock(&index_dir, || {
         let index_json_path = index_dir.join("index.json");
         let bytes = std::fs::read(index_json_path)?;
         let index: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -2016,7 +2042,7 @@ mod tests {
 
         json_written_rx.recv().unwrap();
         let lock_is_held = matches!(
-            INDEX_WRITE_LOCK.get().unwrap().try_lock(),
+            library_access(&base).unwrap().index_write.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
         );
         continue_tx.send(()).unwrap();

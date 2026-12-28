@@ -61,11 +61,21 @@ enum ThumbnailJob {
     Bytes { path: String, data: Vec<u8> },
 }
 
+struct HiddenWindow(HWND);
+
+impl Drop for HiddenWindow {
+    fn drop(&mut self) {
+        if let Err(error) = unsafe { DestroyWindow(self.0) } {
+            log::warn!(target: "smtc", "SMTC: hidden window destroy failed: {}", error);
+        }
+    }
+}
+
 pub struct SMTCFlutter {
     _smtc: SystemMediaTransportControls,
     /// 时间轴属性每秒更新一次，复用同一个对象，避免每秒新建 WinRT 实例。
     timeline_properties: SystemMediaTransportControlsTimelineProperties,
-    hidden_window: Option<HWND>,
+    _hidden_window: Option<HiddenWindow>,
     duration_ms: Mutex<u32>,
     progress_ms: AtomicU64,
     last_path: Arc<Mutex<Option<String>>>,
@@ -289,24 +299,10 @@ impl Drop for SMTCFlutter {
             *pending = None;
             self.thumbnail_wake.notify_one();
         }
-        self.destroy_hidden_window();
     }
 }
 
 impl SMTCFlutter {
-    fn destroy_hidden_window(&mut self) {
-        let Some(hwnd) = self.hidden_window.take() else {
-            return;
-        };
-        if let Err(error) = unsafe { DestroyWindow(hwnd) } {
-            log::warn!(
-                target: "smtc",
-                "SMTC: hidden window destroy failed: {}",
-                error
-            );
-        }
-    }
-
     /// 创建隐藏窗口，SMTC 绑定到它而不是可见主窗口：
     /// 主窗口最小化后系统端不会冻结媒体会话显示
     fn _create_hidden_smtc_window() -> Result<HWND, windows::core::Error> {
@@ -389,7 +385,9 @@ impl SMTCFlutter {
     }
 
     fn _new() -> Result<Self, windows::core::Error> {
+        let timeline_properties = SystemMediaTransportControlsTimelineProperties::new()?;
         let (hwnd, created_hidden) = Self::_get_smtc_window()?;
+        let hidden_window = created_hidden.then(|| HiddenWindow(hwnd));
         let interop =
             factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
         let _smtc: SystemMediaTransportControls = unsafe { interop.GetForWindow(hwnd) }?;
@@ -413,8 +411,8 @@ impl SMTCFlutter {
 
         Ok(Self {
             _smtc,
-            timeline_properties: SystemMediaTransportControlsTimelineProperties::new()?,
-            hidden_window: created_hidden.then_some(hwnd),
+            timeline_properties,
+            _hidden_window: hidden_window,
             duration_ms: Mutex::new(0),
             progress_ms: AtomicU64::new(0),
             last_path,
@@ -779,6 +777,9 @@ impl SMTCFlutter {
                         Ok(guard) => guard,
                         Err(poisoned) => poisoned.into_inner(),
                     };
+                    if worker_closed.load(Ordering::Acquire) {
+                        return;
+                    }
                     if display_revision.load(Ordering::Acquire) != job.1 {
                         continue;
                     }

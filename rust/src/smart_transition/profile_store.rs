@@ -162,7 +162,7 @@ pub fn now_ms() -> u64 {
 }
 
 impl ProfileStore {
-    pub fn open(path: &str) -> Result<Self, StoreError> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let conn = Connection::open(path).map_err(map_err)?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(map_err)?;
         let mut store = ProfileStore {
