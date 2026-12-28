@@ -400,8 +400,11 @@ class PlaybackService extends ChangeNotifier {
   void _scheduleSessionRestore() {
     Future.microtask(() async {
       try {
+        if (_closed) return;
         await _restoreLastSession();
+        if (_closed) return;
         _supportPath = (await getAppDataDir()).path;
+        if (_closed) return;
         await ConcertSession.instance.restoreAfterStartup();
       } catch (err, trace) {
         log.playback.error('legacy', '[restoreLastSession] $err\n$trace');
@@ -2560,10 +2563,12 @@ class PlaybackService extends ChangeNotifier {
   }
 
   Future<void> _restoreLastSession() async {
+    if (_closed) return;
     var session = _sessionStore.snapshot;
     var lastPath = session.lastAudioPath;
     if (lastPath.isEmpty) return;
     if (!await _waitForLibraryAudios()) return;
+    if (_closed) return;
     session = _sessionStore.snapshot;
     lastPath = session.lastAudioPath;
     if (lastPath.isEmpty) return;
@@ -2586,12 +2591,14 @@ class PlaybackService extends ChangeNotifier {
 
   Future<bool> _waitForLibraryAudios() async {
     for (int i = 0; i < 10; i++) {
+      if (_closed) return false;
       if (AudioLibrary.instance.audioCollection.isNotEmpty ||
           RemoteLibrary.instance.audios.isNotEmpty) {
         return true;
       }
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
+    if (_closed) return false;
     return AudioLibrary.instance.audioCollection.isNotEmpty ||
         RemoteLibrary.instance.audios.isNotEmpty;
   }
@@ -2670,6 +2677,7 @@ class PlaybackService extends ChangeNotifier {
     PlaybackSessionSnapshot session,
     String lastPath,
   ) async {
+    if (_closed) return;
     try {
       _player.setSource(_playbackPathFor(nowPlaying!));
       _eq.reapplyOutputGain();
@@ -2874,6 +2882,7 @@ class PlaybackService extends ChangeNotifier {
     _closed = true;
     SleepBlocker.instance.unblock();
     SleepTimerService.instance.cancel();
+    SleepTimerService.instance.clearCallbacks();
     _songChangeTasks.begin();
     _cancelSongChangeTasks();
     _cancelPositionSyncBurst();
@@ -2889,6 +2898,7 @@ class PlaybackService extends ChangeNotifier {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     await _closeSmtc(smtcCancels);
     _disposePlaybackNotifiers();
+    _player.onExclusiveModeChanged = null;
     _player.onAudioFilesChanged = null;
     _player.onDeviceListChanged = null;
     _player.onDefaultDeviceChanged = null;
@@ -2984,6 +2994,9 @@ class PlaybackService extends ChangeNotifier {
     } catch (_) {}
     try {
       _playCountRevision.dispose();
+    } catch (_) {}
+    try {
+      _replayGainEnabled.dispose();
     } catch (_) {}
   }
 }

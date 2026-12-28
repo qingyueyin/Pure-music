@@ -37,6 +37,12 @@ class SleepTimerService {
     _onCancelExtending = callback;
   }
 
+  void clearCallbacks() {
+    _onExpired = null;
+    _onEnterExtending = null;
+    _onCancelExtending = null;
+  }
+
   Duration? get remaining {
     final end = _endTime;
     if (end == null) return null;
