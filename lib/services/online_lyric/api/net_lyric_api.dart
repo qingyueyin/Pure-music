@@ -129,6 +129,94 @@ final _lrcMetadataRegex = RegExp(
   multiLine: true,
   caseSensitive: false,
 );
+final _searchWhitespaceRegex = RegExp(r'\s+');
+
+class _SearchCache<T> {
+  static const _maxEntries = 64;
+  static const _ttl = Duration(minutes: 5);
+  static const _emptyTtl = Duration(seconds: 30);
+
+  final _entries = <String, ({List<T> items, DateTime expiresAt})>{};
+  final _inFlight =
+      <String, ({Future<List<T>?> future, LyricRequestToken? token})>{};
+  int _generation = 0;
+
+  Future<List<T>> getOrLoad(
+    String key, {
+    required bool forceRefresh,
+    required Future<List<T>?> Function() load,
+  }) async {
+    final token = currentLyricRequestToken;
+    if (token?.isCancelled == true) return <T>[];
+    if (!forceRefresh) {
+      final entry = _entries[key];
+      if (entry != null) {
+        if (entry.expiresAt.isAfter(DateTime.now())) {
+          _entries.remove(key);
+          _entries[key] = entry;
+          return entry.items;
+        }
+        _entries.remove(key);
+      }
+    }
+
+    final running = _inFlight[key];
+    final owner = running?.token;
+    if (running != null && owner?.isCancelled != true) {
+      final generation = _generation;
+      try {
+        final items = await running.future;
+        if (owner?.isCancelled != true) return items ?? <T>[];
+      } catch (_) {
+        if (owner?.isCancelled != true) rethrow;
+      }
+      if (generation != _generation) return <T>[];
+      return getOrLoad(key, forceRefresh: forceRefresh, load: load);
+    }
+
+    final future = Future.sync(load);
+    _inFlight[key] = (future: future, token: token);
+    try {
+      final items = await future;
+      if (items == null || token?.isCancelled == true) return <T>[];
+      if (!identical(_inFlight[key]?.future, future)) return items;
+      _entries.remove(key);
+      _entries[key] = (
+        items: items,
+        expiresAt: DateTime.now().add(items.isEmpty ? _emptyTtl : _ttl),
+      );
+      while (_entries.length > _maxEntries) {
+        _entries.remove(_entries.keys.first);
+      }
+      return items;
+    } finally {
+      if (identical(_inFlight[key]?.future, future)) _inFlight.remove(key);
+    }
+  }
+
+  void clear() {
+    _generation++;
+    _entries.clear();
+    _inFlight.clear();
+  }
+}
+
+String _searchCacheKey(String keyword, int page, int pageSize) {
+  final normalized = keyword.trim().replaceAll(_searchWhitespaceRegex, ' ');
+  return '$page|$pageSize|$normalized';
+}
+
+final _qqSearchCache = _SearchCache<QmSearchItem>();
+final _neSearchCache = _SearchCache<NeSearchItem>();
+final _kgSearchCache = _SearchCache<KgSearchItem>();
+final _amllSearchCache = _SearchCache<AmllSearchItem>();
+
+void clearLyricSearchCache() {
+  _qqSearchCache.clear();
+  _neSearchCache.clear();
+  _kgSearchCache.clear();
+  _amllSearchCache.clear();
+}
 
 /// Strip LRC metadata tags (ar/ti/al/by/etc.) while preserving timestamp lines and lyric content.
 String _stripLrcMetadata(String text) {
@@ -149,25 +237,31 @@ Future<List<QmSearchItem>> qqSearchLyric({
   int pageSize = 8,
   bool forceRefresh = false,
   Duration? timeout,
-}) async {
-  final rawResults = await iso.qqSearchIsolate(
-    text: keyword,
-    offset: page,
-    limit: pageSize,
-    timeout: timeout,
+}) {
+  return _qqSearchCache.getOrLoad(
+    _searchCacheKey(keyword, page, pageSize),
+    forceRefresh: forceRefresh,
+    load: () async {
+      final rawResults = await iso.qqSearchIsolate(
+        text: keyword,
+        offset: page,
+        limit: pageSize,
+        timeout: timeout,
+      );
+      return rawResults?.map((e) {
+        final item = e as Map;
+        return QmSearchItem(
+          id: item['id'] as String,
+          mid: item['mid'] as String,
+          title: item['title'] as String,
+          artist: item['artist'] as String,
+          album: item['album'] as String,
+          durationMs: (int.tryParse('${item['interval'] ?? ''}') ?? 0) * 1000,
+          picUrl: item['picUrl']?.toString() ?? '',
+        );
+      }).toList();
+    },
   );
-  return rawResults.map((e) {
-    final item = e as Map;
-    return QmSearchItem(
-      id: item['id'] as String,
-      mid: item['mid'] as String,
-      title: item['title'] as String,
-      artist: item['artist'] as String,
-      album: item['album'] as String,
-      durationMs: (int.tryParse('${item['interval'] ?? ''}') ?? 0) * 1000,
-      picUrl: item['picUrl']?.toString() ?? '',
-    );
-  }).toList();
 }
 
 Future<NetLyricResult?> qqGetLyric({
@@ -247,7 +341,7 @@ NetLyricResult? _neLyricResultFromFields(Map<String, String?> result) {
   );
 }
 
-Future<List<NeSearchItem>> _neSearchViaPublicApi({
+Future<List<NeSearchItem>?> _neSearchViaPublicApi({
   required String keyword,
   required int page,
   required int pageSize,
@@ -262,7 +356,7 @@ Future<List<NeSearchItem>> _neSearchViaPublicApi({
     timeout: timeout,
   );
   return rawResults
-      .map((e) => _neSearchItemFromMap(e as Map<String, dynamic>))
+      ?.map((e) => _neSearchItemFromMap(e as Map<String, dynamic>))
       .whereType<NeSearchItem>()
       .toList();
 }
@@ -273,29 +367,35 @@ Future<List<NeSearchItem>> neSearchLyric({
   int pageSize = 8,
   bool forceRefresh = false,
   Duration? timeout,
-}) async {
-  final searchTimeout = timeout ?? const Duration(seconds: 8);
-  if (page <= 1) {
-    try {
-      final rawResults = await rust_ne
-          .neSearch(
-            keyword: keyword,
-            limit: pageSize,
-            offset: (page - 1) * pageSize,
-          )
-          .timeout(searchTimeout);
-      return rawResults
-          .map(_neSearchItemFromMap)
-          .whereType<NeSearchItem>()
-          .toList();
-    } catch (_) {}
-  }
-  return _neSearchViaPublicApi(
-    keyword: keyword,
-    page: page,
-    pageSize: pageSize,
+}) {
+  return _neSearchCache.getOrLoad(
+    _searchCacheKey(keyword, page, pageSize),
     forceRefresh: forceRefresh,
-    timeout: timeout,
+    load: () async {
+      final searchTimeout = timeout ?? const Duration(seconds: 8);
+      if (page <= 1) {
+        try {
+          final rawResults = await rust_ne
+              .neSearch(
+                keyword: keyword,
+                limit: pageSize,
+                offset: (page - 1) * pageSize,
+              )
+              .timeout(searchTimeout);
+          return rawResults
+              .map(_neSearchItemFromMap)
+              .whereType<NeSearchItem>()
+              .toList();
+        } catch (_) {}
+      }
+      return _neSearchViaPublicApi(
+        keyword: keyword,
+        page: page,
+        pageSize: pageSize,
+        forceRefresh: forceRefresh,
+        timeout: timeout,
+      );
+    },
   );
 }
 
@@ -328,27 +428,33 @@ Future<List<KgSearchItem>> kgSearchLyric({
   int pageSize = 8,
   bool forceRefresh = false,
   Duration? timeout,
-}) async {
-  final rawResults = await iso.kgSearchIsolate(
-    text: keyword,
-    offset: page,
-    limit: pageSize,
-    cacheBust: forceRefresh ? DateTime.now().microsecondsSinceEpoch : null,
-    timeout: timeout,
+}) {
+  return _kgSearchCache.getOrLoad(
+    _searchCacheKey(keyword, page, pageSize),
+    forceRefresh: forceRefresh,
+    load: () async {
+      final rawResults = await iso.kgSearchIsolate(
+        text: keyword,
+        offset: page,
+        limit: pageSize,
+        cacheBust: forceRefresh ? DateTime.now().microsecondsSinceEpoch : null,
+        timeout: timeout,
+      );
+      return rawResults?.map((e) {
+        final item = e as Map;
+        return KgSearchItem(
+          hash: item['hash'] as String,
+          id: item['id'] as String,
+          title: item['songname'] as String,
+          artist: item['singername'] as String,
+          album: item['album_name'] as String,
+          durationMs:
+              (int.tryParse(item['duration']?.toString() ?? '0') ?? 0) * 1000,
+          picUrl: item['picUrl']?.toString() ?? '',
+        );
+      }).toList();
+    },
   );
-  return rawResults.map((e) {
-    final item = e as Map;
-    return KgSearchItem(
-      hash: item['hash'] as String,
-      id: item['id'] as String,
-      title: item['songname'] as String,
-      artist: item['singername'] as String,
-      album: item['album_name'] as String,
-      durationMs:
-          (int.tryParse(item['duration']?.toString() ?? '0') ?? 0) * 1000,
-      picUrl: item['picUrl']?.toString() ?? '',
-    );
-  }).toList();
 }
 
 Future<NetLyricResult?> kgGetLyric({
@@ -378,17 +484,26 @@ Future<List<AmllSearchItem>> amllSearchSingle({
   int page = 1,
   int pageSize = 15,
   bool forceRefresh = false,
-}) async {
-  final cacheDir = await getCacheDir();
-  if (forceRefresh) amllClearCache();
-  return frb_amll.amllSearchLyrics(
-    keyword: keyword,
-    page: page,
-    pageSize: pageSize,
-    cacheDir: cacheDir.path,
+}) {
+  return _amllSearchCache.getOrLoad(
+    _searchCacheKey(keyword, page, pageSize),
+    forceRefresh: forceRefresh,
+    load: () async {
+      final cacheDir = await getCacheDir();
+      if (forceRefresh) await frb_amll.amllClearCache();
+      return frb_amll.amllSearchLyrics(
+        keyword: keyword,
+        page: page,
+        pageSize: pageSize,
+        cacheDir: cacheDir.path,
+      );
+    },
   );
 }
 
 Future<String?> amllGetTtml(String id) => frb_amll.amllGetTtml(id: id);
 
-void amllClearCache() => frb_amll.amllClearCache();
+void amllClearCache() {
+  _amllSearchCache.clear();
+  frb_amll.amllClearCache();
+}

@@ -118,7 +118,6 @@ class _RequestLane {
   ) {
     if (_closed || token.isCancelled) return Future<T?>.value(null);
     if (_pending.length >= queueLimit) {
-      token.cancel();
       return Future<T?>.value(null);
     }
 

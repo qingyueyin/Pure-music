@@ -1406,5 +1406,6 @@ class CoverImageCache {
     _missing.clear();
     _persistentWarmCompleted.clear();
     _persistentWarmPending.clear();
+    _stableImageConfigurations.clear();
   }
 }

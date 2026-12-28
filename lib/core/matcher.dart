@@ -37,14 +37,13 @@ const Duration _amllPreferredLyricTimeout = Duration(seconds: 8);
 const Duration _unifiedSearchTimeLimit = Duration(seconds: 17);
 const Duration _onlineSourceFallbackTimeLimit = Duration(seconds: 24);
 const Duration _preferredSourceBudget = Duration(seconds: 12);
-final Map<String, Future<Lyric?>> _lyricFetchCache = {};
+final Map<String, (Future<Lyric?>, LyricRequestToken?)> _lyricFetchCache = {};
 final Map<String, Lyric> _lyricResultCache = {};
 final List<String> _lyricCacheAccessOrder = [];
-int _lyricCacheGeneration = 0;
 
 void clearOnlineLyricCache() {
   LyricRequestScheduler.instance.cancelInteractive();
-  _lyricCacheGeneration++;
+  net_api.clearLyricSearchCache();
   _lyricFetchCache.clear();
   _lyricResultCache.clear();
   _lyricCacheAccessOrder.clear();
@@ -747,8 +746,12 @@ Future<Lyric?> getOnlineLyric({
   );
 
   if (key.isNotEmpty && _lyricFetchCache.containsKey(key)) {
-    log.onlineLyric.debug('legacy', '[getOnlineLyric] request dedup');
-    return _lyricFetchCache[key]!;
+    final entry = _lyricFetchCache[key]!;
+    if (entry.$2?.isCancelled != true) {
+      log.onlineLyric.debug('legacy', '[getOnlineLyric] request dedup');
+      return entry.$1;
+    }
+    _lyricFetchCache.remove(key);
   }
 
   final future = _fetchLyricInternal(
@@ -763,29 +766,31 @@ Future<Lyric?> getOnlineLyric({
     timeout: timeout,
   );
 
-  if (key.isNotEmpty) {
-    final cacheGeneration = _lyricCacheGeneration;
-    _lyricFetchCache[key] = future;
-    future
-        .whenComplete(() {
-          if (identical(_lyricFetchCache[key], future)) {
-            _lyricFetchCache.remove(key);
-          }
-        })
-        .then((lyric) {
-          if (lyric != null && cacheGeneration == _lyricCacheGeneration) {
-            cacheLyric(
-              qqSongId: qqSongId,
-              kugouSongHash: kugouSongHash,
-              neSongId: neSongId,
-              amllTtmlFile: amllTtmlFile,
-              lyric: lyric,
-            );
-          }
-        });
-  }
-
-  return future;
+  if (key.isEmpty) return future;
+  final token = currentLyricRequestToken;
+  late final Future<Lyric?> request;
+  request = future
+      .then((lyric) {
+        if (identical(_lyricFetchCache[key]?.$1, request) &&
+            token?.isCancelled != true &&
+            lyric != null) {
+          cacheLyric(
+            qqSongId: qqSongId,
+            kugouSongHash: kugouSongHash,
+            neSongId: neSongId,
+            amllTtmlFile: amllTtmlFile,
+            lyric: lyric,
+          );
+        }
+        return lyric;
+      })
+      .whenComplete(() {
+        if (identical(_lyricFetchCache[key]?.$1, request)) {
+          _lyricFetchCache.remove(key);
+        }
+      });
+  _lyricFetchCache[key] = (request, token);
+  return request;
 }
 
 Future<Lyric?> _fetchLyricInternal({

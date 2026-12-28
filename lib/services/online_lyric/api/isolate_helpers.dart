@@ -278,7 +278,7 @@ Map<String, dynamic> _kgNormalizeSignedItem(Map<String, dynamic> item) {
   };
 }
 
-Future<List<dynamic>> _kgSearchInIsolate(Map<String, dynamic> params) async {
+Future<List<dynamic>?> _kgSearchInIsolate(Map<String, dynamic> params) async {
   final keyword = params['text'].toString();
   final page = int.tryParse(params['offset'].toString()) ?? 1;
   final pageSize = int.tryParse(params['limit'].toString()) ?? 12;
@@ -367,7 +367,7 @@ Map<String, dynamic>? _kgNormalizeFallbackItem(
   };
 }
 
-Future<List<dynamic>> _kgSearchFallbackResults(
+Future<List<dynamic>?> _kgSearchFallbackResults(
   Map<String, dynamic> params,
 ) async {
   var body = await _httpGet(
@@ -380,7 +380,7 @@ Future<List<dynamic>> _kgSearchFallbackResults(
     body = await _kgFallbackBody(params);
     useFallbackShape = true;
   }
-  if (body == null || body.isEmpty) return [];
+  if (body == null || body.isEmpty) return null;
   try {
     var data = jsonDecode(body) as Map<String, dynamic>;
     var dataBody = data['data'];
@@ -396,7 +396,7 @@ Future<List<dynamic>> _kgSearchFallbackResults(
         songList = dataBody is Map ? dataBody['lists'] : null;
       }
     }
-    if (songList is! List) return [];
+    if (songList is! List) return null;
     final normalized = <Map<String, dynamic>>[];
     for (final rawItem in songList) {
       if (rawItem is! Map<String, dynamic>) continue;
@@ -405,7 +405,7 @@ Future<List<dynamic>> _kgSearchFallbackResults(
     }
     return normalized;
   } catch (_) {
-    return [];
+    return null;
   }
 }
 
@@ -454,7 +454,7 @@ Future<String?> _readResponseText(HttpClientResponse response) async {
   return utf8.decode(builder.takeBytes());
 }
 
-Future<List<dynamic>> kgSearchIsolate({
+Future<List<dynamic>?> kgSearchIsolate({
   required String text,
   required int offset,
   required int limit,
@@ -469,7 +469,7 @@ Future<List<dynamic>> kgSearchIsolate({
       'cacheBust': cacheBust,
     }),
     timeout: _effectiveTimeout(timeout, const Duration(seconds: 8)),
-    timeoutValue: const [],
+    timeoutValue: null,
   );
 }
 
@@ -530,7 +530,7 @@ Future<Map<String, String?>> kgLyricIsolate({
   );
 }
 
-Future<List<dynamic>> _neSearchInIsolate(Map<String, dynamic> params) async {
+Future<List<dynamic>?> _neSearchInIsolate(Map<String, dynamic> params) async {
   final body = await _httpGet(_neSearchUrl, {
     's': params['text'].toString(),
     'type': '1',
@@ -539,11 +539,11 @@ Future<List<dynamic>> _neSearchInIsolate(Map<String, dynamic> params) async {
     'limit': params['limit'].toString(),
     if (params['cacheBust'] != null) '_': params['cacheBust'].toString(),
   }, _musicApiHeaders);
-  if (body == null || body.isEmpty) return [];
+  if (body == null || body.isEmpty) return null;
   try {
     final Map<String, dynamic> data = jsonDecode(body);
     final songs = data['result']?['songs'];
-    if (songs is! List) return [];
+    if (songs is! List) return null;
     final normalized = <Map<String, dynamic>>[];
     for (final rawItem in songs) {
       if (rawItem is! Map) continue;
@@ -575,11 +575,11 @@ Future<List<dynamic>> _neSearchInIsolate(Map<String, dynamic> params) async {
     }
     return normalized;
   } catch (_) {
-    return [];
+    return null;
   }
 }
 
-Future<List<dynamic>> neSearchIsolate({
+Future<List<dynamic>?> neSearchIsolate({
   required String text,
   required int offset,
   required int limit,
@@ -594,7 +594,7 @@ Future<List<dynamic>> neSearchIsolate({
       'cacheBust': cacheBust,
     }),
     timeout: _effectiveTimeout(timeout, const Duration(seconds: 8)),
-    timeoutValue: const [],
+    timeoutValue: null,
   );
 }
 
@@ -646,23 +646,29 @@ Future<Map<String, String?>> neLyricIsolate({
   );
 }
 
-Future<List<dynamic>> qqSearchIsolate({
+Future<List<dynamic>?> _qqSearchInIsolate({
+  required String text,
+  required int offset,
+  required int limit,
+}) async {
+  final results = await qq_rust.qqSearch(
+    keyword: text,
+    offset: offset,
+    limit: limit,
+  );
+  return results;
+}
+
+Future<List<dynamic>?> qqSearchIsolate({
   required String text,
   required int offset,
   required int limit,
   Duration? timeout,
 }) async {
   return _runCancelable(
-    () async {
-      final List<dynamic> results = await qq_rust.qqSearch(
-        keyword: text,
-        offset: offset,
-        limit: limit,
-      );
-      return results;
-    },
+    () => _qqSearchInIsolate(text: text, offset: offset, limit: limit),
     timeout: _effectiveTimeout(timeout, const Duration(seconds: 8)),
-    timeoutValue: const [],
+    timeoutValue: null,
   );
 }
 

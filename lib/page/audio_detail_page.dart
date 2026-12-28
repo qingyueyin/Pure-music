@@ -234,7 +234,7 @@ class _AudioDetailPageState extends State<AudioDetailPage> {
     try {
       final result = await PlatformService.instance.showInExplorer(target);
       if (!result && mounted) {
-        showTextOnSnackBar('打开失败');
+        showTextOnSnackBar('打开失败', variant: ToastVariant.error);
       }
     } finally {
       if (mounted) {
@@ -356,7 +356,7 @@ class _AudioDetailPageState extends State<AudioDetailPage> {
             error: error,
             stackTrace: trace,
           );
-          showTextOnSnackBar('保存标签失败，请查看日志');
+          showTextOnSnackBar('保存标签失败，$logHint', variant: ToastVariant.error);
         },
       );
       _audioExtraCache.evict(audio);
@@ -380,7 +380,8 @@ class _AudioDetailPageState extends State<AudioDetailPage> {
       if (coverWritten) _refreshSystemNowPlaying();
       if (mounted) {
         showTextOnSnackBar(
-          coverWritten ? '封面已写入，标签保存失败，请查看日志' : '保存标签失败，请查看日志',
+          coverWritten ? '封面已写入，标签保存失败，$logHint' : '保存标签失败，$logHint',
+          variant: ToastVariant.error,
         );
       }
     } finally {
@@ -1534,7 +1535,7 @@ class _LyricsEditDialogState extends State<_LyricsEditDialog> {
             error: error,
             stackTrace: trace,
           );
-          showTextOnSnackBar('写入标签失败，请查看日志', variant: ToastVariant.error);
+          showTextOnSnackBar('写入标签失败，$logHint', variant: ToastVariant.error);
         },
       );
       if (mounted) {
@@ -1549,7 +1550,7 @@ class _LyricsEditDialogState extends State<_LyricsEditDialog> {
     } catch (e, trace) {
       log.library.error('legacy', '写入歌词标签失败', error: e, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('写入标签失败，请查看日志', variant: ToastVariant.error);
+        showTextOnSnackBar('写入标签失败，$logHint', variant: ToastVariant.error);
       }
     } finally {
       if (mounted) {
@@ -1663,6 +1664,7 @@ class _FetchLyricFromNetDialogState extends State<_FetchLyricFromNetDialog> {
   bool _isSearching = false;
   bool _isFetching = false;
   _LyricSearchItem? _fetchingItem;
+  int _searchRequestId = 0;
 
   @override
   void initState() {
@@ -1682,20 +1684,21 @@ class _FetchLyricFromNetDialogState extends State<_FetchLyricFromNetDialog> {
 
   Future<void> _search() async {
     final query = _searchCtrl.text.trim();
-    if (query.isEmpty) return;
+    final requestId = ++_searchRequestId;
     setState(() {
-      _isSearching = true;
+      _isSearching = query.isNotEmpty;
       _results = [];
     });
+    if (query.isEmpty) return;
     try {
       final results = await _searchSource(query, _activeSource);
-      if (!mounted) return;
+      if (!mounted || requestId != _searchRequestId) return;
       setState(() {
         _results = results;
         _isSearching = false;
       });
     } catch (_) {
-      if (mounted) {
+      if (mounted && requestId == _searchRequestId) {
         setState(() {
           _isSearching = false;
         });
@@ -1780,7 +1783,7 @@ class _FetchLyricFromNetDialogState extends State<_FetchLyricFromNetDialog> {
               error: error,
               stackTrace: trace,
             );
-            showTextOnSnackBar('操作失败，请查看日志', variant: ToastVariant.error);
+            showTextOnSnackBar('操作失败，$logHint', variant: ToastVariant.error);
           },
         );
         if (!mounted) return;
@@ -1798,7 +1801,7 @@ class _FetchLyricFromNetDialogState extends State<_FetchLyricFromNetDialog> {
     } catch (e, trace) {
       log.library.error('legacy', '获取或写入歌词失败', error: e, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('操作失败，请查看日志', variant: ToastVariant.error);
+        showTextOnSnackBar('操作失败，$logHint', variant: ToastVariant.error);
       }
     } finally {
       if (mounted) {
@@ -2095,6 +2098,7 @@ class _CoverSearchDialogState extends State<_CoverSearchDialog> {
   bool _isSearching = false;
   bool _isDownloading = false;
   final Map<String, (int, int)> _coverImageSizeCache = {};
+  int _searchRequestId = 0;
 
   @override
   void initState() {
@@ -2115,20 +2119,23 @@ class _CoverSearchDialogState extends State<_CoverSearchDialog> {
 
   Future<void> _search() async {
     final query = _searchCtrl.text.trim();
-    if (query.isEmpty) return;
+    final requestId = ++_searchRequestId;
     setState(() {
-      _isSearching = true;
+      _isSearching = query.isNotEmpty;
       _results = [];
     });
+    if (query.isEmpty) return;
     try {
       final results = await _doSearch(query, _activeSource);
-      if (!mounted) return;
+      if (!mounted || requestId != _searchRequestId) return;
       setState(() {
         _results = results;
         _isSearching = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _isSearching = false);
+      if (mounted && requestId == _searchRequestId) {
+        setState(() => _isSearching = false);
+      }
     }
   }
 
@@ -2186,12 +2193,12 @@ class _CoverSearchDialogState extends State<_CoverSearchDialog> {
       final bytes = await _downloadImage(result.picUrl);
       if (!mounted) return;
       if (bytes == null) {
-        showTextOnSnackBar('封面下载失败');
+        showTextOnSnackBar('封面下载失败', variant: ToastVariant.error);
         return;
       }
       Navigator.pop(context, Uint8List.fromList(bytes));
     } catch (e) {
-      if (mounted) showTextOnSnackBar('封面下载失败');
+      if (mounted) showTextOnSnackBar('封面下载失败', variant: ToastVariant.error);
     } finally {
       if (mounted) setState(() => _isDownloading = false);
     }

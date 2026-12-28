@@ -183,22 +183,6 @@ class ManualLyricSearchDialog extends StatefulWidget {
       _ManualLyricSearchDialogState();
 }
 
-class _CachedSearchResult {
-  static const Duration ttl = Duration(seconds: 30);
-
-  _CachedSearchResult({
-    required this.results,
-    required this.hasMore,
-    required this.time,
-  });
-
-  final List<SongSearchResult> results;
-  final bool hasMore;
-  final DateTime time;
-
-  bool get isFresh => DateTime.now().difference(time) < ttl;
-}
-
 class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
   final _searchController = TextEditingController();
   final _searchFocusNode = FocusNode();
@@ -228,16 +212,13 @@ class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
   ResultSource _activeSource = ResultSource.qq;
   bool _isSearching = false;
   bool _isLoadingMore = false;
-  bool _hasMore = true;
+  String _searchQuery = '';
+  final _hasMoreBySource = <ResultSource, bool>{};
+  bool get _hasMore => _hasMoreBySource[_activeSource] ?? false;
   SongSearchResult? _applyingResult;
   int _searchGeneration = 0;
   static const int _pageSize = 12;
   static const int _apiPageSize = 12;
-
-  static final Map<String, _CachedSearchResult> _searchCache = {};
-
-  static String _cacheKey(String query, ResultSource source, [int page = 1]) =>
-      '${source.index}|$query|$page';
 
   /// 手动搜索只列出可用的源（自动 + 仅手动），关闭的不出现。
   static List<ResultSource> get _manualSearchSources {
@@ -312,37 +293,23 @@ class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
     _searchActiveSource(forceRefresh: true);
   }
 
-  Future<void> _searchActiveSource({
-    String? query,
-    bool forceRefresh = false,
-  }) async {
-    final searchQuery = query ?? _searchController.text.trim();
+  Future<void> _searchActiveSource({bool forceRefresh = false}) async {
+    final searchQuery = _searchController.text.trim();
     if (searchQuery.isEmpty) return;
 
     final source = _activeSource;
-
-    // 30 秒内的重复搜索直接复用缓存，不重新请求；手动触发时绕过
-    if (!forceRefresh) {
-      final cached = _searchCache[_cacheKey(searchQuery, source)];
-      if (cached != null && cached.isFresh) {
-        setState(() {
-          _resultsMap[source] = List.of(cached.results);
-          _pageMap[source] = 0;
-          _apiPageMap[source] = 1;
-          _hasMore = cached.hasMore;
-          _isSearching = false;
-        });
-        return;
-      }
-    }
-
     final searchGeneration = ++_searchGeneration;
     setState(() {
+      for (final tab in _resultsMap.keys) {
+        if (searchQuery == _searchQuery && tab != source) continue;
+        _resultsMap[tab]!.clear();
+        _pageMap[tab] = 0;
+        _apiPageMap[tab] = 1;
+        _hasMoreBySource.remove(tab);
+      }
+      _searchQuery = searchQuery;
       _isSearching = true;
-      _resultsMap[source]!.clear();
-      _pageMap[source] = 0;
-      _apiPageMap[source] = 1;
-      _hasMore = true;
+      _isLoadingMore = false;
     });
 
     try {
@@ -355,7 +322,7 @@ class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
       if (!mounted || searchGeneration != _searchGeneration) return;
       setState(() {
         _resultsMap[source] = page.results;
-        _hasMore = page.hasMore;
+        _hasMoreBySource[source] = page.hasMore;
       });
     } catch (e, trace) {
       log.app.warn('legacy', 'Lyric source search failed: $e', stackTrace: trace);
@@ -374,32 +341,26 @@ class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
 
   /// 加载下一页（API 级别翻页）
   Future<void> _loadMore() async {
-    if (_isLoadingMore || !_hasMore) return;
+    if (_isSearching || _isLoadingMore || !_hasMore) return;
+    final searchGeneration = _searchGeneration;
     final source = _activeSource;
-    final searchQuery = _searchController.text.trim();
-    if (searchQuery.isEmpty) return;
 
     final nextApiPage = _apiPageMap[source]! + 1;
     setState(() => _isLoadingMore = true);
 
-    // 页缓存命中则直接合并，不重新请求
-    final cached = _searchCache[_cacheKey(searchQuery, source, nextApiPage)];
-    if (cached != null && cached.isFresh) {
-      _mergeLoadedPage(source, nextApiPage, cached.results, cached.hasMore);
-      return;
-    }
-
     try {
       final page = await _searchSingleSource(
-        searchQuery,
+        _searchQuery,
         source,
         page: nextApiPage,
       );
-      if (mounted) {
+      if (mounted && searchGeneration == _searchGeneration) {
         _mergeLoadedPage(source, nextApiPage, page.results, page.hasMore);
       }
-    } catch (e) {
-      if (mounted) setState(() => _isLoadingMore = false);
+    } catch (_) {
+      if (mounted && searchGeneration == _searchGeneration) {
+        setState(() => _isLoadingMore = false);
+      }
     }
   }
 
@@ -422,7 +383,7 @@ class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
     // 重新按分数降序排列整个列表，确保最佳匹配始终在前
     existing.sort((a, b) => b.score.compareTo(a.score));
     _apiPageMap[source] = apiPage;
-    _hasMore = hasMore;
+    _hasMoreBySource[source] = hasMore;
     // 加载完成后自动翻到下一页显示
     if (addedCount > 0) {
       final newMaxPage = (existing.length / _pageSize).ceil() - 1;
@@ -526,12 +487,6 @@ class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
     final validatedResults = await validateOnlineLyricResults(
       results,
     ).timeout(const Duration(seconds: 5), onTimeout: () => results);
-    // 缓存该页结果，供 30 秒内的重复请求复用
-    _searchCache[_cacheKey(query, source, page)] = _CachedSearchResult(
-      results: List.of(validatedResults),
-      hasMore: rawCount >= _apiPageSize,
-      time: DateTime.now(),
-    );
     return (
       // validateOnlineLyricResults 返回 growable:false 的列表，
       // 必须复制为可变列表，否则后续 clear() 崩溃导致搜索无反应
@@ -548,7 +503,8 @@ class _ManualLyricSearchDialogState extends State<ManualLyricSearchDialog> {
       _isSearching = false;
       _isLoadingMore = false;
     });
-    if (_resultsMap[source]!.isEmpty) {
+    if (_searchController.text.trim() != _searchQuery ||
+        _resultsMap[source]!.isEmpty) {
       _searchActiveSource();
     }
   }
