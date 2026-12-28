@@ -134,6 +134,7 @@ Future<({Lyric? lyric, int attempts})> _loadFirstValidLyric(
   Iterable<SongSearchResult> candidates, {
   required Future<Lyric?> Function(SongSearchResult result, Duration timeout)
   loadLyric,
+  required void Function(SongSearchResult result)? onHit,
   required Stopwatch stopwatch,
   required Duration timeLimit,
   int maxCandidates = _preferredCandidateAttemptLimit,
@@ -174,8 +175,11 @@ Future<({Lyric? lyric, int attempts})> _loadFirstValidLyric(
       }),
     );
 
-    for (final lyric in loaded) {
-      if (lyric != null) return (lyric: lyric, attempts: attempts);
+    // Future.wait 保留候选排名，记录的单曲来源必须和最终返回的歌词一致。
+    for (final (index, lyric) in loaded.indexed) {
+      if (lyric == null) continue;
+      onHit?.call(batch[index]);
+      return (lyric: lyric, attempts: attempts);
     }
   }
 
@@ -189,17 +193,14 @@ Future<Lyric?> _preferredLoadOnce(
   required Future<Lyric?> Function(SongSearchResult result)? loadLyric,
   required Future<Lyric?> Function(SongSearchResult result, Duration timeout)?
   loadLyricWithTimeout,
-  required void Function(SongSearchResult result)? onHit,
 }) async {
   final key = _onlineResultKey(candidate);
   if (!attempted.add(key)) return null;
-  final lyric = loadLyricWithTimeout != null
-      ? await loadLyricWithTimeout(candidate, timeout)
+  return loadLyricWithTimeout != null
+      ? loadLyricWithTimeout(candidate, timeout)
       : loadLyric != null
-      ? await loadLyric(candidate)
-      : await _loadOnlineLyricResult(candidate, timeout: timeout);
-  if (lyric != null) onHit?.call(candidate);
-  return lyric;
+      ? loadLyric(candidate)
+      : _loadOnlineLyricResult(candidate, timeout: timeout);
 }
 
 Future<List<SongSearchResult>> _searchPreferredQuery(
@@ -304,7 +305,6 @@ Future<Lyric?> _preferredLyricBody(
       attempted: attempted,
       loadLyric: loadLyric,
       loadLyricWithTimeout: loadLyricWithTimeout,
-      onHit: onHit,
     );
   }
 
@@ -319,6 +319,7 @@ Future<Lyric?> _preferredLyricBody(
     versionFallbacks: versionFallbacks,
     attemptsRemaining: attemptsRemaining,
     loadOnce: loadOnce,
+    onHit: onHit,
     search: search,
     searchWithTimeout: searchWithTimeout,
   );
@@ -333,6 +334,7 @@ Future<Lyric?> _preferredLyricBody(
     attemptsRemaining: exact.attemptsRemaining,
     allowUnmatchedFirstResult: allowUnmatchedFirstResult,
     loadOnce: loadOnce,
+    onHit: onHit,
   );
 }
 
@@ -348,6 +350,7 @@ Future<({Lyric? lyric, int attemptsRemaining})> _preferredExactFromBatches({
   required int attemptsRemaining,
   required Future<Lyric?> Function(SongSearchResult candidate, Duration timeout)
   loadOnce,
+  required void Function(SongSearchResult result)? onHit,
   required Future<List<SongSearchResult>> Function(
     String query,
     Audio audio,
@@ -397,6 +400,7 @@ Future<({Lyric? lyric, int attemptsRemaining})> _preferredExactFromBatches({
       audio,
       exactCandidates,
       loadLyric: loadOnce,
+      onHit: onHit,
       stopwatch: stopwatch,
       timeLimit: timeLimit,
       maxCandidates: versionFallbacks.isEmpty
@@ -424,11 +428,13 @@ Future<Lyric?> _preferredFallbackLyrics({
   required bool allowUnmatchedFirstResult,
   required Future<Lyric?> Function(SongSearchResult candidate, Duration timeout)
   loadOnce,
+  required void Function(SongSearchResult result)? onHit,
 }) async {
   final loadedFallback = await _loadFirstValidLyric(
     audio,
     versionFallbacks,
     loadLyric: loadOnce,
+    onHit: onHit,
     stopwatch: stopwatch,
     timeLimit: timeLimit,
     maxCandidates: attemptsRemaining,
@@ -443,6 +449,7 @@ Future<Lyric?> _preferredFallbackLyrics({
       audio,
       manualFallbacks,
       loadLyric: loadOnce,
+      onHit: onHit,
       stopwatch: stopwatch,
       timeLimit: timeLimit,
       maxCandidates: manualFallbacks.length,
