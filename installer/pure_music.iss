@@ -100,54 +100,96 @@ Root: HKCU; Subkey: "Software\Pure Music"; ValueType: string; ValueName: "Instal
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  ProcessAccess = $00101001; // 等待、查询路径、终止
+  WaitTimeout = 258;
+
 var
   PortableDataChoicePage: TInputOptionWizardPage;
   PortableDataPathPage: TInputDirWizardPage;
   PortableSourceData: String;
 
-// CloseApplications 的 Restart Manager 只会发 WM_CLOSE，本应用托盘常驻时
-// 收到它只会藏进托盘不会退出，安装器的「关闭应用程序」形同虚设。
-// 这里自行检测并终止：先普通 taskkill（设置成关闭即退出的用户能体面退出），
-// 等 3 秒还在就强制结束进程树；队列与进度已持久化，强杀无数据损失。
-function IsProcessRunning(const ImageName: String): Boolean;
+function OpenProcess(Access: DWORD; Inherit: BOOL; ProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageName(Process: THandle; Flags: DWORD;
+  Path: String; var Size: DWORD): BOOL;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Timeout: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function TerminateProcess(Process: THandle; ExitCode: DWORD): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+procedure CloseInstalledProcess(ProcessId: DWORD; const Target: String);
 var
+  Process: THandle;
+  ImagePath: String;
+  Size: DWORD;
   ResultCode: Integer;
 begin
-  Result := False;
-  if not Exec(
-      ExpandConstant('{sys}\cmd.exe'),
-      Format('/C tasklist /FI "IMAGENAME eq %s" 2>nul | find /I "%s" >nul', [ImageName, ImageName]),
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  Process := OpenProcess(ProcessAccess, False, ProcessId);
+  if Process = 0 then
     Exit;
-  Result := (ResultCode = 0);
+  try
+    Size := 32768;
+    SetLength(ImagePath, Size);
+    if not QueryFullProcessImageName(Process, 0, ImagePath, Size) then
+      Exit;
+    SetLength(ImagePath, Size);
+    if CompareText(ImagePath, Target) <> 0 then
+      Exit;
+
+    // 先请求正常退出。托盘常驻时只终止刚核对过路径的进程。
+    Exec(ExpandConstant('{sys}\taskkill.exe'), Format('/PID %d', [ProcessId]),
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if WaitForSingleObject(Process, 3000) = WaitTimeout then
+    begin
+      if TerminateProcess(Process, 1) then
+        WaitForSingleObject(Process, 3000);
+    end;
+  finally
+    CloseHandle(Process);
+  end;
 end;
 
-procedure KillAppProcesses;
+procedure CloseInstalledImage(const Services: Variant; const Target: String);
 var
-  ResultCode: Integer;
-  Images: TArrayOfString;
+  Processes: Variant;
+  ProcessId: DWORD;
   I: Integer;
 begin
-  SetArrayLength(Images, 2);
-  Images[0] := '{#AppExeName}';
-  Images[1] := 'desktop_lyric.exe';
-  for I := 0 to GetArrayLength(Images) - 1 do
+  Processes := Services.ExecQuery('SELECT ProcessId FROM Win32_Process ' +
+    'WHERE Name="' + ExtractFileName(Target) + '"');
+  for I := 0 to Processes.Count - 1 do
   begin
-    if not IsProcessRunning(Images[I]) then
-      Continue;
-    Exec(ExpandConstant('{sys}\taskkill.exe'), Format('/IM "%s"', [Images[I]]),
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Sleep(3000);
-    if IsProcessRunning(Images[I]) then
-      Exec(ExpandConstant('{sys}\taskkill.exe'), Format('/F /T /IM "%s"', [Images[I]]),
-        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    ProcessId := Processes.ItemIndex(I).Properties_.Item('ProcessId').Value;
+    CloseInstalledProcess(ProcessId, Target);
+  end;
+end;
+
+procedure CloseInstalledProcesses;
+var
+  Locator, Services: Variant;
+  AppDir: String;
+begin
+  AppDir := AddBackslash(ExpandConstant('{app}'));
+  if not DirExists(AppDir) then
+    Exit;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Services := Locator.ConnectServer('.', 'root\CIMV2');
+    CloseInstalledImage(Services, AppDir + '{#AppExeName}');
+    CloseInstalledImage(Services, AppDir + 'desktop_lyric\desktop_lyric.exe');
+  except
+    Log('无法枚举安装目录中的进程：' + GetExceptionMessage);
   end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  KillAppProcesses;
+  CloseInstalledProcesses;
 end;
 
 function DirectoryHasEntries(const Path: String): Boolean;
@@ -291,7 +333,7 @@ var
   UserDataPath: String;
 begin
   if CurUninstallStep = usUninstall then
-    KillAppProcesses;
+    CloseInstalledProcesses;
 
   if CurUninstallStep <> usPostUninstall then
     Exit;
