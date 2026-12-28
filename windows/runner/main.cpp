@@ -15,24 +15,6 @@
 #include "start_menu_shortcut.h"
 #include "utils.h"
 
-// 不强制占用独立显卡。播放器留在系统默认显卡上，避免显存一直堆在高性能卡里。
-
-// 单实例判定用：自身 exe 全路径，按 32768 动态长度取，避免长路径被截断。
-// Debug 构建不参与判定，避免未引用告警。
-#if defined(NDEBUG)
-static std::wstring GetOwnImagePath() {
-  std::wstring buffer(32768, L'\0');
-  const DWORD length = ::GetModuleFileNameW(
-      nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-  if (length == 0 || length >= buffer.size()) {
-    return std::wstring();
-  }
-  buffer.resize(length);
-  return buffer;
-}
-#endif
-
-
 static void AppendCrashLog(const std::wstring& message) {
   HANDLE file = OpenAppLogFile(L"crash.log");
   if (file == INVALID_HANDLE_VALUE) {
@@ -304,7 +286,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   const std::wstring exe_dir = GetExecutableDirectory();
-  ::SetCurrentDirectoryW(exe_dir.c_str());
+  if (exe_dir.empty()) {
+    AppendRunnerLog(L"Startup|GetExecutableDirectory failed");
+    ::CoUninitialize();
+    return EXIT_FAILURE;
+  }
+  if (!::SetCurrentDirectoryW(exe_dir.c_str())) {
+    AppendRunnerLog(L"Startup|SetCurrentDirectoryW failed|error=" +
+                    std::to_wstring(::GetLastError()));
+  }
   ::SetUnhandledExceptionFilter(UnhandledExceptionLogger);
   const std::wstring dll_dir = exe_dir + L"\\dll";
   const std::wstring bass_dir = dll_dir + L"\\BASS";
@@ -313,7 +303,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::AddDllDirectory(dll_dir.c_str());
   ::AddDllDirectory(bass_dir.c_str());
 
-  flutter::DartProject project(L"data");
+  // 使用系统默认显卡。
+  flutter::DartProject project(exe_dir + L"\\data");
   project.set_ui_thread_policy(flutter::UIThreadPolicy::RunOnSeparateThread);
 
   std::vector<std::string> command_line_arguments =

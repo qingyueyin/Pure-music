@@ -26,7 +26,10 @@ bool EnsureDirectoryExists(const std::wstring& directory) {
 
 std::vector<std::wstring> GetLogDirectoryCandidates() {
   std::vector<std::wstring> candidates;
-  candidates.push_back(GetExecutableDirectory() + L"\\logs");
+  const auto exe_dir = GetExecutableDirectory();
+  if (!exe_dir.empty()) {
+    candidates.push_back(exe_dir + L"\\logs");
+  }
   const DWORD required = ::GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
   if (required > 1) {
     std::wstring local_app_data(required, L'\0');
@@ -42,15 +45,21 @@ std::vector<std::wstring> GetLogDirectoryCandidates() {
 
 }  // namespace
 
-std::wstring GetExecutableDirectory() {
-  wchar_t module_path[MAX_PATH];
-  DWORD length = ::GetModuleFileNameW(nullptr, module_path, MAX_PATH);
-  std::wstring path(module_path, length);
-  size_t pos = path.find_last_of(L"\\/");
-  if (pos != std::wstring::npos) {
-    path.resize(pos);
+std::wstring GetOwnImagePath() {
+  std::wstring buffer(32768, L'\0');
+  const DWORD length = ::GetModuleFileNameW(
+      nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+  if (length == 0 || length >= buffer.size()) {
+    return {};
   }
-  return path;
+  buffer.resize(length);
+  return buffer;
+}
+
+std::wstring GetExecutableDirectory() {
+  const auto path = GetOwnImagePath();
+  const size_t pos = path.find_last_of(L"\\/");
+  return pos == std::wstring::npos ? std::wstring() : path.substr(0, pos);
 }
 
 HANDLE OpenAppLogFile(const wchar_t* file_name) {

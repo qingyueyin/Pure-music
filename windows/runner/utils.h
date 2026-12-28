@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+std::wstring GetOwnImagePath();
+
 // 当前进程 exe 所在目录，不带尾随反斜杠。
 std::wstring GetExecutableDirectory();
 
