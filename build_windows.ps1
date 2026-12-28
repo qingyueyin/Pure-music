@@ -25,6 +25,7 @@ $ErrorActionPreference = "Stop"
 
 $finalOutputDir = Join-Path $PSScriptRoot "output"
 $script:stagingContainer = $null
+$vcRuntimeFiles = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 
 try {
     $psv = $PSVersionTable.PSVersion
@@ -510,6 +511,21 @@ function Invoke-Build([string]$version, [bool]$isPortable) {
     }
 }
 
+function Get-VcRuntimeDirectory {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+        throw "Cannot locate vswhere.exe to find the Visual C++ redistributable files."
+    }
+    $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vsRoot) { throw "Visual Studio C++ tools not found." }
+    $versionFile = Join-Path $vsRoot "VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt"
+    $redistVersion = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+    $redist = Join-Path $vsRoot "VC\Redist\MSVC\$redistVersion\x64"
+    $crt = Get-ChildItem -LiteralPath $redist -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
+    if (-not $crt) { throw "Visual C++ x64 CRT directory not found: $redist" }
+    return $crt.FullName
+}
+
 function New-AppPackage([string]$artifactRoot, [string]$version) {
     $buildDir = Join-Path $PSScriptRoot "build\windows\x64\runner\Release"
     if (-not (Test-Path -LiteralPath (Join-Path $buildDir "pure_music.exe") -PathType Leaf)) {
@@ -604,6 +620,15 @@ function New-AppPackage([string]$artifactRoot, [string]$version) {
         Invoke-RoboCopy $desktopLyricSrc $desktopLyricDest
     }
 
+    Invoke-Step "copy Visual C++ runtime" {
+        $runtimeDir = Get-VcRuntimeDirectory
+        foreach ($name in $vcRuntimeFiles) {
+            $source = Join-Path $runtimeDir $name
+            Copy-Item -LiteralPath $source -Destination $finalAppDir -Force
+            Copy-Item -LiteralPath $source -Destination (Join-Path $finalAppDir "desktop_lyric") -Force
+        }
+    }
+
     Invoke-Step "strip unused icon fonts" {
         Optimize-FlutterIconFonts $finalAppDir
     }
@@ -626,10 +651,14 @@ function Test-KeyFiles([string]$appDir) {
         "desktop_lyric\fonts\PretendardVariable.ttf",
         "desktop_lyric\fonts\MaterialIcons-Regular.otf"
     )
+    foreach ($name in $vcRuntimeFiles) {
+        $required += $name
+        $required += "desktop_lyric\$name"
+    }
+    $missing = @()
     if (-not (Test-Path -LiteralPath (Join-Path $appDir "desktop_lyric\data\flutter_assets") -PathType Container)) {
         $missing += "desktop_lyric\data\flutter_assets"
     }
-    $missing = @()
     foreach ($rp in $required) {
         if (-not (Test-Path -LiteralPath (Join-Path $appDir $rp) -PathType Leaf)) { $missing += $rp }
     }
