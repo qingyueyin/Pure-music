@@ -1,6 +1,8 @@
+use super::lyric_http::QueryBudget;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use reqwest::blocking::Response;
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
@@ -97,7 +99,13 @@ fn ag1_decrypt_bytes(raw: &[u8]) -> Result<String, String> {
     String::from_utf8(xored).map_err(|_| "ag-1 utf8 decode failed".to_string())
 }
 
-fn http_post(client: &reqwest::blocking::Client, url: &str, body: &str, extra_headers: &[(&str, &str)]) -> Result<String, String> {
+fn http_post(
+    budget: &mut QueryBudget,
+    client: &reqwest::blocking::Client,
+    url: &str,
+    body: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<String, String> {
     let mut request = client.post(url);
     request = request.header("User-Agent", QM_BROWSER_UA);
     request = request.header("Referer", QM_BROWSER_REFERER);
@@ -108,16 +116,20 @@ fn http_post(client: &reqwest::blocking::Client, url: &str, body: &str, extra_he
         request = request.header(*k, *v);
     }
     request = request.body(body.to_string());
-    let resp = request.send().map_err(|e| format!("POST {}: {}", url, e))?;
-    let status = resp.status();
-    let text = resp.text().map_err(|e| format!("read body: {}", e))?;
+    let (status, text) = budget.read(request, Response::text)?;
     if !status.is_success() {
         return Err(format!("POST {} -> {}: {}", url, status.as_u16(), text));
     }
     Ok(text)
 }
 
-fn http_post_bytes(client: &reqwest::blocking::Client, url: &str, body: &str, extra_headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+fn http_post_bytes(
+    budget: &mut QueryBudget,
+    client: &reqwest::blocking::Client,
+    url: &str,
+    body: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     let mut request = client.post(url);
     request = request.header("User-Agent", QM_BROWSER_UA);
     request = request.header("Referer", QM_BROWSER_REFERER);
@@ -127,14 +139,11 @@ fn http_post_bytes(client: &reqwest::blocking::Client, url: &str, body: &str, ex
         request = request.header(*k, *v);
     }
     request = request.body(body.to_string());
-    let resp = request.send().map_err(|e| format!("POST {}: {}", url, e))?;
-    let status = resp.status();
+    let (status, bytes) = budget.read(request, Response::bytes)?;
     if !status.is_success() {
         return Err(format!("POST {} -> {}", url, status.as_u16()));
     }
-    resp.bytes()
-        .map_err(|e| format!("read body: {}", e))
-        .map(|b| b.to_vec())
+    Ok(bytes.to_vec())
 }
 
 fn parse_qq_songs(data: &Value) -> Vec<HashMap<String, String>> {
@@ -239,6 +248,7 @@ fn find_raw_songs(data: &Value) -> Option<&Vec<Value>> {
 /// 返回歌曲列表，每首含 id / mid / title / artist / album / interval / picUrl。
 #[flutter_rust_bridge::frb]
 pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap<String, String>>, String> {
+    let mut budget = QueryBudget::new();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))
@@ -268,7 +278,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
         let enc = ag1_encrypt_base64(body_str)?;
         let url = format!("https://u.y.qq.com/cgi-bin/musics.fcg?_={}&encoding=ag-1&sign={}", ts, sign);
         // ag-1 失败不阻断降级链：解密或解析失败时跳到 desktop/web/lite
-        if let Ok(raw) = http_post_bytes(&client, &url, &enc, &[]) {
+        if let Ok(raw) = http_post_bytes(&mut budget, &client, &url, &enc, &[]) {
             if let Ok(json_str) = ag1_decrypt_bytes(&raw) {
                 if let Ok(data) = serde_json::from_str::<Value>(&json_str) {
                     let songs = parse_qq_songs(&data);
@@ -300,6 +310,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
         let body_str = body.to_string();
         let signed_url = format!("https://{}/cgi-bin/musics.fcg?sign={}", host, zzc_sign(&body_str));
         if let Ok(text) = http_post(
+            &mut budget,
             &client,
             &signed_url,
             &body_str,
@@ -333,15 +344,12 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
     ]);
     request = request.header("User-Agent", QM_BROWSER_UA);
     request = request.header("Referer", QM_BROWSER_REFERER);
-    if let Ok(resp) = request.send() {
-        let status = resp.status();
-        if let Ok(text) = resp.text() {
-            if status.is_success() {
-                if let Ok(data) = serde_json::from_str::<Value>(&text) {
-                    let songs = parse_qq_songs(&data);
-                    if !songs.is_empty() {
-                        return Ok(songs);
-                    }
+    if let Ok((status, text)) = budget.read(request, Response::text) {
+        if status.is_success() {
+            if let Ok(data) = serde_json::from_str::<Value>(&text) {
+                let songs = parse_qq_songs(&data);
+                if !songs.is_empty() {
+                    return Ok(songs);
                 }
             }
         }
@@ -377,7 +385,7 @@ pub fn qq_search(keyword: String, offset: i32, limit: i32) -> Result<Vec<HashMap
     });
     let lite_body = body.to_string();
     let lite_url = format!("https://u.y.qq.com/cgi-bin/musics.fcg?sign={}", zzc_sign(&lite_body));
-    if let Ok(text) = http_post(&client, &lite_url, &lite_body, &[]) {
+    if let Ok(text) = http_post(&mut budget, &client, &lite_url, &lite_body, &[]) {
         if let Ok(data) = serde_json::from_str::<Value>(&text) {
             let songs = parse_qq_songs(&data);
             if !songs.is_empty() {

@@ -1,9 +1,11 @@
+use super::lyric_http::QueryBudget;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use md5::{Digest, Md5};
 use rand::prelude::IndexedRandom;
 use rand::Rng;
+use reqwest::blocking::Response;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -301,6 +303,10 @@ impl NetEaseCloud {
     }
 
     pub fn init(&self) -> Result<(), String> {
+        self.init_with_budget(&QueryBudget::new())
+    }
+
+    fn init_with_budget(&self, budget: &QueryBudget) -> Result<(), String> {
         let _init_lock = self.init_mutex.lock().map_err(|e| e.to_string())?;
 
         let now = get_current_timestamp();
@@ -315,8 +321,11 @@ impl NetEaseCloud {
         let client = self.client()?;
 
         // 匿名注册接口会偶发返回 code=400，换一套设备标识重试几次
-        let mut attempt = 0;
+        let mut attempt = 0u64;
         let (json, cookie_headers, pre_cookies) = loop {
+            if attempt > 0 {
+                budget.pause(Duration::from_millis(500 * attempt))?;
+            }
             attempt += 1;
             ne_log!("I", "init: anonymous login attempt {}", attempt);
 
@@ -363,10 +372,17 @@ impl NetEaseCloud {
             }
             request = request.body(body);
 
-            let response = request.send().map_err(|e| {
-                ne_log!("E", "init: request failed: {}", e);
-                e.to_string()
-            })?;
+            let response = match request.timeout(budget.timeout()?).send() {
+                Ok(response) => response,
+                Err(error) if error.is_connect() && attempt < 3 => {
+                    ne_log!("W", "init: connection failed, attempt={}", attempt);
+                    continue;
+                }
+                Err(error) => {
+                    ne_log!("E", "init: request failed: {}", error);
+                    return Err(error.to_string());
+                }
+            };
 
             let status = response.status();
             ne_log!("D", "init: status={}", status);
@@ -396,7 +412,6 @@ impl NetEaseCloud {
                     if attempt >= 3 {
                         return Err("Anon login failed: empty response".to_string());
                     }
-                    std::thread::sleep(Duration::from_millis(500 * attempt as u64));
                     continue;
                 }
                 Err(e) => {
@@ -419,7 +434,6 @@ impl NetEaseCloud {
             if attempt >= 3 {
                 return Err(format!("Anon login failed: code={}", code));
             }
-            std::thread::sleep(Duration::from_millis(500 * attempt as u64));
         };
 
         ne_log!(
@@ -460,7 +474,8 @@ impl NetEaseCloud {
     }
 
     fn fetch_lyric_json(&self, song_id: i64) -> Result<serde_json::Value, String> {
-        self.init()?;
+        let mut budget = QueryBudget::new();
+        self.init_with_budget(&budget)?;
         ne_log!("D", "get_lyric: song_id={}", song_id);
 
         let params = serde_json::json!({
@@ -491,18 +506,11 @@ impl NetEaseCloud {
             )])
             .body(body);
 
-        let response = request.send().map_err(|e| {
-            ne_log!("E", "get_lyric: request failed: {}", e);
-            e.to_string()
-        })?;
-
-        let status = response.status();
+        let (status, response_bytes) =
+            budget.read(request, Response::bytes).inspect_err(|error| {
+                ne_log!("E", "get_lyric: request failed: {}", error);
+            })?;
         ne_log!("D", "get_lyric: status={}", status);
-
-        let response_bytes = response.bytes().map_err(|e| {
-            ne_log!("E", "get_lyric: failed to read response body: {}", e);
-            e.to_string()
-        })?;
         ne_log!(
             "D",
             "get_lyric: response body size={} bytes",
@@ -556,7 +564,8 @@ impl NetEaseCloud {
         limit: i32,
         offset: i32,
     ) -> Result<Vec<HashMap<String, String>>, String> {
-        self.init()?;
+        let mut budget = QueryBudget::new();
+        self.init_with_budget(&budget)?;
         ne_log!("I", "search: starting request, limit={}, offset={}", limit, offset);
 
         let params = serde_json::json!({
@@ -583,18 +592,11 @@ impl NetEaseCloud {
         }
         request = request.body(body);
 
-        let response = request.send().map_err(|e| {
-            ne_log!("E", "search: request failed: {}", e);
-            e.to_string()
-        })?;
-
-        let status = response.status();
+        let (status, response_bytes) =
+            budget.read(request, Response::bytes).inspect_err(|error| {
+                ne_log!("E", "search: request failed: {}", error);
+            })?;
         ne_log!("D", "search: status={}", status);
-
-        let response_bytes = response.bytes().map_err(|e| {
-            ne_log!("E", "search: failed to read response body: {}", e);
-            e.to_string()
-        })?;
 
         ne_log!(
             "D",

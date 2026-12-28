@@ -7,6 +7,7 @@ pub mod color_extraction;
 pub mod installed_font;
 pub mod library_db;
 pub mod logger;
+mod lyric_http;
 pub mod ne;
 pub mod qq;
 pub mod smart_sort;
