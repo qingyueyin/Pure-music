@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:pure_music/component/playback_cover_image.dart';
 import 'package:pure_music/component/rectangle_progress_indicator.dart';
 import 'package:pure_music/page/now_playing_page/now_playing_open_transition.dart';
 import 'package:pure_music/component/responsive_builder.dart';
@@ -823,10 +824,7 @@ class _MiniTimeTextState extends State<_MiniTimeText> {
   }
 }
 
-/// 迷你封面组件：
-/// 同步检查 Audio.smallCoverBytes，已缓存则用 Image.memory 直接渲染；
-/// 未缓存则显示纯色占位 + 异步加载后写回 Audio 并 setState。
-/// 不使用 FutureBuilder，避免鼠标 hover 时因 rebuild 导致的闪烁。
+/// 优先显示缓存缩略图。没有缓存时先显示黑胶，避免鼠标悬停重建时重复加载。
 class _MiniCoverWidget extends StatefulWidget {
   final Audio audio;
   const _MiniCoverWidget({required this.audio});
@@ -850,15 +848,10 @@ class _MiniCoverWidgetState extends State<_MiniCoverWidget> {
   @override
   void didUpdateWidget(_MiniCoverWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.audio != widget.audio ||
-        widget.audio.smallCoverBytes != _cached) {
-      final bytes = widget.audio.smallCoverBytes;
-      if (bytes != null && !identical(bytes, _cached)) {
-        setState(() => _cached = bytes);
-      } else if (bytes == null && _cached != null) {
-        setState(() => _cached = null);
-        _load();
-      }
+    final bytes = widget.audio.smallCoverBytes;
+    if (oldWidget.audio != widget.audio || bytes != _cached) {
+      _cached = bytes;
+      if (bytes == null) _load();
     }
   }
 
@@ -874,40 +867,9 @@ class _MiniCoverWidgetState extends State<_MiniCoverWidget> {
 
   @override
   Widget build(BuildContext context) {
-    if (_cached != null) {
-      // 圆形封面开着时跟外层 _cover 保持一致，Hero 飞行两端形状才对得上。
-      final circle = AppSettings.instance.circlePlaybackCover;
-      final borderRadius = circle
-          ? BorderRadius.circular(Spacing.xl)
-          : AppRadius.smCircular;
-      return ClipRRect(
-        borderRadius: borderRadius,
-        child: Image.memory(
-          _cached!,
-          width: 48.0,
-          height: 48.0,
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => _placeholder(context),
-        ),
-      );
-    }
-    return _placeholder(context);
-  }
-
-  Widget _placeholder(BuildContext context) {
-    final circle = AppSettings.instance.circlePlaybackCover;
-    return Container(
-      width: 48.0,
-      height: 48.0,
-      decoration: BoxDecoration(
-        color: Theme.of(
-          context,
-        ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        borderRadius: circle
-            ? BorderRadius.circular(Spacing.xl)
-            : AppRadius.smCircular,
-      ),
+    return PlaybackCoverImage(
+      image: _cached == null ? null : MemoryImage(_cached!),
+      circle: AppSettings.instance.circlePlaybackCover,
     );
   }
 }
