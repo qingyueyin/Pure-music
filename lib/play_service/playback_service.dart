@@ -585,11 +585,13 @@ class PlaybackService extends ChangeNotifier {
       _readReplayGain(audio.path).then((gainDb) {
         if (_closed || requestToken != _replayGainRequestToken) return;
         if (nowPlaying != audio) return;
-        if (_pref.transitionMode == TransitionMode.smart) {
+        // 过渡进行中时取消会把旧歌当场掐断或让新歌永远进不了场；只更新增益。
+        final transitionActive = _player.isTransitionActive;
+        if (!transitionActive) {
           _synchronizeGaplessTransition();
         }
         _player.replayGainDb = gainDb;
-        if (_pref.transitionMode == TransitionMode.smart) {
+        if (!transitionActive) {
           _rebuildGaplessPreparation();
         }
       }),

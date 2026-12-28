@@ -730,6 +730,13 @@ class BassPlayer {
       _smartPreparation == null &&
       _activeSmartTransitionId == null;
 
+  /// 过渡进行中：smart 已交接或预备中，交叉淡化/淡出旧歌还在混音器里。
+  bool get isTransitionActive =>
+      _activeSmartTransitionId != null ||
+      _smartPreparation != null ||
+      _transitionOldStream != null ||
+      _queuedStream != null;
+
   String get bassDirectory => _bassDir;
 
   bool get hasMidiSoundfont => _hasMidiSoundfont;
