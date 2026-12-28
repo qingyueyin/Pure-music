@@ -1,7 +1,37 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:pure_music/core/design_tokens.dart';
+import 'package:pure_music/core/log/issue_report.dart';
+import 'package:pure_music/core/log/issue_timeline.dart';
+import 'package:pure_music/core/utils.dart';
 import 'package:pure_music/services/native/library_index_service.dart';
+
+const appDataDirError = '无法写入应用数据目录，请检查磁盘空间和文件夹权限后重启应用';
+
+class CopyIndexLogButton extends StatelessWidget {
+  const CopyIndexLogButton({super.key});
+
+  Future<void> _copyLog() async {
+    try {
+      final text = fitIssueLogToBudget(LogMemory.instance.records, 60 * 1024);
+      await Clipboard.setData(ClipboardData(text: text));
+      showTextOnSnackBar('已复制本次运行的日志', variant: ToastVariant.success);
+    } catch (_) {
+      showTextOnSnackBar('复制日志失败，请重试', variant: ToastVariant.error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enableIssueReporting) return const SizedBox.shrink();
+    return TextButton.icon(
+      onPressed: _copyLog,
+      icon: const Icon(Symbols.content_copy, size: 16),
+      label: const Text('复制日志'),
+    );
+  }
+}
 
 /// 曲库扫描进度视图：阶段文案 + 进度条 + 完成后的不可读文件计数。
 /// 供启动扫描页、首次建库视图和手动刷新对话框共用；重试由调用者提供回调。
@@ -62,14 +92,20 @@ class IndexProgressView extends StatelessWidget {
               ),
             ],
           ),
-          if (onRetry != null) ...[
-            const SizedBox(height: 12.0),
-            FilledButton.tonalIcon(
-              onPressed: onRetry,
-              icon: const Icon(Symbols.refresh, size: 16),
-              label: const Text('重试'),
-            ),
-          ],
+          const SizedBox(height: 12.0),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            children: [
+              if (onRetry != null)
+                FilledButton.tonalIcon(
+                  onPressed: onRetry,
+                  icon: const Icon(Symbols.refresh, size: 16),
+                  label: const Text('重试'),
+                ),
+              const CopyIndexLogButton(),
+            ],
+          ),
         ],
       );
     }

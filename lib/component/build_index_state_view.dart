@@ -51,11 +51,28 @@ class _BuildIndexStateViewState extends State<BuildIndexStateView> {
     _startBuild();
   }
 
+  Stream<LibraryIndexState> _buildIndex() async* {
+    try {
+      final stream = widget.buildIndex(
+        folders: widget.folders,
+        indexPath: widget.indexPath.path,
+      );
+      await for (final state in stream) {
+        yield state;
+      }
+    } catch (error, stackTrace) {
+      log.library.error(
+        'index.build',
+        '曲库索引构建失败',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      rethrow;
+    }
+  }
+
   void _startBuild() {
-    final stream = widget.buildIndex(
-      folders: widget.folders,
-      indexPath: widget.indexPath.path,
-    );
+    final stream = _buildIndex();
     void apply() {
       _done = false;
       _errorMessage = null;
@@ -80,7 +97,7 @@ class _BuildIndexStateViewState extends State<BuildIndexStateView> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        setState(() => _errorMessage = '曲库加载失败，请查看日志');
+        setState(() => _errorMessage = '曲库加载失败');
       }
     }
   }
@@ -88,6 +105,7 @@ class _BuildIndexStateViewState extends State<BuildIndexStateView> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder(
+      key: ObjectKey(_buildIndexStream),
       stream: _buildIndexStream,
       builder: (context, snapshot) => _buildSnapshot(snapshot),
     );
@@ -96,7 +114,7 @@ class _BuildIndexStateViewState extends State<BuildIndexStateView> {
   Widget _buildSnapshot(AsyncSnapshot<LibraryIndexState> snapshot) {
     if (snapshot.hasError) {
       return IndexProgressView(
-        errorMessage: '曲库索引构建失败，请查看日志',
+        errorMessage: '曲库索引构建失败',
         onRetry: _startBuild,
       );
     }

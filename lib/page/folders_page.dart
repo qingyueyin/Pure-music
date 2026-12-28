@@ -121,11 +121,12 @@ class _FoldersPageState extends State<FoldersPage> {
       );
       if (!mounted) return;
       // 扫描进度走统一对话框：阶段文案 + 不可读计数 + 失败重试。
-      await showDialog<void>(
+      final refreshed = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
-        builder: (context) => const _RefreshIndexDialog(),
+        builder: (context) => _RefreshIndexDialog(indexPath: dir.path),
       );
+      if (refreshed != true) return;
       final sourceAfter = await LibraryPageOrderCache.sourceSignature(
         indexPath,
       );
@@ -144,10 +145,14 @@ class _FoldersPageState extends State<FoldersPage> {
       if (mounted) {
         showTextOnSnackBar('已刷新');
       }
-    } catch (e) {
-      log.library.error('legacy', 'refresh index failed: $e');
+    } catch (error, trace) {
+      log.library.error('index.refresh', '曲库刷新失败', error: error, stackTrace: trace);
+      if (mounted) {
+        showTextOnSnackBar('曲库刷新失败，$logHint', variant: ToastVariant.error);
+      }
+    } finally {
+      if (mounted) setState(() => _updating = false);
     }
-    if (mounted) setState(() => _updating = false);
   }
 
   @override
@@ -535,7 +540,9 @@ class _FolderAliasDialogState extends State<_FolderAliasDialog> {
 
 /// 手动刷新曲库时的进度对话框：阶段文案 + 不可读计数 + 失败重试。
 class _RefreshIndexDialog extends StatefulWidget {
-  const _RefreshIndexDialog();
+  const _RefreshIndexDialog({required this.indexPath});
+
+  final String indexPath;
 
   @override
   State<_RefreshIndexDialog> createState() => _RefreshIndexDialogState();
@@ -555,27 +562,35 @@ class _RefreshIndexDialogState extends State<_RefreshIndexDialog> {
   Future<void> _start() async {
     await _subscription?.cancel();
     if (!mounted) return;
-    setState(() => _errorMessage = null);
-    final dir = await getAppDataDir();
+    setState(() {
+      _errorMessage = null;
+      _latest = null;
+    });
     _subscription = LibraryIndexService.instance
         .updateIndex(
           folders: AudioLibrary.aggregatedRootFolders()
               .map((folder) => folder.path)
               .toList(growable: false),
-          indexPath: dir.path,
+          indexPath: widget.indexPath,
           forceMetadataCheck: true,
         )
         .listen(
           (action) {
             if (mounted) setState(() => _latest = action);
           },
-          onError: (Object error) {
+          onError: (Object error, StackTrace stackTrace) {
+            log.library.error(
+              'index.refresh',
+              '曲库刷新失败',
+              error: error,
+              stackTrace: stackTrace,
+            );
             if (mounted) {
-              setState(() => _errorMessage = '曲库刷新失败，请查看日志');
+              setState(() => _errorMessage = '曲库刷新失败');
             }
           },
           onDone: () {
-            if (mounted) Navigator.of(context).pop();
+            if (mounted) Navigator.of(context).pop(true);
           },
           cancelOnError: true,
         );

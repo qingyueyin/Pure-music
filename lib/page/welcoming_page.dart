@@ -6,6 +6,7 @@ import 'package:pure_music/core/settings.dart';
 import 'package:pure_music/core/preference.dart';
 import 'package:pure_music/core/window_lifecycle.dart';
 import 'package:pure_music/component/build_index_state_view.dart';
+import 'package:pure_music/component/index_progress_view.dart';
 import 'package:pure_music/component/motion.dart';
 import 'package:pure_music/library/audio_library.dart';
 import 'package:pure_music/library/playlist.dart';
@@ -101,7 +102,7 @@ class _FolderSelectorViewState extends State<FolderSelectorView> {
   bool _isCommittingChoice = false;
   bool _isPickingFolder = false;
   final List<String> folders = [];
-  final applicationSupportDirectory = getAppDataDir();
+  late final applicationSupportDirectory = getAppDataDir();
 
   @override
   Widget build(BuildContext context) {
@@ -125,8 +126,13 @@ class _FolderSelectorViewState extends State<FolderSelectorView> {
     return FutureBuilder(
       future: applicationSupportDirectory,
       builder: (context, snapshot) {
-        if (snapshot.data == null) {
-          return const Center(child: Text('Fail to get app data dir.'));
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (!snapshot.hasData) {
+          return const Center(
+            child: IndexProgressView(errorMessage: appDataDirError),
+          );
         }
         return BuildIndexStateView(
           indexPath: snapshot.data!,

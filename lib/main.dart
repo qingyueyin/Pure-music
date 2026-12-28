@@ -10,6 +10,7 @@ import 'package:pure_music/core/upgrade_maintenance.dart';
 import 'package:pure_music/core/cache.dart';
 import 'package:path/path.dart' as path;
 import 'package:pure_music/entry.dart';
+import 'package:pure_music/page/updating_page.dart';
 import 'package:pure_music/core/hotkeys.dart';
 import 'package:pure_music/core/immersive.dart';
 import 'package:pure_music/core/memory_monitor.dart';
@@ -357,7 +358,33 @@ Future<void> _runApplication() async {
   }
   _listenRustLogger();
   await HotkeysHelper.unregisterAll();
-  final welcome = await _loadSettingsAndCaches();
+  final String supportPath;
+  final Directory settingsDir;
+  try {
+    supportPath = (await getAppDataDir()).path;
+    settingsDir = await getSettingsDir();
+  } catch (error, trace) {
+    log.app.error(
+      'startup.data_directory',
+      '无法打开应用数据目录',
+      error: error,
+      stackTrace: trace,
+    );
+    await windowManager.ensureInitialized();
+    runApp(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        navigatorKey: routerKey,
+        scaffoldMessengerKey: scaffoldMessengerKey,
+        home: const Scaffold(body: Center(child: AppDataErrorView())),
+      ),
+    );
+    await windowManager.show();
+    await windowManager.focus();
+    _windowShellReady = true;
+    return;
+  }
+  final welcome = await _loadSettingsAndCaches(supportPath, settingsDir);
   if (!await _initWindowShell()) return;
   MemoryMonitorService.instance.start();
   runApp(Entry(welcome: welcome));
@@ -384,10 +411,11 @@ void _listenRustLogger() {
   });
 }
 
-Future<bool> _loadSettingsAndCaches() async {
-  final supportPath = (await getAppDataDir()).path;
+Future<bool> _loadSettingsAndCaches(
+  String supportPath,
+  Directory settingsDir,
+) async {
   CoverImageCache.instance.configure(indexPath: supportPath);
-  final settingsDir = await getSettingsDir();
   if (File(path.join(settingsDir.path, 'settings.json')).existsSync()) {
     await AppSettings.readFromJson();
     await loadPrefFont();

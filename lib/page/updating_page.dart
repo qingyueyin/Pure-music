@@ -21,22 +21,7 @@ class UpdatingPage extends StatefulWidget {
 }
 
 class _UpdatingPageState extends State<UpdatingPage> {
-  late final Future<Directory?> _appDataDirFuture;
-
-  @override
-  void initState() {
-    super.initState();
-    _appDataDirFuture = _getAppDataDirSafe();
-  }
-
-  Future<Directory?> _getAppDataDirSafe() async {
-    try {
-      return await getAppDataDir();
-    } catch (e, trace) {
-      log.library.error('legacy', '获取应用数据目录失败', error: e, stackTrace: trace);
-      return null;
-    }
-  }
+  final _appDataDirFuture = getAppDataDir();
 
   @override
   Widget build(BuildContext context) {
@@ -44,16 +29,14 @@ class _UpdatingPageState extends State<UpdatingPage> {
     return Scaffold(
       backgroundColor: scheme.surface,
       body: Center(
-        child: FutureBuilder<Directory?>(
+        child: FutureBuilder<Directory>(
           future: _appDataDirFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return _PreparingView(scheme: scheme);
             }
-            if (snapshot.hasError ||
-                !snapshot.hasData ||
-                snapshot.data == null) {
-              return _InitErrorView(scheme: scheme, message: '应用数据目录不可用，请查看日志');
+            if (!snapshot.hasData) {
+              return const AppDataErrorView();
             }
             return UpdatingStateView(indexPath: snapshot.data!);
           },
@@ -91,14 +74,12 @@ class _PreparingView extends StatelessWidget {
   }
 }
 
-class _InitErrorView extends StatelessWidget {
-  const _InitErrorView({required this.scheme, required this.message});
-
-  final ColorScheme scheme;
-  final String message;
+class AppDataErrorView extends StatelessWidget {
+  const AppDataErrorView({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.all(32.0),
       child: ConstrainedBox(
@@ -118,17 +99,25 @@ class _InitErrorView extends StatelessWidget {
             ),
             const SizedBox(height: 8.0),
             Text(
-              message,
+              appDataDirError,
               textAlign: TextAlign.center,
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 16.0),
-            FilledButton.icon(
-              onPressed: WindowLifecycleService.instance.exitApp,
-              icon: const Icon(Icons.close),
-              label: const Text('退出'),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: () =>
+                      WindowLifecycleService.instance.exitApp(skipSave: true),
+                  icon: const Icon(Icons.close),
+                  label: const Text('退出'),
+                ),
+                const CopyIndexLogButton(),
+              ],
             ),
           ],
         ),
@@ -172,7 +161,7 @@ class _UpdatingStateViewState extends State<UpdatingStateView> {
     } catch (e, trace) {
       log.library.error('legacy', '索引完成后读取音乐库失败', error: e, stackTrace: trace);
       if (mounted) {
-        setState(() => _errorMessage = '音乐库读取失败，请查看日志');
+        setState(() => _errorMessage = '音乐库读取失败');
       }
     }
   }
@@ -185,7 +174,10 @@ class _UpdatingStateViewState extends State<UpdatingStateView> {
 
   void _startUpdate() {
     _subscription?.cancel();
-    setState(() => _errorMessage = null);
+    setState(() {
+      _errorMessage = null;
+      _latestAction = null;
+    });
     _subscription = LibraryIndexService.instance
         .updateIndex(
           folders: AudioLibrary.aggregatedRootFolders()
@@ -214,7 +206,7 @@ class _UpdatingStateViewState extends State<UpdatingStateView> {
               stackTrace: stackTrace,
             );
             if (mounted) {
-              setState(() => _errorMessage = '音乐库索引失败，请查看日志');
+              setState(() => _errorMessage = '音乐库索引失败');
             }
           },
           onDone: () => unawaited(whenIndexUpdated()),
