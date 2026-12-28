@@ -2627,10 +2627,14 @@ class PlaybackService extends ChangeNotifier {
     }
 
     var restoredIndex = session.lastPlaylistIndex;
-    restoredIndex = restoredIndex.clamp(0, restoredPlaylist.length - 1);
-    final idxByPath = restoredPlaylist.indexWhere((e) => e.path == lastPath);
-    if (idxByPath >= 0) {
-      restoredIndex = idxByPath;
+    // 同一路径可能入队多次，只有原位置失效时才按路径找回曲目。
+    if (restoredIndex < 0 ||
+        restoredIndex >= restoredPlaylist.length ||
+        restoredPlaylist[restoredIndex].path != lastPath) {
+      final byPath = restoredPlaylist.indexWhere((e) => e.path == lastPath);
+      restoredIndex = byPath >= 0
+          ? byPath
+          : restoredIndex.clamp(0, restoredPlaylist.length - 1);
     }
 
     _setPlaylist(restoredPlaylist);
