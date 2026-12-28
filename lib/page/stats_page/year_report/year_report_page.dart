@@ -318,9 +318,20 @@ class _YearReportPageState extends State<YearReportPage>
       );
       if (!mounted) return;
       showTextOnSnackBar('已保存年度报告', variant: ToastVariant.success);
-    } catch (error) {
+    } catch (error, trace) {
+      log.app.error(
+        'year_report.save',
+        '保存年度报告失败',
+        error: error,
+        stackTrace: trace,
+      );
       if (!mounted) return;
-      showTextOnSnackBar('保存失败：$error', variant: ToastVariant.error);
+      showTextOnSnackBar(
+        error is FileSystemException
+            ? '无法保存年度报告，请检查磁盘空间或换一个保存位置'
+            : '年度报告保存失败，$logHint',
+        variant: ToastVariant.error,
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
     }

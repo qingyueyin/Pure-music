@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -48,7 +50,12 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     } catch (error, trace) {
       log.settings.error('legacy', '导出备份失败', error: error, stackTrace: trace);
       if (!mounted) return;
-      showTextOnSnackBar('导出失败：$error', variant: ToastVariant.error);
+      showTextOnSnackBar(
+        error is FileSystemException
+            ? '无法导出备份，请检查磁盘空间或换一个保存位置'
+            : '备份导出失败，$logHint',
+        variant: ToastVariant.error,
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -81,7 +88,12 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     } catch (error, trace) {
       log.settings.error('legacy', '导入备份失败', error: error, stackTrace: trace);
       if (!mounted) return;
-      showTextOnSnackBar('导入失败：$error', variant: ToastVariant.error);
+      showTextOnSnackBar(
+        error is FormatException
+            ? '无法读取备份，请选择由本应用导出的完整 ZIP 文件'
+            : '备份导入失败，$logHint',
+        variant: ToastVariant.error,
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }

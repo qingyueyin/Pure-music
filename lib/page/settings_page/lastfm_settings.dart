@@ -87,10 +87,22 @@ class _LastFmSettingsPanelState extends State<LastFmSettingsPanel> {
     try {
       await action();
       if (mounted) showTextOnSnackBar('已完成', variant: ToastVariant.success);
-    } catch (error) {
+    } catch (error, trace) {
+      log.lastfm.error(
+        'settings.action',
+        'Last.fm 操作失败',
+        error: error is LastFmApiException ? error.code : error.runtimeType,
+        stackTrace: trace,
+      );
       if (mounted) {
         showTextOnSnackBar(
-          error is LastFmApiException ? error.message : '操作失败：$error',
+          switch (error) {
+            LastFmApiException(requiresReauthentication: true) =>
+              'Last.fm 授权已失效，请重新授权',
+            LastFmApiException(isRetryable: true) => 'Last.fm 暂时不可用，请稍后重试',
+            LastFmApiException(code: -1) => error.message,
+            _ => 'Last.fm 操作失败，请检查网络和授权设置',
+          },
           variant: ToastVariant.error,
         );
       }

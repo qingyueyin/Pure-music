@@ -452,7 +452,7 @@ class _RemotePageState extends State<RemotePage> {
     } catch (error, trace) {
       log.app.error('legacy', '删除远程源失败', error: error, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('删除远程源失败：$error', variant: ToastVariant.error);
+        showTextOnSnackBar('删除远程源失败，$logHint', variant: ToastVariant.error);
       }
     }
   }
@@ -486,7 +486,9 @@ class _RemotePageState extends State<RemotePage> {
       log.app.error('legacy', '同步远程源失败', error: error, stackTrace: trace);
       if (mounted) {
         showTextOnSnackBar(
-          '同步「${source.name}」失败：$error',
+          error is TimeoutException
+              ? '同步「${source.name}」超时，请检查网络后重试'
+              : '同步「${source.name}」失败，请检查服务器地址、账号和音乐目录',
           variant: ToastVariant.error,
         );
       }
