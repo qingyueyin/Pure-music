@@ -6,7 +6,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter_shaders/flutter_shaders.dart';
 import 'package:pure_music/page/now_playing_page/component/audio_reactive_flow.dart';
 import 'package:pure_music/page/now_playing_page/component/now_playing_background_inputs.dart';
 
@@ -375,8 +374,24 @@ class MeshGradientBackground extends StatelessWidget {
 
   static const shaderAssetPath = 'assets/shaders/soft_mesh_gradient.frag';
 
+  // 程序常驻复用；着色器实例归挂载它的 State 所有，最小化卸掉背景时随 State 释放。
+  static ui.FragmentProgram? _cachedProgram;
+
+  static Future<ui.FragmentProgram?> _fragmentProgram() async {
+    final cached = _cachedProgram;
+    if (cached != null) return cached;
+    try {
+      return _cachedProgram = await ui.FragmentProgram.fromAsset(
+        shaderAssetPath,
+      );
+    } catch (_) {
+      // 加载失败先退回纯色，下次挂载再试。
+      return null;
+    }
+  }
+
   static Future<void> precache() async {
-    await ShaderBuilder.precacheShader(shaderAssetPath);
+    await _fragmentProgram();
     await _warmUpShaderPipeline();
   }
 
@@ -385,7 +400,8 @@ class MeshGradientBackground extends StatelessWidget {
   /// 必须经 Scene.toImage 才会落到真实光栅线程。
   static Future<void> _warmUpShaderPipeline() async {
     try {
-      final program = await ui.FragmentProgram.fromAsset(shaderAssetPath);
+      final program = await _fragmentProgram();
+      if (program == null) return;
       for (final scrim in const [_kDarkMeshScrim, _kLightMeshScrim]) {
         final shader = program.fragmentShader();
         shader
@@ -1036,7 +1052,6 @@ class _SoftMeshGradient extends StatefulWidget {
 }
 
 class _SoftMeshGradientState extends State<_SoftMeshGradient> {
-  static const _shaderAssetPath = MeshGradientBackground.shaderAssetPath;
   // 重绘压到 24fps，时间按真实步进累积。
   static const Duration _frameInterval = Duration(milliseconds: 42);
 
@@ -1049,6 +1064,7 @@ class _SoftMeshGradientState extends State<_SoftMeshGradient> {
   Duration _lastElapsed = Duration.zero;
   VoidCallback? _controllerListener;
   bool _tickerModeEnabled = true;
+  ui.FragmentShader? _shader;
 
   void _onTick() {
     if (!mounted ||
@@ -1119,6 +1135,25 @@ class _SoftMeshGradientState extends State<_SoftMeshGradient> {
     );
     _bindController();
     _syncTicker();
+    _initShader();
+  }
+
+  /// 程序已预热时同步建实例，避免最小化恢复后先闪一帧纯色。
+  void _initShader() {
+    final cached = MeshGradientBackground._cachedProgram;
+    if (cached != null) {
+      _shader = cached.fragmentShader();
+      return;
+    }
+    _loadShader();
+  }
+
+  Future<void> _loadShader() async {
+    final program = await MeshGradientBackground._fragmentProgram();
+    if (program == null || !mounted) return;
+    setState(() {
+      _shader = program.fragmentShader();
+    });
   }
 
   @override
@@ -1144,13 +1179,17 @@ class _SoftMeshGradientState extends State<_SoftMeshGradient> {
   void dispose() {
     _unbindController(widget.controller);
     _timer?.cancel();
+    // 先断开绘制器引用再释放，避免卸载帧还拿着已销毁的 shader。
+    _painter.shader = null;
+    _shader?.dispose();
+    _shader = null;
     _time.dispose();
     _paintEpoch.dispose();
     super.dispose();
   }
 
   void _syncPainter({
-    required FragmentShader shader,
+    required ui.FragmentShader shader,
     required List<_OklabColor> colors,
     required Color scrimColor,
   }) {
@@ -1181,14 +1220,14 @@ class _SoftMeshGradientState extends State<_SoftMeshGradient> {
 
   @override
   Widget build(BuildContext context) {
-    return ShaderBuilder(assetKey: _shaderAssetPath, (context, shader, child) {
-      _syncPainter(
-        shader: shader,
-        colors: widget.colors,
-        scrimColor: widget.scrimColor,
-      );
-      return CustomPaint(painter: _painter, child: child);
-    }, child: const SizedBox.expand());
+    final shader = _shader;
+    if (shader == null) return const SizedBox.expand();
+    _syncPainter(
+      shader: shader,
+      colors: widget.colors,
+      scrimColor: widget.scrimColor,
+    );
+    return CustomPaint(painter: _painter, child: const SizedBox.expand());
   }
 }
 
@@ -1203,7 +1242,7 @@ class _SoftMeshGradientPainter extends CustomPainter {
          ..colorFilter = ColorFilter.mode(scrimColor, BlendMode.srcOver),
        super(repaint: repaint);
 
-  FragmentShader? shader;
+  ui.FragmentShader? shader;
   final ValueListenable<double> time;
   final ValueListenable<double> beat;
   List<_OklabColor> colors = const <_OklabColor>[];

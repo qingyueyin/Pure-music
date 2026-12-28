@@ -108,6 +108,13 @@ void FlutterWindow::NotifyDisplayWake() {
   if (g_destroying.load() || !flutter_controller_) {
     return;
   }
+  // 最小化或藏在托盘时窗口表面没有意义，强制重绘只会让隐藏的窗口再画一帧，
+  // Dart 侧的排帧门闩也不该被翻开。恢复可见由 restore/show 路径负责补帧。
+  const HWND window = GetHandle();
+  if (window == nullptr || ::IsIconic(window) ||
+      !::IsWindowVisible(window)) {
+    return;
+  }
   flutter_controller_->ForceRedraw();
   if (display_wake_channel_) {
     display_wake_channel_->InvokeMethod(

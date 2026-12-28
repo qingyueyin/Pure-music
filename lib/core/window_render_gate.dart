@@ -178,6 +178,13 @@ class WindowRenderGate with WidgetsBindingObserver {
     _sync(forceFrame: true);
   }
 
+  /// 显示器唤醒或分辨率变化：平台可能丢掉排帧请求，只在可见时补一帧。
+  /// 隐藏时保留最小化/托盘状态，别把面板唤醒当成窗口回到桌面。
+  void onDisplayWake() {
+    if (!shouldRender) return;
+    _sync(forceFrame: true);
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     log.window.info('legacy', '[focus] lifecycle=${state.name}');

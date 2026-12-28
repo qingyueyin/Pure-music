@@ -275,9 +275,12 @@ Future<void> main() async {
   _singleInstanceChannel.setMethodCallHandler((call) async {
     if (call.method == 'show') await _showExistingWindow();
   });
-  // 息屏唤醒不改变焦点和可见性，Dart 侧收不到事件；原生转告后强制复位排帧。
+  // 息屏唤醒不改变焦点和可见性，Dart 侧收不到事件；原生转告后补一帧。
+  // 隐藏窗口不在这里恢复，恢复只走 show/restore 这些确认过窗口状态的路径。
   _displayWakeChannel.setMethodCallHandler((call) async {
-    if (call.method == 'wake') WindowRenderGate.instance.resumeVisible();
+    if (call.method == 'wake' && !WindowLifecycleService.instance.isExiting) {
+      WindowRenderGate.instance.onDisplayWake();
+    }
   });
   await applicationLogOutput.init();
   _installGlobalErrorLogging();
