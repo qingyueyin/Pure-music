@@ -409,12 +409,14 @@ class _SoundPageState extends State<SoundPage> {
               content,
               presetName: fileName,
             );
-            if (!saved) showTextOnSnackBar('保存均衡器预设失败');
+            if (!saved) {
+              showTextOnSnackBar('保存均衡器预设失败', variant: ToastVariant.error);
+            }
           }
         } catch (e, trace) {
           log.app.error('legacy', '导入均衡器预设失败', error: e, stackTrace: trace);
           if (mounted) {
-            showTextOnSnackBar('导入均衡器预设失败，请查看日志');
+            showTextOnSnackBar('导入均衡器预设失败，$logHint', variant: ToastVariant.error);
           }
         }
       }
@@ -484,7 +486,7 @@ class _SoundPageState extends State<SoundPage> {
     } catch (error, trace) {
       log.app.error('legacy', '批量导入均衡器预设失败', error: error, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('批量导入均衡器预设失败，请查看日志');
+        showTextOnSnackBar('批量导入均衡器预设失败，$logHint', variant: ToastVariant.error);
       }
     } finally {
       if (mounted) {

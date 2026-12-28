@@ -1507,7 +1507,7 @@ class LyricService extends ChangeNotifier {
                 error: error,
                 stackTrace: trace,
               );
-              showTextOnSnackBar('写入标签失败，请查看日志', variant: ToastVariant.error);
+              showTextOnSnackBar('写入标签失败，$logHint', variant: ToastVariant.error);
             } else {
               log.lyric.error('legacy', '自动写入歌词标签失败: $error');
             }
@@ -1530,7 +1530,7 @@ class LyricService extends ChangeNotifier {
             error: error,
             stackTrace: trace,
           );
-          showTextOnSnackBar('写入标签失败，请查看日志', variant: ToastVariant.error);
+          showTextOnSnackBar('写入标签失败，$logHint', variant: ToastVariant.error);
         } else {
           log.lyric.error('legacy', '自动写入歌词标签失败: $error');
         }
@@ -1719,7 +1719,7 @@ class LyricService extends ChangeNotifier {
               error: error,
               stackTrace: trace,
             );
-            showTextOnSnackBar('写入标签失败，请查看日志', variant: ToastVariant.error);
+            showTextOnSnackBar('写入标签失败，$logHint', variant: ToastVariant.error);
           },
         );
         deferred = timing == AudioTagWriteTiming.afterPlayback;
@@ -1727,7 +1727,7 @@ class LyricService extends ChangeNotifier {
     } catch (error, trace) {
       log.lyric.error('legacy', '写入歌词偏移失败', error: error, stackTrace: trace);
       return OffsetTagSaveResult(
-        error: externalPath != null ? '写入歌词文件失败，请查看日志' : '写入标签失败，请查看日志',
+        error: externalPath != null ? '写入歌词文件失败，$logHint' : '写入标签失败，$logHint',
       );
     }
     if (_getNowPlaying()?.path != audioPath) {

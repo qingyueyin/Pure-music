@@ -81,7 +81,7 @@ class _HiddenSongsPageState extends State<HiddenSongsPage> {
     } catch (error, trace) {
       log.library.error('legacy', '恢复隐藏歌曲失败', error: error, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('恢复失败，请查看日志', variant: ToastVariant.error);
+        showTextOnSnackBar('恢复失败，$logHint', variant: ToastVariant.error);
       }
     } finally {
       if (mounted) setState(() => _restoringAll = false);

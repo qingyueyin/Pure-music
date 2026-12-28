@@ -808,7 +808,7 @@ class _NowPlayingMoreActionState extends State<_NowPlayingMoreAction> {
       if (!mounted) return;
       if (!saved) {
         playlist.removeByPath(audio.path);
-        showTextOnSnackBar('保存歌单失败');
+        showTextOnSnackBar('保存歌单失败', variant: ToastVariant.error);
         return;
       }
       showTextOnSnackBar('已添加到歌单');

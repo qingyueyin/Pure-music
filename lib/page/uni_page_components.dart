@@ -284,7 +284,7 @@ class _AddAllToPlaylistState extends State<AddAllToPlaylist> {
       if (!mounted) return;
       if (!saved) {
         playlist.replacePaths(oldPaths);
-        showTextOnSnackBar('保存歌单失败');
+        showTextOnSnackBar('保存歌单失败', variant: ToastVariant.error);
         return;
       }
       showTextOnSnackBar('已添加到歌单', variant: ToastVariant.success);
@@ -436,7 +436,7 @@ class _AddSelectedAudiosToPlaylistState<T>
       if (!mounted) return;
       if (!saved) {
         playlist.replacePaths(oldPaths);
-        showTextOnSnackBar('保存歌单失败');
+        showTextOnSnackBar('保存歌单失败', variant: ToastVariant.error);
         return;
       }
       showTextOnSnackBar('已添加到歌单');
@@ -652,7 +652,7 @@ class _HideSelectedSongsState extends State<HideSelectedSongs> {
     } catch (error, trace) {
       log.library.error('legacy', '批量隐藏歌曲失败', error: error, stackTrace: trace);
       if (mounted) {
-        showTextOnSnackBar('隐藏失败，请查看日志', variant: ToastVariant.error);
+        showTextOnSnackBar('隐藏失败，$logHint', variant: ToastVariant.error);
       }
     } finally {
       if (mounted) setState(() => _hiding = false);

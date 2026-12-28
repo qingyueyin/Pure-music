@@ -242,7 +242,7 @@ class _AudioTileState extends State<AudioTile> {
     } catch (error, trace) {
       log.library.error('legacy', '恢复隐藏歌曲失败', error: error, stackTrace: trace);
       if (context.mounted) {
-        showTextOnSnackBar('恢复失败，请查看日志', variant: ToastVariant.error);
+        showTextOnSnackBar('恢复失败，$logHint', variant: ToastVariant.error);
       }
     }
   }
@@ -274,7 +274,7 @@ class _AudioTileState extends State<AudioTile> {
     } catch (error, trace) {
       log.library.error('legacy', '隐藏歌曲失败', error: error, stackTrace: trace);
       if (context.mounted) {
-        showTextOnSnackBar('隐藏失败，请查看日志', variant: ToastVariant.error);
+        showTextOnSnackBar('隐藏失败，$logHint', variant: ToastVariant.error);
       }
     }
   }

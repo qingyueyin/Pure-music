@@ -240,7 +240,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         widget.playlist.replacePaths(oldPaths);
         _refreshCoverFutures();
       });
-      showTextOnSnackBar('保存歌单失败');
+      showTextOnSnackBar('保存歌单失败', variant: ToastVariant.error);
       return;
     }
     showTextOnSnackBar('已从歌单移除');
@@ -267,7 +267,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
           widget.playlist.replacePaths(oldPaths);
           _refreshCoverFutures();
         });
-        showTextOnSnackBar('保存歌单失败');
+        showTextOnSnackBar('保存歌单失败', variant: ToastVariant.error);
         return;
       }
       showTextOnSnackBar('已从歌单移除');
@@ -446,7 +446,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
             widget.playlist.replacePaths(oldPaths);
             _refreshCoverFutures();
           });
-          showTextOnSnackBar('保存歌单失败');
+          showTextOnSnackBar('保存歌单失败', variant: ToastVariant.error);
         });
       },
       proxyDecorator: (child, index, animation) => Material(
