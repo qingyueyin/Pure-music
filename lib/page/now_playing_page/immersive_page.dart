@@ -333,7 +333,6 @@ class _ImmersiveCoverThumbnail extends StatefulWidget {
 
 class _ImmersiveCoverThumbnailState extends State<_ImmersiveCoverThumbnail> {
   ImageProvider<Object>? _cover;
-  String? _coverPath;
   final playbackService = PlayService.instance.playbackService;
   bool _exiting = false;
 
@@ -351,31 +350,15 @@ class _ImmersiveCoverThumbnailState extends State<_ImmersiveCoverThumbnail> {
     if (_exiting) return;
 
     final nextAudio = playbackService.nowPlaying;
-    if (nextAudio == null) {
-      if (_coverPath != null) {
-        setState(() {
-          _cover = null;
-          _coverPath = null;
-        });
-      }
-      return;
-    }
-
-    if (nextAudio.path == _coverPath) return;
+    // 新歌没有缓存时立即回退，避免在异步读取期间展示上一首的封面。
+    setState(() => _cover = nextAudio?.cachedMediumCover);
+    if (nextAudio == null || _cover != null) return;
 
     nextAudio.mediumCover.then((image) {
-      if (!mounted || _exiting) return;
-      if (playbackService.nowPlaying?.path != nextAudio.path) return;
-
-      if (image != null) {
-        precacheImage(image, context);
-      }
-
-      if (!mounted || _exiting) return;
-      setState(() {
-        _cover = image;
-        _coverPath = nextAudio.path;
-      });
+      if (!mounted || _exiting || image == null) return;
+      if (!identical(playbackService.nowPlaying, nextAudio)) return;
+      precacheImage(image, context);
+      setState(() => _cover = image);
     });
   }
 
@@ -390,27 +373,28 @@ class _ImmersiveCoverThumbnailState extends State<_ImmersiveCoverThumbnail> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
 
-    final placeholder = Icon(
-      Symbols.music_note,
-      size: widget.size,
-      color: scheme.onSecondaryContainer,
-    );
-
-    final cover = _cover == null
+    final path = playbackService.nowPlaying?.path;
+    final circle = AppSettings.instance.circlePlaybackCover;
+    final cover = path == null
         ? ColoredBox(
             color: scheme.surfaceContainerHighest.withValues(alpha: 0.28),
-            child: Center(child: placeholder),
+            child: Center(
+              child: Icon(
+                Symbols.music_note,
+                size: widget.size,
+                color: scheme.onSecondaryContainer,
+              ),
+            ),
           )
-        : Image(
-            image: _cover!,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
+        : PlaybackCoverImage(
+            key: ValueKey(path),
+            image: _cover,
+            circle: circle,
             filterQuality: FilterQuality.high,
-            errorBuilder: (_, _, _) => Center(child: placeholder),
           );
     return _PlaybackCoverMotion(
-      rotate: AppSettings.instance.circlePlaybackCover,
-      identity: playbackService.nowPlaying?.path,
+      rotate: circle,
+      identity: path,
       // 不再单独成层：同帧脏层越多，引擎每帧的临时分配越多
       child: _PlaybackCoverFrame(scheme: scheme, child: cover),
     );

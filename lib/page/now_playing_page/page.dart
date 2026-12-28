@@ -10,6 +10,7 @@ import 'package:pure_music/core/design_tokens.dart';
 import 'package:pure_music/core/preference.dart';
 import 'package:pure_music/component/hotkey_ui_feedback.dart';
 import 'package:pure_music/component/motion.dart';
+import 'package:pure_music/component/playback_cover_image.dart';
 import 'package:pure_music/page/now_playing_page/now_playing_open_transition.dart';
 import 'package:pure_music/component/side_nav.dart';
 import 'package:pure_music/component/title_bar.dart';
@@ -3406,7 +3407,7 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
         'dpr': MediaQuery.devicePixelRatioOf(context),
       });
     }
-    final framed = _coverImage(scheme, nowPlayingPath, coverSize, framed: true);
+    final framed = _coverImage(scheme, nowPlayingPath, coverSize);
     final motion = _PlaybackCoverMotion(
       rotate: AppSettings.instance.circlePlaybackCover,
       identity: nowPlayingPath,
@@ -3476,45 +3477,39 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
   Widget _coverImage(
     ColorScheme scheme,
     String? nowPlayingPath,
-    double coverSize, {
-    bool framed = false,
-  }) {
-    final placeholder = Icon(
-      Symbols.queue_music,
-      size: coverSize * 0.42,
-      color: scheme.onSurface.withAlpha(60),
-    );
-    final currentCover = _hiResCoverPath == nowPlayingPath ? _hiResCover : null;
-    final fallbackCover =
-        currentCover == null &&
-            playbackService.nowPlaying != null &&
-            _immediateCoverPath == nowPlayingPath
-        ? _cachedImmediateCoverImage
-        : null;
+    double coverSize,
+  ) {
     final Widget image;
-    if (currentCover != null) {
-      image = _coverBitmap(
-        key: ValueKey('cover_hi_${nowPlayingPath ?? ''}'),
-        provider: currentCover,
-        placeholder: placeholder,
-        quality: _routeReady ? FilterQuality.high : FilterQuality.medium,
-      );
-    } else if (fallbackCover != null) {
-      // 48px 缩略图只是过渡：先顶着，高清图到了淡入盖住它。
-      image = _coverBitmap(
-        key: ValueKey('cover_lo_${nowPlayingPath ?? ''}'),
-        provider: fallbackCover,
-        placeholder: placeholder,
-        quality: FilterQuality.medium,
+    if (nowPlayingPath == null) {
+      image = ColoredBox(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.28),
+        child: Center(
+          child: Icon(
+            Symbols.queue_music,
+            size: coverSize * 0.42,
+            color: scheme.onSurface.withAlpha(60),
+          ),
+        ),
       );
     } else {
-      image = ColoredBox(
-        key: ValueKey('cover_empty_${nowPlayingPath ?? ''}'),
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.28),
-        child: Center(child: placeholder),
+      final hiRes = _hiResCoverPath == nowPlayingPath ? _hiResCover : null;
+      final thumbnail = _immediateCoverPath == nowPlayingPath
+          ? _cachedImmediateCoverImage
+          : null;
+      final source = hiRes != null
+          ? 'hi'
+          : thumbnail != null
+          ? 'lo'
+          : 'empty';
+      image = PlaybackCoverImage(
+        key: ValueKey('cover_${source}_$nowPlayingPath'),
+        image: hiRes ?? thumbnail,
+        circle: AppSettings.instance.circlePlaybackCover,
+        filterQuality: hiRes != null && _routeReady
+            ? FilterQuality.high
+            : FilterQuality.medium,
       );
     }
-    if (!framed) return image;
     // 旧的图留在下面保持不透明，只让新的图淡入：低清换高清是「慢慢变清楚」，
     // 不是「啪」一下换图；切歌时也不会中途整体发灰。
     return _PlaybackCoverFrame(
@@ -3535,23 +3530,6 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
             : FadeTransition(opacity: animation, child: child),
         child: image,
       ),
-    );
-  }
-
-  Widget _coverBitmap({
-    required Key key,
-    required ImageProvider<Object> provider,
-    required Widget placeholder,
-    required FilterQuality quality,
-  }) {
-    return Image(
-      key: key,
-      image: provider,
-      fit: BoxFit.cover,
-      gaplessPlayback: true,
-      filterQuality: quality,
-      errorBuilder: (_, _, _) =>
-          FittedBox(fit: BoxFit.contain, child: placeholder),
     );
   }
 
