@@ -26,9 +26,10 @@ enum ResultSource { qq, kugou, ne, amll }
 const int _lyricCacheMaxSize = 64;
 const int _amllSearchLimit = 30;
 const int _preferredSourceSearchLimit = 12;
+const int _searchQueryLimit = 5;
 const int _preferredQueryBatchSize = 2;
 const int _preferredCandidateAttemptLimit = 5;
-const int _preferredVersionAttemptReserve = 1;
+const int _preferredFallbackAttemptReserve = 1;
 const Duration _preferredTotalTimeout = Duration(seconds: 15);
 const Duration _preferredSearchTimeout = Duration(seconds: 6);
 const Duration _preferredLyricTimeout = Duration(seconds: 5);
@@ -134,6 +135,7 @@ Future<({Lyric? lyric, int attempts})> _loadFirstValidLyric(
   Iterable<SongSearchResult> candidates, {
   required Future<Lyric?> Function(SongSearchResult result, Duration timeout)
   loadLyric,
+  required void Function(SongSearchResult result)? onHit,
   required Stopwatch stopwatch,
   required Duration timeLimit,
   int maxCandidates = _preferredCandidateAttemptLimit,
@@ -174,8 +176,11 @@ Future<({Lyric? lyric, int attempts})> _loadFirstValidLyric(
       }),
     );
 
-    for (final lyric in loaded) {
-      if (lyric != null) return (lyric: lyric, attempts: attempts);
+    // Future.wait 保留候选排名，记录的单曲来源必须和最终返回的歌词一致。
+    for (final (index, lyric) in loaded.indexed) {
+      if (lyric == null) continue;
+      onHit?.call(batch[index]);
+      return (lyric: lyric, attempts: attempts);
     }
   }
 
@@ -189,17 +194,14 @@ Future<Lyric?> _preferredLoadOnce(
   required Future<Lyric?> Function(SongSearchResult result)? loadLyric,
   required Future<Lyric?> Function(SongSearchResult result, Duration timeout)?
   loadLyricWithTimeout,
-  required void Function(SongSearchResult result)? onHit,
 }) async {
   final key = _onlineResultKey(candidate);
   if (!attempted.add(key)) return null;
-  final lyric = loadLyricWithTimeout != null
-      ? await loadLyricWithTimeout(candidate, timeout)
+  return loadLyricWithTimeout != null
+      ? loadLyricWithTimeout(candidate, timeout)
       : loadLyric != null
-      ? await loadLyric(candidate)
-      : await _loadOnlineLyricResult(candidate, timeout: timeout);
-  if (lyric != null) onHit?.call(candidate);
-  return lyric;
+      ? loadLyric(candidate)
+      : _loadOnlineLyricResult(candidate, timeout: timeout);
 }
 
 Future<List<SongSearchResult>> _searchPreferredQuery(
@@ -249,18 +251,22 @@ void _classifyPreferredResults(
   required Set<String> seen,
   required List<SongSearchResult> exactCandidates,
   required List<SongSearchResult> manualFallbacks,
-  required List<SongSearchResult> versionFallbacks,
+  required List<SongSearchResult> matchFallbacks,
 }) {
+  final fromFileName = _untaggedFileNameParts(audio) != null;
   for (final result in results) {
     if (!seen.add(_onlineResultKey(result))) continue;
     if (manualFallbacks.length < _preferredCandidateAttemptLimit) {
       manualFallbacks.add(result);
     }
     final quality = _matchTitleQuality(audio, result.title);
-    if (quality == 2 && _isCompatibleAggregateMatch(audio, result)) {
+    if (quality == 0 || !_isCompatibleAggregateMatch(audio, result)) continue;
+    // 文件名仅匹配歌名和时长时，先搜完其他片段，再考虑同名候选。
+    if (quality == 2 &&
+        (!fromFileName || _matchArtistQuality(audio, result.artists) == 2)) {
       exactCandidates.add(result);
-    } else if (quality == 1 && _isCompatibleAggregateMatch(audio, result)) {
-      versionFallbacks.add(result);
+    } else {
+      matchFallbacks.add(result);
     }
   }
 }
@@ -295,7 +301,7 @@ Future<Lyric?> _preferredLyricBody(
   final seen = <String>{};
   final attempted = <String>{};
   final manualFallbacks = <SongSearchResult>[];
-  final versionFallbacks = <SongSearchResult>[];
+  final matchFallbacks = <SongSearchResult>[];
   var attemptsRemaining = _preferredCandidateAttemptLimit;
   Future<Lyric?> loadOnce(SongSearchResult candidate, Duration timeout) {
     return _preferredLoadOnce(
@@ -304,7 +310,6 @@ Future<Lyric?> _preferredLyricBody(
       attempted: attempted,
       loadLyric: loadLyric,
       loadLyricWithTimeout: loadLyricWithTimeout,
-      onHit: onHit,
     );
   }
 
@@ -316,9 +321,10 @@ Future<Lyric?> _preferredLyricBody(
     stopwatch: stopwatch,
     seen: seen,
     manualFallbacks: manualFallbacks,
-    versionFallbacks: versionFallbacks,
+    matchFallbacks: matchFallbacks,
     attemptsRemaining: attemptsRemaining,
     loadOnce: loadOnce,
+    onHit: onHit,
     search: search,
     searchWithTimeout: searchWithTimeout,
   );
@@ -328,11 +334,12 @@ Future<Lyric?> _preferredLyricBody(
     source: source,
     timeLimit: timeLimit,
     stopwatch: stopwatch,
-    versionFallbacks: versionFallbacks,
+    matchFallbacks: matchFallbacks,
     manualFallbacks: manualFallbacks,
     attemptsRemaining: exact.attemptsRemaining,
     allowUnmatchedFirstResult: allowUnmatchedFirstResult,
     loadOnce: loadOnce,
+    onHit: onHit,
   );
 }
 
@@ -344,10 +351,11 @@ Future<({Lyric? lyric, int attemptsRemaining})> _preferredExactFromBatches({
   required Stopwatch stopwatch,
   required Set<String> seen,
   required List<SongSearchResult> manualFallbacks,
-  required List<SongSearchResult> versionFallbacks,
+  required List<SongSearchResult> matchFallbacks,
   required int attemptsRemaining,
   required Future<Lyric?> Function(SongSearchResult candidate, Duration timeout)
   loadOnce,
+  required void Function(SongSearchResult result)? onHit,
   required Future<List<SongSearchResult>> Function(
     String query,
     Audio audio,
@@ -391,17 +399,18 @@ Future<({Lyric? lyric, int attemptsRemaining})> _preferredExactFromBatches({
       seen: seen,
       exactCandidates: exactCandidates,
       manualFallbacks: manualFallbacks,
-      versionFallbacks: versionFallbacks,
+      matchFallbacks: matchFallbacks,
     );
     final loaded = await _loadFirstValidLyric(
       audio,
       exactCandidates,
       loadLyric: loadOnce,
+      onHit: onHit,
       stopwatch: stopwatch,
       timeLimit: timeLimit,
-      maxCandidates: versionFallbacks.isEmpty
+      maxCandidates: matchFallbacks.isEmpty
           ? attemptsRemaining
-          : max(0, attemptsRemaining - _preferredVersionAttemptReserve),
+          : max(0, attemptsRemaining - _preferredFallbackAttemptReserve),
       candidateTimeout: _candidateLyricTimeoutFor(source),
     );
     attemptsRemaining -= loaded.attempts;
@@ -418,24 +427,26 @@ Future<Lyric?> _preferredFallbackLyrics({
   required ResultSource source,
   required Duration timeLimit,
   required Stopwatch stopwatch,
-  required List<SongSearchResult> versionFallbacks,
+  required List<SongSearchResult> matchFallbacks,
   required List<SongSearchResult> manualFallbacks,
   required int attemptsRemaining,
   required bool allowUnmatchedFirstResult,
   required Future<Lyric?> Function(SongSearchResult candidate, Duration timeout)
   loadOnce,
+  required void Function(SongSearchResult result)? onHit,
 }) async {
   final loadedFallback = await _loadFirstValidLyric(
     audio,
-    versionFallbacks,
+    matchFallbacks,
     loadLyric: loadOnce,
+    onHit: onHit,
     stopwatch: stopwatch,
     timeLimit: timeLimit,
     maxCandidates: attemptsRemaining,
     candidateTimeout: _candidateLyricTimeoutFor(source),
   );
   if (loadedFallback.lyric != null) {
-    log.onlineLyric.info('legacy', '[preferred] version match from $source');
+    log.onlineLyric.info('legacy', '[preferred] fallback match from $source');
     return loadedFallback.lyric;
   }
   if (allowUnmatchedFirstResult) {
@@ -443,6 +454,7 @@ Future<Lyric?> _preferredFallbackLyrics({
       audio,
       manualFallbacks,
       loadLyric: loadOnce,
+      onHit: onHit,
       stopwatch: stopwatch,
       timeLimit: timeLimit,
       maxCandidates: manualFallbacks.length,
@@ -1030,7 +1042,7 @@ List<String>? _untaggedFileNameParts(Audio audio) {
       rawTitle == stem;
   if (!looksUntagged) return null;
   final parts = stem
-      .split(RegExp(r'\s*[-–—_|]\s*'))
+      .split(RegExp(r'\s*[-–—－_|｜]\s*'))
       .map(_cleanForSearch)
       .where((part) => part.isNotEmpty && !RegExp(r'^[0-9 ]+$').hasMatch(part))
       .toList(growable: false);
@@ -1500,11 +1512,12 @@ List<String> buildOnlineLyricSearchQueries(Audio audio) {
 
   final untaggedParts = _untaggedFileNameParts(audio);
   if (untaggedParts != null) {
-    // 无标签：文件名片段既可能是歌名也可能是歌手，都搜一遍
-    queries.addAll(untaggedParts);
-    if (untaggedParts.length > 1) {
+    // 优先组合搜索，但不挤掉原本能单独查询的文件名片段。
+    if (untaggedParts.length > 1 &&
+        untaggedParts.toSet().length < _searchQueryLimit) {
       queries.add(untaggedParts.join(' '));
     }
+    queries.addAll(untaggedParts);
     // 标题恰好等于文件名时歌手仍可能是有效标签，带上它提高命中率
     final taggedArtist = _cleanArtistsForSearch(audio);
     if (taggedArtist.isNotEmpty && taggedArtist != 'UNKNOWN') {
@@ -1513,7 +1526,7 @@ List<String> buildOnlineLyricSearchQueries(Audio audio) {
         queries.add('$part $taggedArtist');
       }
     }
-    return queries.toSet().take(5).toList();
+    return queries.toSet().take(_searchQueryLimit).toList();
   }
 
   final cleanTitles = <String>{
@@ -1537,8 +1550,7 @@ List<String> buildOnlineLyricSearchQueries(Audio audio) {
     }
   }
 
-  // 去重，最多5个查询
-  return queries.toSet().take(5).toList();
+  return queries.toSet().take(_searchQueryLimit).toList();
 }
 
 ResultSource? _uniSourceForLyricSource(LyricSourceType type) {
