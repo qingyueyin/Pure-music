@@ -1030,7 +1030,7 @@ List<String>? _untaggedFileNameParts(Audio audio) {
       rawTitle == stem;
   if (!looksUntagged) return null;
   final parts = stem
-      .split(RegExp(r'\s*[-–—_|]\s*'))
+      .split(RegExp(r'\s*[-–—－_|｜]\s*'))
       .map(_cleanForSearch)
       .where((part) => part.isNotEmpty && !RegExp(r'^[0-9 ]+$').hasMatch(part))
       .toList(growable: false);
@@ -1500,11 +1500,11 @@ List<String> buildOnlineLyricSearchQueries(Audio audio) {
 
   final untaggedParts = _untaggedFileNameParts(audio);
   if (untaggedParts != null) {
-    // 无标签：文件名片段既可能是歌名也可能是歌手，都搜一遍
-    queries.addAll(untaggedParts);
+    // 自动匹配每批命中即停，首批要包含完整歌名和歌手，避免同名曲抢先命中。
     if (untaggedParts.length > 1) {
       queries.add(untaggedParts.join(' '));
     }
+    queries.addAll(untaggedParts);
     // 标题恰好等于文件名时歌手仍可能是有效标签，带上它提高命中率
     final taggedArtist = _cleanArtistsForSearch(audio);
     if (taggedArtist.isNotEmpty && taggedArtist != 'UNKNOWN') {
