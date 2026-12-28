@@ -2214,6 +2214,7 @@ class PlaybackService extends ChangeNotifier {
   void removeHiddenFromQueue(Iterable<String> paths) {
     final hiddenPaths = Set<String>.of(paths);
     if (hiddenPaths.isEmpty || _playlist.value.isEmpty) return;
+    _synchronizeGaplessTransition();
     final result = filterHiddenQueue(
       playlist: _playlist.value,
       backup: _playlistBackup,
@@ -2222,18 +2223,27 @@ class PlaybackService extends ChangeNotifier {
     );
     _setPlaylist(result.playlist);
     _playlistBackup = result.backup;
-    if (result.playlist.isEmpty) {
-      _playlistIndex = null;
-      _clearCurrentPlaybackAfterQueueChange();
-      return;
+    _finishQueueRemoval(
+      result.currentIndex,
+      currentRemoved: result.currentRemoved,
+    );
+  }
+
+  void _finishQueueRemoval(int? nextIndex, {required bool currentRemoved}) {
+    // 只有正在播放时才接续播放。加载失败也要释放已移除的曲目。
+    if (currentRemoved &&
+        nextIndex != null &&
+        playerState == PlayerState.playing) {
+      final started = _loadAndPlay(
+        nextIndex,
+        _playlist.value,
+        reason: 'user.play',
+        origin: _captureOrigin(),
+      );
+      if (started) return;
     }
-    _playlistIndex = result.currentIndex;
-    if (result.currentRemoved) {
-      // 正在播放的被隐藏才切到下一首；暂停/停止中清除当前状态，不擅自起播。
-      if (playerState == PlayerState.playing) {
-        playIndexOfPlaylist(result.currentIndex!);
-        return;
-      }
+    _playlistIndex = nextIndex;
+    if (currentRemoved || _playlist.value.isEmpty) {
       _clearCurrentPlaybackAfterQueueChange();
       return;
     }
@@ -2246,10 +2256,10 @@ class PlaybackService extends ChangeNotifier {
     _songChangeTasks.begin();
     _cancelSongChangeTasks();
     ThemeProvider.instance.cancelPendingAudioTheme();
-    pause();
     _player.freeFStream();
     _nowPlaying.value = null;
     _playerState.value = PlayerState.stopped;
+    PlayService.existingDesktopLyricService?.sendPlayerStateMessage(false);
     _clearPersistedLastSession();
     unawaited(_clearSmtcDisplay());
     _notifyPositionSync();
@@ -2381,20 +2391,11 @@ class PlaybackService extends ChangeNotifier {
   void clearQueue() {
     log.playback.debug('legacy', '[action] clearQueue');
     AudioEchoLogRecorder.instance.mark('clearQueue');
-    _synchronizeGaplessTransition();
-    _songChangeTasks.begin();
-    _cancelSongChangeTasks();
-    ThemeProvider.instance.cancelPendingAudioTheme();
-    _player.pause();
     _setPlaylist([]);
     _playlistBackup = const [];
     _playlistIndex = null;
-    _nowPlaying.value = null;
-    unawaited(_clearSmtcDisplay());
-    _clearPersistedLastSession();
+    _clearCurrentPlaybackAfterQueueChange();
   }
-
-  /// 从播放队列中移除指定索引的曲目
 
   void _syncBackupAfterQueueRemove(Audio removedAudio) {
     if (shuffle.value) {
@@ -2411,6 +2412,7 @@ class PlaybackService extends ChangeNotifier {
     _setPlaylistBackup(_playlist.value);
   }
 
+  /// 只移除指定位置的曲目，同一首歌在队列中的其他位置不受影响。
   void removeFromQueue(int index) {
     log.playback.debug('legacy', '[action] removeFromQueue index=$index');
     AudioEchoLogRecorder.instance.mark(
@@ -2420,36 +2422,16 @@ class PlaybackService extends ChangeNotifier {
     if (index < 0 || index >= _playlist.value.length) return;
     _synchronizeGaplessTransition();
     final removedAudio = _playlist.value[index];
-    final wasPlaying = _playlistIndex == index;
-    _setPlaylist([..._playlist.value]..removeAt(index));
+    final current = _playlistIndex;
+    final remaining = _setPlaylist([..._playlist.value]..removeAt(index));
     _syncBackupAfterQueueRemove(removedAudio);
-    if (_playlistIndex != null) {
-      if (_playlistIndex! > index) {
-        _playlistIndex = _playlistIndex! - 1;
-      } else if (wasPlaying) {
-        // 正在播放的曲目被移除，停在当前位置或播放下一首
-        if (_playlist.value.isEmpty) {
-          _player.pause();
-          _playlistIndex = null;
-          _nowPlaying.value = null;
-          unawaited(_clearSmtcDisplay());
-          _clearPersistedLastSession();
-        } else if (_playlistIndex! < _playlist.value.length) {
-          final origin = _captureOrigin();
-          _loadAndPlay(
-            _playlistIndex!,
-            _playlist.value,
-            reason: 'user.play',
-            origin: origin,
-          );
-        }
-      } else {
-        _persistCurrentSession();
-      }
-    } else {
-      _persistCurrentSession();
+    // 移除当前曲时接续原位置的下一首，移除末曲时回到剩余的最后一首。
+    int? nextIndex;
+    if (current != null && remaining.isNotEmpty) {
+      final shifted = index < current ? current - 1 : current;
+      nextIndex = shifted.clamp(0, remaining.length - 1);
     }
-    _rebuildGaplessPreparation();
+    _finishQueueRemoval(nextIndex, currentRemoved: current == index);
   }
 
   void useShuffle(bool flag) {
@@ -2645,10 +2627,14 @@ class PlaybackService extends ChangeNotifier {
     }
 
     var restoredIndex = session.lastPlaylistIndex;
-    restoredIndex = restoredIndex.clamp(0, restoredPlaylist.length - 1);
-    final idxByPath = restoredPlaylist.indexWhere((e) => e.path == lastPath);
-    if (idxByPath >= 0) {
-      restoredIndex = idxByPath;
+    // 同一路径可能入队多次，只有原位置失效时才按路径找回曲目。
+    if (restoredIndex < 0 ||
+        restoredIndex >= restoredPlaylist.length ||
+        restoredPlaylist[restoredIndex].path != lastPath) {
+      final byPath = restoredPlaylist.indexWhere((e) => e.path == lastPath);
+      restoredIndex = byPath >= 0
+          ? byPath
+          : restoredIndex.clamp(0, restoredPlaylist.length - 1);
     }
 
     _setPlaylist(restoredPlaylist);
