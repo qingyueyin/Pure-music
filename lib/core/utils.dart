@@ -550,9 +550,8 @@ void showHotkeyToast({required String text, IconData? icon}) {
   _hotkeyToastTimer?.cancel();
   final previousEntry = _hotkeyToastEntry;
   _hotkeyToastEntry = null;
-  if (previousEntry?.mounted ?? false) {
-    previousEntry!.remove();
-  }
+  previousEntry?.remove();
+  previousEntry?.dispose();
 
   final visible = ValueNotifier(false);
   final entry = OverlayEntry(
@@ -562,20 +561,21 @@ void showHotkeyToast({required String text, IconData? icon}) {
 
   _hotkeyToastEntry = entry;
   overlay.insert(entry);
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (!identical(_hotkeyToastEntry, entry)) return;
-    visible.value = true;
-  });
 
-  _hotkeyToastTimer = Timer(const Duration(milliseconds: 1100), () {
+  final displayTimer = Timer(const Duration(milliseconds: 1100), () {
     if (!identical(_hotkeyToastEntry, entry)) return;
     visible.value = false;
-    Timer(const Duration(milliseconds: 160), () {
+    _hotkeyToastTimer = Timer(const Duration(milliseconds: 160), () {
       if (!identical(_hotkeyToastEntry, entry)) return;
-      if (entry.mounted) entry.remove();
+      entry.remove();
+      entry.dispose();
       _hotkeyToastEntry = null;
       _hotkeyToastTimer = null;
     });
+  });
+  _hotkeyToastTimer = displayTimer;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (displayTimer.isActive) visible.value = true;
   });
 }
 
