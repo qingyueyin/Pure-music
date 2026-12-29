@@ -1623,6 +1623,10 @@ class Lrc extends Lyric {
           Duration end;
           if (nextWordStart != null) {
             end = nextWordStart;
+          } else if (words.length == 1 && lineEnd > curr.start) {
+            // 整行只有一个词（没有逐字时长）：整行占满到行尾。
+            // 若按 500ms 猜末词结束，间奏会从行首几百毫秒处提前插入占位。
+            end = lineEnd;
           } else if (nextStart == null && lineEnd > curr.start) {
             end = lineEnd;
           } else {
@@ -2559,6 +2563,10 @@ class Lrc extends Lyric {
           end = nextWordStart;
         } else if (hasExplicitLineEnd) {
           // 行尾空 <time> 指定本行结束，已按下一行起点夹住
+          end = lineEnd;
+        } else if (words.length == 1 && lineEnd > curr.start) {
+          // 整行只有一个词（没有逐字时长）：整行占满到行尾。
+          // 若按 500ms 猜末词结束，间奏会从行首几百毫秒处提前插入占位。
           end = lineEnd;
         } else if (nextStart == null && lineEnd > curr.start) {
           // 末行无显式行尾：取 [length:] 或默认行尾

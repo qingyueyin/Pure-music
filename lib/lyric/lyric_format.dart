@@ -209,12 +209,25 @@ List<SyncLyricLine> parseWordByWordLrc(String content) {
       if (prevLine != null && prevLine.words.isNotEmpty) {
         final prevLast = prevLine.words.last;
         if (actualStart > prevLast.start.inMilliseconds) {
-          prevLast.length = Duration(
-            milliseconds: min(
-              prevLast.length.inMilliseconds,
-              actualStart - prevLast.start.inMilliseconds,
-            ),
-          );
+          // 整行只有一个词时占满到下一行起点：若按 500ms 猜末词结束，
+          // 间奏会从行首几百毫秒处提前插入占位。
+          prevLast.length = prevLine.words.length == 1
+              ? Duration(
+                  milliseconds:
+                      actualStart - prevLast.start.inMilliseconds,
+                )
+              : Duration(
+                milliseconds: min(
+                  prevLast.length.inMilliseconds,
+                  actualStart - prevLast.start.inMilliseconds,
+                ),
+              );
+          if (prevLine.words.length == 1) {
+            prevLine.length = Duration(
+              milliseconds:
+                  actualStart - prevLine.start.inMilliseconds,
+            );
+          }
         }
       }
 
