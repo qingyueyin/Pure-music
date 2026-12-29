@@ -628,6 +628,7 @@ class Ttml extends Lyric {
     String trailingSpace,
     bool Function(XmlElement)? skipElement, {
     StringBuffer? pending,
+    Duration? resolvedBegin,
   }) {
     if (node is XmlText) {
       final text = _decodeEntities(node.value);
@@ -656,16 +657,15 @@ class Ttml extends Lyric {
     }
 
     // 先检查当前元素自己是否有 begin 属性（例如顶层 <span>）
-    final rawBegin = _attr(element, 'begin');
-    final parsedBegin = _parseTime(rawBegin);
-    if (parsedBegin != null) {
-      final actualBegin = _isOffsetTime(rawBegin)
-          ? parentBegin + parsedBegin
-          : parsedBegin;
-      final parsedEnd = _parseTime(_attr(element, 'end'));
-      final actualEnd = parsedEnd != null && _isOffsetTime(_attr(element, 'end'))
-          ? parentBegin + parsedEnd
-          : parsedEnd;
+    final actualBegin =
+        resolvedBegin ??
+        _parseElementTime(element, 'begin', parentBegin: parentBegin);
+    if (actualBegin != null) {
+      final actualEnd = _parseElementTime(
+        element,
+        'end',
+        parentBegin: parentBegin,
+      );
 
       final children = element.children.toList();
       if (children.any(
@@ -738,27 +738,13 @@ class Ttml extends Lyric {
     for (int i = 0; i < children.length; i++) {
       final child = children[i];
       final childBegin = child is XmlElement
-          ? _parseTime(_attr(child, 'begin'))
+          ? _parseElementTime(child, 'begin', parentBegin: parentBegin)
           : null;
       final childTrailing = _wordSeparatorAfter(children, i);
-      if (childBegin == null) {
-        _collectMainTextFromNode(
-          child,
-          words,
-          buffer,
-          parentEnd,
-          parentBegin,
-          childTrailing,
-          skipElement,
-          pending: pending,
-        );
-        continue;
+      if (childBegin != null) {
+        _flushPendingWord(words, pending, cursor, childBegin);
+        if (childBegin > cursor) cursor = childBegin;
       }
-      final actualChildBegin = _isOffsetTime(_attr(child as XmlElement, 'begin'))
-          ? parentBegin + childBegin
-          : childBegin;
-      _flushPendingWord(words, pending, cursor, actualChildBegin);
-      if (actualChildBegin > cursor) cursor = actualChildBegin;
       final before = words.length;
       _collectMainTextFromNode(
         child,
@@ -769,8 +755,9 @@ class Ttml extends Lyric {
         childTrailing,
         skipElement,
         pending: pending,
+        resolvedBegin: childBegin,
       );
-      if (words.length > before) {
+      if (childBegin != null && words.length > before) {
         final last = words.last;
         final lastEnd = last.start + last.length;
         if (last.hasExplicitEnd && lastEnd > cursor) cursor = lastEnd;
@@ -865,7 +852,7 @@ class Ttml extends Lyric {
     String? fallbackRoman,
   }) {
     final bgWords = <SyncLyricWord>[];
-    final bgBegin =
+    final parsedBgStart =
         _parseElementTime(bgSpan, 'begin', parentBegin: parentBegin) ??
         parentBegin;
 
@@ -881,7 +868,7 @@ class Ttml extends Lyric {
       bgChildren,
       bgWords,
       fallbackEnd,
-      parentBegin: bgBegin,
+      parentBegin: parsedBgStart,
       skipElement: (element) =>
           _hasRole(element, 'x-translation') || _hasRole(element, 'x-roman'),
     );
@@ -930,8 +917,6 @@ class Ttml extends Lyric {
       }
     }
 
-    final parsedBgStart =
-        _parseElementTime(bgSpan, 'begin', parentBegin: parentBegin) ?? bgBegin;
     final rawBgEnd = _parseElementTime(bgSpan, 'end', parentBegin: parentBegin);
     final parsedBgEnd = rawBgEnd != null && rawBgEnd >= parsedBgStart
         ? rawBgEnd
@@ -1055,7 +1040,10 @@ class Ttml extends Lyric {
     }
   }
 
-  static Duration? _parseTime(String time) {
+  static Duration? _parseTime(
+    String time, {
+    Duration parentBegin = Duration.zero,
+  }) {
     time = time.trim();
     if (time.isEmpty) return null;
 
@@ -1079,6 +1067,21 @@ class Ttml extends Lyric {
       }
     }
 
+    final offset = _parseOffsetTime(time);
+    if (offset != null) {
+      return parentBegin == Duration.zero ? offset : parentBegin + offset;
+    }
+
+    // 纯数字秒
+    final seconds = double.tryParse(time);
+    if (seconds != null) {
+      return Duration(milliseconds: (seconds * 1000).round());
+    }
+
+    return null;
+  }
+
+  static Duration? _parseOffsetTime(String time) {
     // 毫秒：500ms
     final msMatch = RegExp(r'^(\d+(?:\.\d+)?)ms$').firstMatch(time);
     if (msMatch != null) {
@@ -1115,18 +1118,7 @@ class Ttml extends Lyric {
       return Duration(milliseconds: (frames / fps * 1000).round());
     }
 
-    // 纯数字秒
-    final seconds = double.tryParse(time);
-    if (seconds != null) {
-      return Duration(milliseconds: (seconds * 1000).round());
-    }
-
     return null;
-  }
-
-  /// 判断 TTML 时间是否为 offset 形式（需要叠加父元素开始时间）
-  static bool _isOffsetTime(String time) {
-    return RegExp(r'^\d+(?:\.\d+)?(?:ms|h|m|s|f)$').hasMatch(time.trim());
   }
 
   static Duration? _parseElementTime(
@@ -1134,10 +1126,7 @@ class Ttml extends Lyric {
     String name, {
     Duration parentBegin = Duration.zero,
   }) {
-    final raw = _attr(element, name);
-    final parsed = _parseTime(raw);
-    if (parsed == null) return null;
-    return _isOffsetTime(raw) ? parentBegin + parsed : parsed;
+    return _parseTime(_attr(element, name), parentBegin: parentBegin);
   }
 
   static double _parseSeconds(String s) {
