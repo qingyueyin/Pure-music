@@ -1,4 +1,5 @@
 import 'dart:io' as io;
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -800,14 +801,18 @@ class _AudioDetailPageState extends State<AudioDetailPage> {
   }
 
   Widget _buildEditCover(ColorScheme scheme, Widget placeholder) {
+    const size = 156.0;
     final pending = _pendingCoverBytes;
     final coverWidget = pending != null
         ? ClipRRect(
             borderRadius: AppRadius.mdCircular,
-            child: Image.memory(
-              pending,
-              width: 156,
-              height: 156,
+            child: Image(
+              image: _EditCoverPreview(
+                pending,
+                (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+              ),
+              width: size,
+              height: size,
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => placeholder,
             ),
@@ -1270,6 +1275,40 @@ class _AudioDetailPageState extends State<AudioDetailPage> {
       ],
     );
   }
+}
+
+class _EditCoverPreview extends MemoryImage {
+  const _EditCoverPreview(super.bytes, this.pixels);
+
+  final int pixels;
+
+  ui.TargetImageSize _decodeSize(int width, int height) {
+    const maxSide = 1600;
+    final scale = math.min(
+      pixels / math.min(width, height),
+      maxSide / math.max(width, height),
+    );
+    if (scale >= 1) return const ui.TargetImageSize();
+    return ui.TargetImageSize(
+      width: math.max(1, (width * scale).round()),
+      height: math.max(1, (height * scale).round()),
+    );
+  }
+
+  @override
+  ImageStreamCompleter loadImage(MemoryImage key, ImageDecoderCallback decode) {
+    return super.loadImage(
+      key,
+      (buffer, {getTargetSize}) => decode(buffer, getTargetSize: _decodeSize),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _EditCoverPreview && other.pixels == pixels && super == other;
+
+  @override
+  int get hashCode => Object.hash(super.hashCode, pixels);
 }
 
 class _CoverActionButton extends StatelessWidget {
