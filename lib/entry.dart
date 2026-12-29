@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show kBackMouseButton;
 import 'package:pure_music/library/audio_library.dart';
 import 'package:pure_music/component/app_shell.dart';
@@ -293,6 +294,7 @@ class Entry extends StatefulWidget {
 
 class _EntryState extends State<Entry>
     with WindowListener, WidgetsBindingObserver {
+  final _themeCache = <Brightness, ({String? fontFamily, ThemeData data})>{};
   final ValueNotifier<bool> _windowResizing = ValueNotifier(false);
   Timer? _resizeIdleTimer;
   Timer? _geometrySaveTimer;
@@ -606,8 +608,16 @@ class _EntryState extends State<Entry>
     required ColorScheme colorScheme,
     String? fontFamily,
   }) {
-    final bool isDark = colorScheme.brightness == Brightness.dark;
+    final brightness = colorScheme.brightness;
+    final cached = _themeCache[brightness];
+    if (cached != null &&
+        cached.data.platform == defaultTargetPlatform &&
+        cached.fontFamily == fontFamily &&
+        cached.data.colorScheme == colorScheme) {
+      return cached.data;
+    }
 
+    final bool isDark = brightness == Brightness.dark;
     // For surfaces that use primary color in light themes and surface color in dark
     final Color primarySurfaceColor = isDark
         ? colorScheme.surface
@@ -625,11 +635,11 @@ class _EntryState extends State<Entry>
       fontFamilyFallback: familyFallback,
     );
 
-    return ThemeData(
+    final data = ThemeData(
       fontFamily: fontFamily,
       fontFamilyFallback: familyFallback,
       colorScheme: colorScheme,
-      brightness: colorScheme.brightness,
+      brightness: brightness,
       primaryColor: primarySurfaceColor,
       canvasColor: colorScheme.surfaceContainerLow,
       scaffoldBackgroundColor: colorScheme.surfaceContainerLow,
@@ -775,6 +785,8 @@ class _EntryState extends State<Entry>
         linearTrackColor: colorScheme.surfaceContainerHighest,
       ),
     );
+    _themeCache[brightness] = (fontFamily: fontFamily, data: data);
+    return data;
   }
 
   @override

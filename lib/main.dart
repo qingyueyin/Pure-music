@@ -231,8 +231,18 @@ Future<void> loadPrefFont() async {
     }
   }
 
-  await load(settings.fontFamily, settings.fontPath);
-  await load(settings.lyricFontFamily, settings.lyricFontPath);
+  final uiFamily = settings.fontFamily;
+  final lyricFamily = settings.lyricFontFamily;
+  if (uiFamily != null && lyricFamily != null && uiFamily != lyricFamily) {
+    await Future.wait([
+      load(uiFamily, settings.fontPath),
+      load(lyricFamily, settings.lyricFontPath),
+    ]);
+  } else {
+    // 同名字体按顺序加载，界面字体失败后仍可用歌词字体路径重试。
+    await load(uiFamily, settings.fontPath);
+    await load(lyricFamily, settings.lyricFontPath);
+  }
   ThemeProvider.instance.applyLoadedFonts();
 }
 
