@@ -2018,68 +2018,22 @@ fn build_index_from_folders(
         )?;
     }
 
-    for (dir_path, file_paths) in &by_folder {
+    for (dir_path, file_paths) in by_folder {
         let _ = sink.add(IndexActionState {
             progress: if total == 0 {
                 0.0
             } else {
                 scanned as f64 / total as f64
             },
-            message: String::from("正在扫描 ") + dir_path,
+            message: String::from("正在扫描 ") + &dir_path,
             phase: IndexPhase::Scanning,
             unreadable_total,
         });
 
+        let file_count = file_paths.len();
         let scanned_before = scanned;
-        // 先按 mtime + 大小把未变的文件从旧索引还原出来，剩下的才真正读标签。
-        // SMB 上这一步把「每首歌一次打开文件 + 解析」降到「一次 metadata」。
-        let mut results: Vec<Option<Audio>> = Vec::with_capacity(file_paths.len());
-        let mut to_read: Vec<PathBuf> = Vec::new();
-        let mut to_read_slots: Vec<usize> = Vec::new();
-        let mut reused_in_folder = 0_usize;
-        for (index, path) in file_paths.iter().enumerate() {
-            let key = path.to_string_lossy().to_string();
-            let reused = reusable
-                .as_ref()
-                .and_then(|records| records.get(&key))
-                .and_then(|record| {
-                    let metadata = fs::metadata(path).ok()?;
-                    let modified = metadata
-                        .modified()
-                        .unwrap_or(UNIX_EPOCH)
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or(Duration::ZERO)
-                        .as_secs();
-                    reusable_audio_from_record(record, modified, metadata.len())
-                });
-            match reused {
-                Some(audio) => {
-                    reused_in_folder += 1;
-                    results.push(Some(audio));
-                }
-                None => {
-                    results.push(None);
-                    to_read_slots.push(results.len() - 1);
-                    to_read.push(path.clone());
-                }
-            }
-            // 串行预检阶段同样要持续推送状态：Dart 侧的取消检查挂在 stream 的每个事件上
-            // （smb_client.dart 的 await for），只在读标签阶段发事件会让慢速 / 无响应 SMB
-            // 上的取消长期得不到响应。触发按已检查数，保证小文件夹末尾至少也有一次。
-            // 全量建库没有旧索引、这一圈不发网络请求，保持原行为不变。
-            if reusable.is_some() && should_emit_index_progress(index + 1, file_paths.len()) {
-                let _ = sink.add(reuse_scan_progress_state(
-                    scanned_before,
-                    reused_in_folder,
-                    total,
-                    unreadable_total,
-                ));
-            }
-        }
-
-        let read_results = read_audio_paths_parallel(&to_read, |completed| {
-            // 复用的文件视为瞬间完成，进度继续按全库总数推进。
-            let completed = scanned_before + reused_in_folder as u64 + completed as u64;
+        let report_read = |completed: usize| {
+            let completed = scanned_before + completed as u64;
             if should_emit_index_progress(completed as usize, total as usize) {
                 let _ = sink.add(IndexActionState {
                     progress: if total == 0 {
@@ -2092,10 +2046,51 @@ fn build_index_from_folders(
                     unreadable_total,
                 });
             }
-        });
-        for (slot, audio) in to_read_slots.into_iter().zip(read_results) {
-            results[slot] = audio;
-        }
+        };
+        let mut reused_in_folder = 0_usize;
+        let results = if let Some(records) = &reusable {
+            let mut results = Vec::with_capacity(file_count);
+            let mut to_read = Vec::new();
+            let mut to_read_slots = Vec::new();
+            for (index, path) in file_paths.into_iter().enumerate() {
+                let key = path.to_string_lossy();
+                let reused = records.get(key.as_ref()).and_then(|record| {
+                    let metadata = fs::metadata(&path).ok()?;
+                    let modified = metadata
+                        .modified()
+                        .unwrap_or(UNIX_EPOCH)
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or(Duration::ZERO)
+                        .as_secs();
+                    reusable_audio_from_record(record, modified, metadata.len())
+                });
+                if reused.is_some() {
+                    reused_in_folder += 1;
+                } else {
+                    to_read_slots.push(index);
+                    to_read.push(path);
+                }
+                results.push(reused);
+                // SMB 预检也要分批发进度，Dart 侧收到事件才能检查取消。
+                if should_emit_index_progress(index + 1, file_count) {
+                    let _ = sink.add(reuse_scan_progress_state(
+                        scanned_before,
+                        reused_in_folder,
+                        total,
+                        unreadable_total,
+                    ));
+                }
+            }
+            let read_results = read_audio_paths_parallel(&to_read, |completed| {
+                report_read(reused_in_folder + completed);
+            });
+            for (slot, audio) in to_read_slots.into_iter().zip(read_results) {
+                results[slot] = audio;
+            }
+            results
+        } else {
+            read_audio_paths_parallel(&file_paths, report_read)
+        };
 
         let failed = results.iter().filter(|audio| audio.is_none()).count();
         if failed > 0 {
@@ -2108,19 +2103,19 @@ fn build_index_from_folders(
             );
         }
         let audios: Vec<Audio> = results.into_iter().flatten().collect();
-        scanned += file_paths.len() as u64;
+        scanned += file_count as u64;
         reused_total += reused_in_folder as u64;
-        reread_total += to_read.len() as u64;
+        reread_total += (file_count - reused_in_folder) as u64;
         let latest = audios.iter().map(|audio| audio.created).max().unwrap_or(0);
 
         if !audios.is_empty() {
-            let modified = fs::metadata(dir_path)?
+            let modified = fs::metadata(&dir_path)?
                 .modified()?
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or(Duration::ZERO)
                 .as_secs();
             audio_folders.push(AudioFolder {
-                path: dir_path.clone(),
+                path: dir_path,
                 modified,
                 latest,
                 audios,
