@@ -3254,19 +3254,6 @@ class _FontSelectorState extends State<_FontSelector> {
     super.dispose();
   }
 
-  List<InstalledFontRecord> get _filtered {
-    final q = _query.trim().toLowerCase();
-    if (q.isEmpty) return widget.installedFont;
-    return widget.installedFont
-        .where((font) => font.fullName.toLowerCase().contains(q))
-        .toList();
-  }
-
-  bool get _showDefault {
-    final q = _query.trim().toLowerCase();
-    return q.isEmpty || '默认字体'.contains(q);
-  }
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -3372,8 +3359,14 @@ class _FontSelectorState extends State<_FontSelector> {
   }
 
   Widget _fontList(ColorScheme scheme) {
-    final showDefault = _showDefault;
-    final itemCount = (showDefault ? 1 : 0) + _filtered.length;
+    final q = _query.trim().toLowerCase();
+    final showDefault = q.isEmpty || '默认字体'.contains(q);
+    final filtered = q.isEmpty
+        ? widget.installedFont
+        : widget.installedFont
+              .where((font) => font.fullName.toLowerCase().contains(q))
+              .toList();
+    final itemCount = (showDefault ? 1 : 0) + filtered.length;
     if (itemCount == 0) {
       return Center(
         child: Text(
@@ -3394,7 +3387,7 @@ class _FontSelectorState extends State<_FontSelector> {
           if (showDefault && i == 0) {
             return _defaultFontTile(scheme);
           }
-          return _fontTile(scheme, _filtered[showDefault ? i - 1 : i]);
+          return _fontTile(scheme, filtered[showDefault ? i - 1 : i]);
         },
       ),
     );
