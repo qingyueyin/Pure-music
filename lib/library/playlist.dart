@@ -37,18 +37,124 @@ String importedPlaylistFileNameKey(String value) {
   return p.basename(value.trim()).toLowerCase();
 }
 
-String? findImportedPlaylistLibraryPath({
-  required String rawPath,
-  required Iterable<String> libraryPaths,
-}) {
-  final fileNameKey = importedPlaylistFileNameKey(rawPath);
-  if (fileNameKey.isEmpty) return null;
-  for (final libraryPath in libraryPaths) {
-    if (importedPlaylistFileNameKey(libraryPath) == fileNameKey) {
-      return libraryPath;
+const _playlistImportBatchSize = 4096;
+const _playlistImportBatchCodeUnits = 256 * 1024;
+
+Iterable<Iterable<String>> _importBatches(List<String> paths) sync* {
+  var start = 0;
+  var length = 0;
+  for (var i = 0; i < paths.length; i++) {
+    final next = paths[i].length;
+    if (i > start &&
+        (i - start == _playlistImportBatchSize ||
+            length + next > _playlistImportBatchCodeUnits)) {
+      yield paths.getRange(start, i);
+      start = i;
+      length = 0;
+    }
+    length += next;
+  }
+  if (start < paths.length) yield paths.getRange(start, paths.length);
+}
+
+class _PlaylistPathMatch {
+  String? path;
+  bool ambiguous = false;
+  Map<String, _PlaylistPathMatch>? parents;
+
+  void consider(String candidate) {
+    if (path == null) {
+      path = candidate;
+    } else if (!ambiguous &&
+        _playlistPathKey(path!) != _playlistPathKey(candidate)) {
+      ambiguous = true;
     }
   }
-  return null;
+
+  _PlaylistPathMatch bestMatch(String raw) {
+    var match = this;
+    for (final parent in _importParents(raw)) {
+      final next = match.parents?[parent];
+      if (next == null || next.path == null) break;
+      match = next;
+    }
+    return match;
+  }
+}
+
+Iterable<String> _importParents(String path) {
+  final parts = _playlistPathKey(path).split('/');
+  return parts.reversed.skip(1);
+}
+
+Map<String, _PlaylistPathMatch> _matchImportedPaths(
+  Set<String> missing,
+  Iterable<String> libraryPaths,
+) {
+  final byName = <String, _PlaylistPathMatch>{};
+  for (final raw in missing) {
+    final name = importedPlaylistFileNameKey(raw);
+    if (name.isEmpty) continue;
+    var node = byName.putIfAbsent(name, _PlaylistPathMatch.new);
+    for (final parent in _importParents(raw)) {
+      final parents = node.parents ??= {};
+      node = parents.putIfAbsent(parent, _PlaylistPathMatch.new);
+    }
+  }
+  for (final path in libraryPaths) {
+    var node = byName[importedPlaylistFileNameKey(path)];
+    if (node == null) continue;
+    node.consider(path);
+    for (final parent in _importParents(path)) {
+      node = node?.parents?[parent];
+      if (node == null) break;
+      node.consider(path);
+    }
+  }
+  return byName;
+}
+
+List<String> resolveImportedPlaylistPaths({
+  required List<String> rawPaths,
+  required Iterable<String> libraryPaths,
+  bool Function(String)? pathExists,
+  void Function(int)? onAmbiguous,
+}) {
+  final resolved = <String>[];
+  var ambiguous = 0;
+  for (final batch in _importBatches(rawPaths)) {
+    final missing = <String>{
+      for (final raw in batch)
+        if (pathExists == null || !pathExists(raw)) raw,
+    };
+    if (pathExists == null) {
+      for (final path in libraryPaths) {
+        missing.remove(path);
+        if (missing.isEmpty) break;
+      }
+    }
+    if (missing.isEmpty) {
+      resolved.addAll(batch);
+      continue;
+    }
+    final matches = _matchImportedPaths(missing, libraryPaths);
+    for (final raw in batch) {
+      if (!missing.contains(raw)) {
+        resolved.add(raw);
+        continue;
+      }
+      final byName = matches[importedPlaylistFileNameKey(raw)];
+      if (byName == null || byName.path == null) continue;
+      final match = byName.ambiguous ? byName.bestMatch(raw) : byName;
+      if (match.ambiguous) {
+        ambiguous++;
+      } else {
+        resolved.add(match.path!);
+      }
+    }
+  }
+  if (ambiguous > 0) onAmbiguous?.call(ambiguous);
+  return resolved;
 }
 
 Future<void> readPlaylists() async {
@@ -250,7 +356,9 @@ int _upsertPlaylistRow(
   return playlistId;
 }
 
-Future<Playlist?> importPlaylistFromFile() async {
+Future<Playlist?> importPlaylistFromFile({
+  void Function(int)? onAmbiguous,
+}) async {
   final result = await FilePicker.platform.pickFiles(
     type: FileType.custom,
     allowedExtensions: ['m3u', 'm3u8', 'pls', 'txt'],
@@ -268,19 +376,12 @@ Future<Playlist?> importPlaylistFromFile() async {
     rawPaths = _parsePathList(content);
   }
 
-  final resolved = <String>[];
-  final collection = AudioLibrary.instance.audioCollection;
-  for (final raw in rawPaths) {
-    if (File(raw).existsSync()) {
-      resolved.add(raw);
-      continue;
-    }
-    final matchedPath = findImportedPlaylistLibraryPath(
-      rawPath: raw,
-      libraryPaths: collection.map((a) => a.path),
-    );
-    if (matchedPath != null) resolved.add(matchedPath);
-  }
+  final resolved = resolveImportedPlaylistPaths(
+    rawPaths: rawPaths,
+    libraryPaths: AudioLibrary.instance.audioCollection.map((a) => a.path),
+    pathExists: (raw) => File(raw).existsSync(),
+    onAmbiguous: onAmbiguous,
+  );
   if (resolved.isEmpty) return null;
   final basename = p.basenameWithoutExtension(file.path);
   return Playlist(basename, resolved);

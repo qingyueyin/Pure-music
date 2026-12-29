@@ -103,9 +103,15 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
     if (_isImportingPlaylist) return;
     setState(() => _isImportingPlaylist = true);
     try {
-      final pl = await importPlaylistFromFile();
-      if (pl == null) return;
+      var ambiguous = 0;
+      final pl = await importPlaylistFromFile(
+        onAmbiguous: (count) => ambiguous = count,
+      );
       if (!mounted) return;
+      if (pl == null) {
+        if (ambiguous > 0) showTextOnSnackBar(_ambiguousMessage(ambiguous));
+        return;
+      }
       if (hasEquivalentPlaylistName(
         existingNames: playlists.map((p) => p.name),
         targetName: pl.name,
@@ -125,7 +131,7 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
         return;
       }
       if (!mounted) return;
-      showTextOnSnackBar('已导入歌单', variant: ToastVariant.success);
+      _showImportSuccess(ambiguous);
     } catch (err) {
       if (!mounted) return;
       showTextOnSnackBar('导入歌单失败', variant: ToastVariant.error);
@@ -134,6 +140,15 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
         setState(() => _isImportingPlaylist = false);
       }
     }
+  }
+
+  String _ambiguousMessage(int count) => '有 $count 首同名歌曲无法区分，已跳过';
+
+  void _showImportSuccess(int ambiguous) {
+    showTextOnSnackBar(
+      ambiguous == 0 ? '已导入歌单' : '已导入歌单，${_ambiguousMessage(ambiguous)}',
+      variant: ToastVariant.success,
+    );
   }
 
   Future<void> importFolderAsPlaylist() async {
@@ -166,12 +181,19 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
       showTextOnSnackBar('文件夹中没有找到音乐文件');
       return;
     }
-    final resolved = _resolveImportedFolderTracks(audioFiles);
+    var ambiguous = 0;
+    final resolved = resolveImportedPlaylistPaths(
+      rawPaths: audioFiles,
+      libraryPaths: AudioLibrary.instance.audioCollection.map((a) => a.path),
+      onAmbiguous: (count) => ambiguous = count,
+    );
     if (resolved.isEmpty) {
-      showTextOnSnackBar('文件夹中的音乐不在曲库中');
+      showTextOnSnackBar(
+        ambiguous > 0 ? _ambiguousMessage(ambiguous) : '文件夹中的音乐不在曲库中',
+      );
       return;
     }
-    await _saveImportedFolderPlaylist(folderPath, resolved);
+    await _saveImportedFolderPlaylist(folderPath, resolved, ambiguous);
   }
 
   Future<List<String>> _collectFolderAudioFiles(Directory dir) async {
@@ -202,26 +224,10 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
     return audioFiles;
   }
 
-  List<String> _resolveImportedFolderTracks(List<String> audioFiles) {
-    final resolved = <String>[];
-    final collection = AudioLibrary.instance.audioCollection;
-    for (final raw in audioFiles) {
-      if (collection.any((a) => a.path == raw)) {
-        resolved.add(raw);
-        continue;
-      }
-      final matchedPath = findImportedPlaylistLibraryPath(
-        rawPath: raw,
-        libraryPaths: collection.map((a) => a.path),
-      );
-      if (matchedPath != null) resolved.add(matchedPath);
-    }
-    return resolved;
-  }
-
   Future<void> _saveImportedFolderPlaylist(
     String folderPath,
     List<String> resolved,
+    int ambiguous,
   ) async {
     final folderName = p.basename(folderPath);
     final pl = Playlist(folderName, resolved);
@@ -242,7 +248,7 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
       return;
     }
     if (!mounted) return;
-    showTextOnSnackBar('已导入歌单', variant: ToastVariant.success);
+    _showImportSuccess(ambiguous);
   }
 
   bool _isExportingPlaylist(Playlist playlist) {
