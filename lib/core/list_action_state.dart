@@ -34,9 +34,9 @@ bool canSwitchTab({
 bool canOpenAddToPlaylistMenu({
   required bool hasSelectedAudios,
   required bool isAdding,
-  required Iterable<int> addableCounts,
+  required Iterable<bool> canAddByPlaylist,
 }) =>
-    hasSelectedAudios && !isAdding && addableCounts.any((count) => count > 0);
+    hasSelectedAudios && !isAdding && canAddByPlaylist.contains(true);
 
 bool canOpenSingleAudioAddToPlaylistMenu({
   required bool hasAudio,

@@ -224,9 +224,12 @@ List<Audio> _uniqueAudiosByPath(Iterable<Audio> audios) {
   return map.values.toList();
 }
 
-int _addMissingAudiosToPlaylist(Playlist playlist, Iterable<Audio> audios) {
+int _addMissingAudiosToPlaylist(
+  Playlist playlist,
+  Iterable<Audio> uniqueAudios,
+) {
   var addedCount = 0;
-  for (final audio in _uniqueAudiosByPath(audios)) {
+  for (final audio in uniqueAudios) {
     if (!playlist.containsPath(audio.path)) {
       playlist.addPath(audio.path);
       addedCount++;
@@ -235,13 +238,13 @@ int _addMissingAudiosToPlaylist(Playlist playlist, Iterable<Audio> audios) {
   return addedCount;
 }
 
-int _addableAudioCount(Playlist playlist, Iterable<Audio> audios) {
-  var count = 0;
-  for (final audio in _uniqueAudiosByPath(audios)) {
-    if (!playlist.containsPath(audio.path)) count++;
-  }
-  return count;
-}
+List<bool> _canAddByPlaylist(
+  List<Playlist> targets,
+  List<Audio> uniqueAudios,
+) => List<bool>.generate(targets.length, (index) {
+  final playlist = targets[index];
+  return uniqueAudios.any((audio) => !playlist.containsPath(audio.path));
+}, growable: false);
 
 class AddAllToPlaylist extends StatefulWidget {
   const AddAllToPlaylist({
@@ -313,23 +316,24 @@ class _AddAllToPlaylistState extends State<AddAllToPlaylist> {
           widget.multiSelectController.selected,
         );
         final targetPlaylists = _targetPlaylists();
-        final addableCounts = targetPlaylists
-            .map((playlist) => _addableAudioCount(playlist, selectedAudios))
-            .toList(growable: false);
+        final canAddByPlaylist = _canAddByPlaylist(
+          targetPlaylists,
+          selectedAudios,
+        );
         return MenuAnchor(
           style: appMenuStyle,
           menuChildren: [
             for (var i = 0; i < targetPlaylists.length; i++)
               _playlistMenuItem(
                 targetPlaylists[i],
-                addableCounts[i],
+                canAddByPlaylist[i],
                 selectedAudios,
               ),
           ],
           builder: (context, controller, _) => _addMenuButton(
             controller,
             selectedAudios,
-            addableCounts,
+            canAddByPlaylist,
             widget.label,
           ),
         );
@@ -339,16 +343,16 @@ class _AddAllToPlaylistState extends State<AddAllToPlaylist> {
 
   Widget _playlistMenuItem(
     Playlist playlist,
-    int addableCount,
+    bool canAdd,
     List<Audio> selectedAudios,
   ) {
     final isAdding = identical(_addingPlaylist, playlist);
-    final allAlreadyAdded = selectedAudios.isNotEmpty && addableCount == 0;
+    final allAlreadyAdded = selectedAudios.isNotEmpty && !canAdd;
     return MenuItemButton(
       style: const ButtonStyle(
         padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 20)),
       ),
-      onPressed: _addingPlaylist == null && addableCount > 0
+      onPressed: _addingPlaylist == null && canAdd
           ? () => _addToPlaylist(playlist)
           : null,
       leadingIcon: isAdding
@@ -365,13 +369,13 @@ class _AddAllToPlaylistState extends State<AddAllToPlaylist> {
   Widget _addMenuButton(
     MenuController controller,
     List<Audio> selectedAudios,
-    List<int> addableCounts,
+    List<bool> canAddByPlaylist,
     String label,
   ) {
     final enabled = canOpenAddToPlaylistMenu(
       hasSelectedAudios: selectedAudios.isNotEmpty,
       isAdding: _addingPlaylist != null,
-      addableCounts: addableCounts,
+      canAddByPlaylist: canAddByPlaylist,
     );
     final isAdding = _addingPlaylist != null;
     return FilledButton.icon(
@@ -455,17 +459,19 @@ class _AddSelectedAudiosToPlaylistState<T>
         final selectedAudios = _uniqueAudiosByPath(
           widget.toAudios(widget.multiSelectController.selected),
         );
-        final addableCounts = playlists
-            .map((playlist) => _addableAudioCount(playlist, selectedAudios))
-            .toList(growable: false);
+        final canAddByPlaylist = _canAddByPlaylist(playlists, selectedAudios);
         return MenuAnchor(
           style: appMenuStyle,
           menuChildren: [
             for (var i = 0; i < playlists.length; i++)
-              _playlistMenuItem(playlists[i], addableCounts[i], selectedAudios),
+              _playlistMenuItem(
+                playlists[i],
+                canAddByPlaylist[i],
+                selectedAudios,
+              ),
           ],
           builder: (context, controller, _) =>
-              _addMenuButton(controller, selectedAudios, addableCounts),
+              _addMenuButton(controller, selectedAudios, canAddByPlaylist),
         );
       },
     );
@@ -473,16 +479,16 @@ class _AddSelectedAudiosToPlaylistState<T>
 
   Widget _playlistMenuItem(
     Playlist playlist,
-    int addableCount,
+    bool canAdd,
     List<Audio> selectedAudios,
   ) {
     final isAdding = identical(_addingPlaylist, playlist);
-    final allAlreadyAdded = selectedAudios.isNotEmpty && addableCount == 0;
+    final allAlreadyAdded = selectedAudios.isNotEmpty && !canAdd;
     return MenuItemButton(
       style: const ButtonStyle(
         padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 20)),
       ),
-      onPressed: _addingPlaylist == null && addableCount > 0
+      onPressed: _addingPlaylist == null && canAdd
           ? () => _addToPlaylist(playlist)
           : null,
       leadingIcon: isAdding
@@ -499,12 +505,12 @@ class _AddSelectedAudiosToPlaylistState<T>
   Widget _addMenuButton(
     MenuController controller,
     List<Audio> selectedAudios,
-    List<int> addableCounts,
+    List<bool> canAddByPlaylist,
   ) {
     final enabled = canOpenAddToPlaylistMenu(
       hasSelectedAudios: selectedAudios.isNotEmpty,
       isAdding: _addingPlaylist != null,
-      addableCounts: addableCounts,
+      canAddByPlaylist: canAddByPlaylist,
     );
     final isAdding = _addingPlaylist != null;
     return FilledButton.icon(
