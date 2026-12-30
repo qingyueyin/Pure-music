@@ -4,10 +4,10 @@ import 'package:pure_music/core/preference.dart';
 class PlaybackSessionSnapshot {
   factory PlaybackSessionSnapshot({
     required String lastAudioPath,
-    required List<String> lastPlaylistPaths,
+    required Iterable<String> lastPlaylistPaths,
     required int lastPlaylistIndex,
     required bool lastShuffleActive,
-    required List<String> lastOriginalPlaylistPaths,
+    required Iterable<String> lastOriginalPlaylistPaths,
     required double lastPositionSeconds,
   }) => PlaybackSessionSnapshot._(
     lastAudioPath: lastAudioPath,
@@ -41,12 +41,10 @@ class PlaybackSessionSnapshot {
   ) {
     return PlaybackSessionSnapshot(
       lastAudioPath: preference.lastAudioPath,
-      lastPlaylistPaths: List.unmodifiable(preference.lastPlaylistPaths),
+      lastPlaylistPaths: preference.lastPlaylistPaths,
       lastPlaylistIndex: preference.lastPlaylistIndex,
       lastShuffleActive: preference.lastShuffleActive,
-      lastOriginalPlaylistPaths: List.unmodifiable(
-        preference.lastOriginalPlaylistPaths,
-      ),
+      lastOriginalPlaylistPaths: preference.lastOriginalPlaylistPaths,
       lastPositionSeconds: preference.lastPositionSeconds,
     );
   }
@@ -68,14 +66,11 @@ class PlaybackSessionSnapshot {
   }) {
     return PlaybackSessionSnapshot(
       lastAudioPath: lastAudioPath ?? this.lastAudioPath,
-      lastPlaylistPaths: List.unmodifiable(
-        lastPlaylistPaths ?? this.lastPlaylistPaths,
-      ),
+      lastPlaylistPaths: lastPlaylistPaths ?? this.lastPlaylistPaths,
       lastPlaylistIndex: lastPlaylistIndex ?? this.lastPlaylistIndex,
       lastShuffleActive: lastShuffleActive ?? this.lastShuffleActive,
-      lastOriginalPlaylistPaths: List.unmodifiable(
-        lastOriginalPlaylistPaths ?? this.lastOriginalPlaylistPaths,
-      ),
+      lastOriginalPlaylistPaths:
+          lastOriginalPlaylistPaths ?? this.lastOriginalPlaylistPaths,
       lastPositionSeconds: lastPositionSeconds ?? this.lastPositionSeconds,
     );
   }

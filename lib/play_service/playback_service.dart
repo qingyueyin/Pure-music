@@ -293,14 +293,25 @@ class PlaybackService extends ChangeNotifier {
 
   void _bindPlayerState() {
     _playerStateStreamSub = playerStateStream.listen((event) {
+      if (_closed) return;
+      if (!_player.hasAudioSource) {
+        if (event != PlayerState.stopped) return;
+      } else if (event == PlayerState.stopped &&
+          _player.playerState != PlayerState.stopped) {
+        return;
+      }
       var shouldAutoAdvance = false;
       if (event == PlayerState.completed) {
+        // 完成事件异步送达时，手动切歌可能已经换了音源。
+        if (_player.playerState != PlayerState.stopped) return;
+        final revision = _smtcDisplayRevision;
         _updateSmtcPosition();
         shouldAutoAdvance = shouldAutoAdvanceOnCompleted(
           smartHandled: _smartTransitions.handlePlayerCompleted(),
           transitionHandled: _player.consumeTransitionHandledCompletion(),
           currentState: _player.playerState,
         );
+        if (revision != _smtcDisplayRevision) return;
       }
       _playerState.value = event;
       _syncPlaybackWatchdog();
@@ -741,7 +752,8 @@ class PlaybackService extends ChangeNotifier {
   late final _playlist = ValueNotifier<List<Audio>>(const []);
   ValueNotifier<List<Audio>> get playlistNotifier => _playlist;
   ValueNotifier<List<Audio>> get playlist => _playlist;
-  List<Audio> _playlistBackup = const [];
+  // 随机播放时，按原顺序记录每一项在当前队列中的位置，允许同一首歌多次入队。
+  List<int> _originalOrder = const [];
 
   late final _playMode = ValueNotifier(_pref.playMode);
   ValueNotifier<PlayMode> get playMode => _playMode;
@@ -1395,17 +1407,28 @@ class PlaybackService extends ChangeNotifier {
   bool get nowPlayingChangedRecently =>
       nowPlayingChangeAge.inMilliseconds < 220;
 
-  List<Audio> _setPlaylist(Iterable<Audio> value) {
-    _synchronizeGaplessTransition();
+  List<Audio> _setPlaylist(Iterable<Audio> value, int? index) {
     final snapshot = List<Audio>.unmodifiable(value);
-    _playlist.value = snapshot;
+    _playlistIndex = index;
     _playlistRevision++;
-    _invalidateGaplessPreparation();
+    _pendingGaplessTransition = null;
+    _playlist.value = snapshot;
     return snapshot;
   }
 
-  void _setPlaylistBackup(Iterable<Audio> value) {
-    _playlistBackup = List<Audio>.unmodifiable(value);
+  List<Audio> _shufflePlaylist(List<Audio> items, {int? firstIndex}) {
+    final order = List<int>.generate(items.length, (i) => i)..shuffle();
+    if (firstIndex != null) {
+      final first = order.indexOf(0);
+      order[first] = order[firstIndex];
+      order[firstIndex] = 0;
+    }
+    final shuffled = List<Audio>.of(items, growable: false);
+    for (var i = 0; i < order.length; i++) {
+      shuffled[order[i]] = items[i];
+    }
+    _originalOrder = order;
+    return shuffled;
   }
 
   bool _invalidateGaplessPreparation() {
@@ -1428,7 +1451,9 @@ class PlaybackService extends ChangeNotifier {
   int? _automaticNextIndex() {
     final currentIndex = _playlistIndex;
     final items = _playlist.value;
-    if (currentIndex == null || items.isEmpty) return null;
+    if (currentIndex == null || nowPlaying == null || items.isEmpty) {
+      return null;
+    }
     return switch (playMode.value) {
       PlayMode.forward || PlayMode.loop => (currentIndex + 1) % items.length,
       PlayMode.singleLoop => currentIndex,
@@ -1549,7 +1574,6 @@ class PlaybackService extends ChangeNotifier {
       reason: 'smart',
       origin: origin,
       audioIndex: commit.target.incomingIndex,
-      playlist: _playlist.value,
       audio: commit.target.incoming,
       replayGainDb: commit.transition.replayGainDb,
       alreadyPlaying: true,
@@ -1757,7 +1781,6 @@ class PlaybackService extends ChangeNotifier {
       reason: 'gapless',
       origin: origin,
       audioIndex: pending.targetIndex,
-      playlist: items,
       audio: pending.audio,
       replayGainDb: _player.replayGainDb,
       alreadyPlaying: true,
@@ -1782,7 +1805,6 @@ class PlaybackService extends ChangeNotifier {
     required String reason,
     required SongOrigin? origin,
     required int audioIndex,
-    required List<Audio> playlist,
     required Audio audio,
     double? replayGainDb,
     bool alreadyPlaying = false,
@@ -1804,8 +1826,11 @@ class PlaybackService extends ChangeNotifier {
     final token = _songChangeTasks.begin();
     _cancelSongChangeTasks();
     ThemeProvider.instance.cancelPendingAudioTheme();
+    final sameSongAtNewIndex =
+        _playlistIndex != audioIndex && identical(nowPlaying, audio);
     _playlistIndex = audioIndex;
     _publishSongChange(audio, state, reason);
+    if (sameSongAtNewIndex) _nowPlaying.refresh();
     _schedulePositionSyncBurst(token: token, path: audio.path);
     notifyListeners();
     if (alreadyPlaying) {
@@ -1816,12 +1841,7 @@ class PlaybackService extends ChangeNotifier {
     } else {
       _loadCurrentReplayGain(audio);
     }
-    _schedulePostSongChangeTasks(
-      token: token,
-      audio: audio,
-      audioIndex: audioIndex,
-      playlist: playlist,
-    );
+    _schedulePostSongChangeTasks(token, audio);
     if (rebuildTransitionPreparation) {
       _scheduleGaplessPreparation();
     }
@@ -1879,7 +1899,6 @@ class PlaybackService extends ChangeNotifier {
         reason: reason,
         origin: origin,
         audioIndex: audioIndex,
-        playlist: playlist,
         audio: audio,
       );
       return true;
@@ -1891,6 +1910,7 @@ class PlaybackService extends ChangeNotifier {
         stackTrace: trace,
       );
       if (reportFailure) {
+        _playlistIndex = audioIndex;
         _reportPlaybackLoadFailure('播放失败，$logHint');
       }
       return false;
@@ -1936,11 +1956,7 @@ class PlaybackService extends ChangeNotifier {
   }
 
   void _reportPlaybackLoadFailure(String message) {
-    _playerState.value = PlayerState.stopped;
-    _syncSmtcPositionTimer();
-    _notifyPositionSync();
-    unawaited(_smtc.updateState(SMTCState.paused));
-    notifyListeners();
+    _clearCurrentPlaybackAfterQueueChange();
     showTextOnSnackBar(message, variant: ToastVariant.error);
   }
 
@@ -2052,18 +2068,12 @@ class PlaybackService extends ChangeNotifier {
     }
   }
 
-  void _schedulePostSongChangeTasks({
-    required int token,
-    required Audio audio,
-    required int audioIndex,
-    required List<Audio> playlist,
-  }) {
+  void _schedulePostSongChangeTasks(int token, Audio audio) {
     _songChangeTasks.schedule(
       token: token,
       onMetadata: () => _onSongChangeMetadata(token, audio),
-      onPrefetch: () =>
-          _onSongChangePrefetch(token, audio, audioIndex, playlist),
-      onCoverBytes: () => _onSongChangeCoverBytes(token, audioIndex, playlist),
+      onPrefetch: () => _onSongChangePrefetch(token, audio),
+      onCoverBytes: () => _onSongChangeCoverBytes(token, audio),
       onPersist: () => _onSongChangePersist(token, audio),
       onCleanup: () => _onSongChangeCleanup(token, audio),
     );
@@ -2081,14 +2091,12 @@ class PlaybackService extends ChangeNotifier {
     });
   }
 
-  void _onSongChangePrefetch(
-    int token,
-    Audio audio,
-    int audioIndex,
-    List<Audio> playlist,
-  ) {
+  void _onSongChangePrefetch(int token, Audio audio) {
     if (!_isCurrentSongChangeTask(token, audio)) return;
     ThemeProvider.instance.applyThemeFromAudio(audio);
+    final audioIndex = _playlistIndex;
+    if (audioIndex == null) return;
+    final playlist = _playlist.value;
     if (audioIndex + 1 < playlist.length) {
       final next = playlist[audioIndex + 1];
       // 48×48 解码结果与 loadSmallCoverBytes 共用同一物理尺寸 key。
@@ -2102,13 +2110,11 @@ class PlaybackService extends ChangeNotifier {
   }
 
   /// 预热下一曲的封面字节本体，排到封面过渡结束后，避免和过渡帧抢主线程。
-  void _onSongChangeCoverBytes(
-    int token,
-    int audioIndex,
-    List<Audio> playlist,
-  ) {
-    if (!_songChangeTasks.isCurrent(token)) return;
-    if (audioIndex + 1 >= playlist.length) return;
+  void _onSongChangeCoverBytes(int token, Audio audio) {
+    if (!_isCurrentSongChangeTask(token, audio)) return;
+    final audioIndex = _playlistIndex;
+    final playlist = _playlist.value;
+    if (audioIndex == null || audioIndex + 1 >= playlist.length) return;
     final next = playlist[audioIndex + 1];
     unawaited(
       next.loadSmallCoverBytes().then((bytes) {
@@ -2123,13 +2129,7 @@ class PlaybackService extends ChangeNotifier {
 
   void _onSongChangePersist(int token, Audio audio) {
     if (!_isCurrentSongChangeTask(token, audio)) return;
-    final currentIndex = _playlistIndex;
-    if (currentIndex == null || _playlist.value.isEmpty) return;
-    _persistLastSession(
-      playlist: _playlist.value,
-      playlistIndex: currentIndex,
-      nowPlaying: audio,
-    );
+    unawaited(_persistCurrentSession());
   }
 
   void _onSongChangeCleanup(int token, Audio audio) {
@@ -2159,7 +2159,7 @@ class PlaybackService extends ChangeNotifier {
     if (newIndex < 0 || newIndex >= _playlist.value.length) return;
     _synchronizeGaplessTransition();
     _playlistIndex = newIndex;
-    _persistCurrentSession();
+    unawaited(_persistCurrentSession());
     _rebuildGaplessPreparation();
   }
 
@@ -2172,7 +2172,7 @@ class PlaybackService extends ChangeNotifier {
   })
   filterHiddenQueue({
     required List<Audio> playlist,
-    required List<Audio> backup,
+    List<Audio> backup = const [],
     required int? currentIndex,
     required Set<String> hiddenPaths,
   }) {
@@ -2194,15 +2194,15 @@ class PlaybackService extends ChangeNotifier {
     final currentRemoved =
         currentIndexInRange != null &&
         hiddenPaths.contains(playlist[currentIndexInRange].path);
-    final removedBefore = currentIndexInRange == null
-        ? 0
-        : playlist
-              .take(currentIndexInRange)
-              .where((audio) => hiddenPaths.contains(audio.path))
-              .length;
-    final kept = playlist
-        .where((audio) => !hiddenPaths.contains(audio.path))
-        .toList(growable: false);
+    final kept = <Audio>[];
+    var removedBefore = 0;
+    for (var i = 0; i < playlist.length; i++) {
+      if (!hiddenPaths.contains(playlist[i].path)) {
+        kept.add(playlist[i]);
+      } else if (currentIndexInRange != null && i < currentIndexInRange) {
+        removedBefore++;
+      }
+    }
     final adjustedIndex = kept.isEmpty || currentIndexInRange == null
         ? null
         : (currentIndexInRange - removedBefore)
@@ -2226,40 +2226,48 @@ class PlaybackService extends ChangeNotifier {
   void removeHiddenFromQueue(Iterable<String> paths) {
     final hiddenPaths = Set<String>.of(paths);
     if (hiddenPaths.isEmpty || _playlist.value.isEmpty) return;
+    final items = _playlist.value;
+    if (!items.any((audio) => hiddenPaths.contains(audio.path))) return;
     _synchronizeGaplessTransition();
     final result = filterHiddenQueue(
-      playlist: _playlist.value,
-      backup: _playlistBackup,
+      playlist: items,
       currentIndex: _playlistIndex,
       hiddenPaths: hiddenPaths,
     );
-    _setPlaylist(result.playlist);
-    _playlistBackup = result.backup;
-    _finishQueueRemoval(
-      result.currentIndex,
-      currentRemoved: result.currentRemoved,
-    );
+    if (shuffle.value) {
+      final keptIndex = Int32List(items.length);
+      var next = 0;
+      for (var i = 0; i < items.length; i++) {
+        keptIndex[i] = hiddenPaths.contains(items[i].path) ? -1 : next++;
+      }
+      _originalOrder = [
+        for (final i in _originalOrder)
+          if (keptIndex[i] >= 0) keptIndex[i],
+      ];
+    }
+    _setPlaylist(result.playlist, result.currentIndex);
+    _finishQueueRemoval(currentRemoved: result.currentRemoved);
   }
 
-  void _finishQueueRemoval(int? nextIndex, {required bool currentRemoved}) {
-    // 只有正在播放时才接续播放。加载失败也要释放已移除的曲目。
+  void _finishQueueRemoval({required bool currentRemoved}) {
+    final nextIndex = _playlistIndex;
+    // 暂停和恢复的状态通知可能还在路上。
     if (currentRemoved &&
         nextIndex != null &&
-        playerState == PlayerState.playing) {
-      final started = _loadAndPlay(
+        _player.playerState == PlayerState.playing) {
+      _loadAndPlay(
         nextIndex,
         _playlist.value,
         reason: 'user.play',
         origin: _captureOrigin(),
       );
-      if (started) return;
+      return;
     }
-    _playlistIndex = nextIndex;
     if (currentRemoved || _playlist.value.isEmpty) {
       _clearCurrentPlaybackAfterQueueChange();
       return;
     }
-    _persistCurrentSession();
+    unawaited(_persistCurrentSession());
     _rebuildGaplessPreparation();
   }
 
@@ -2267,12 +2275,15 @@ class PlaybackService extends ChangeNotifier {
     _synchronizeGaplessTransition();
     _songChangeTasks.begin();
     _cancelSongChangeTasks();
+    _cancelPositionSyncBurst();
+    _gaplessPrepTimer?.cancel();
+    _gaplessPrepTimer = null;
     ThemeProvider.instance.cancelPendingAudioTheme();
     _player.freeFStream();
     _nowPlaying.value = null;
     _playerState.value = PlayerState.stopped;
     PlayService.existingDesktopLyricService?.sendPlayerStateMessage(false);
-    _clearPersistedLastSession();
+    unawaited(_sessionStore.clear());
     unawaited(_clearSmtcDisplay());
     _notifyPositionSync();
     notifyListeners();
@@ -2289,28 +2300,28 @@ class PlaybackService extends ChangeNotifier {
     );
     if (oldIndex < 0 || oldIndex >= _playlist.value.length) return;
     if (newIndex < 0 || newIndex >= _playlist.value.length) return;
+    if (oldIndex == newIndex) return;
     _synchronizeGaplessTransition();
+
+    int movedIndex(int index) {
+      if (index == oldIndex) return newIndex;
+      if (oldIndex < index && newIndex >= index) return index - 1;
+      if (oldIndex > index && newIndex <= index) return index + 1;
+      return index;
+    }
 
     final currentList = List<Audio>.from(_playlist.value);
     final item = currentList.removeAt(oldIndex);
     currentList.insert(newIndex, item);
-    _setPlaylist(currentList);
-    if (!shuffle.value) {
-      _setPlaylistBackup(currentList);
+    for (var i = 0; i < _originalOrder.length; i++) {
+      _originalOrder[i] = movedIndex(_originalOrder[i]);
     }
-
     final currentIndex = _playlistIndex;
-    if (currentIndex != null) {
-      if (currentIndex == oldIndex) {
-        _playlistIndex = newIndex;
-      } else if (oldIndex < currentIndex && newIndex >= currentIndex) {
-        _playlistIndex = currentIndex - 1;
-      } else if (oldIndex > currentIndex && newIndex <= currentIndex) {
-        _playlistIndex = currentIndex + 1;
-      }
-    }
-
-    _persistCurrentSession();
+    _setPlaylist(
+      currentList,
+      currentIndex == null ? null : movedIndex(currentIndex),
+    );
+    unawaited(_persistCurrentSession());
     _rebuildGaplessPreparation();
   }
 
@@ -2327,24 +2338,12 @@ class PlaybackService extends ChangeNotifier {
     if (audioIndex < 0 || audioIndex >= playlist.length) return;
     _synchronizeGaplessTransition();
     final origin = _captureOrigin();
-    if (shuffle.value) {
-      final shuffled = List<Audio>.from(playlist);
-      final willPlay = shuffled.removeAt(audioIndex);
-      shuffled.shuffle();
-      shuffled.insert(0, willPlay);
-      _setPlaylistBackup(playlist);
-      final activePlaylist = _setPlaylist(shuffled);
-      _loadAndPlay(0, activePlaylist, reason: 'user.play', origin: origin);
-    } else {
-      _setPlaylistBackup(playlist);
-      final activePlaylist = _setPlaylist(playlist);
-      _loadAndPlay(
-        audioIndex,
-        activePlaylist,
-        reason: 'user.play',
-        origin: origin,
-      );
-    }
+    final index = shuffle.value ? 0 : audioIndex;
+    final items = shuffle.value
+        ? _shufflePlaylist(playlist, firstIndex: audioIndex)
+        : playlist;
+    final activePlaylist = _setPlaylist(items, index);
+    _loadAndPlay(index, activePlaylist, reason: 'user.play', origin: origin);
   }
 
   void shuffleAndPlay(List<Audio> audios) {
@@ -2358,15 +2357,10 @@ class PlaybackService extends ChangeNotifier {
     );
     if (audios.isEmpty) return;
     _synchronizeGaplessTransition();
-    final shuffled = List<Audio>.from(audios);
-    shuffled.shuffle();
-    final activePlaylist = _setPlaylist(shuffled);
-    _setPlaylistBackup(audios);
-
-    setPlayMode(PlayMode.forward);
-    shuffle.value = true;
-
     final origin = _captureOrigin();
+    final activePlaylist = _setPlaylist(_shufflePlaylist(audios), 0);
+    shuffle.value = true;
+    setPlayMode(PlayMode.forward);
     _loadAndPlay(0, activePlaylist, reason: 'user.play', origin: origin);
   }
 
@@ -2374,28 +2368,22 @@ class PlaybackService extends ChangeNotifier {
   void addToNext(Audio audio) {
     log.playback.debug('legacy', '[action] addToNext');
     AudioEchoLogRecorder.instance.mark('addToNext');
-    if (_playlistIndex == null) return;
+    if (nowPlaying == null) return;
     _synchronizeGaplessTransition();
-    final nextList = [..._playlist.value]..insert(_playlistIndex! + 1, audio);
-    _setPlaylist(nextList);
+    final current = _playlistIndex;
+    if (current == null || current < 0 || current >= _playlist.value.length) {
+      return;
+    }
+    final nextList = [..._playlist.value]..insert(current + 1, audio);
     if (shuffle.value) {
-      final backup = List<Audio>.from(_playlistBackup);
-      final current = nowPlaying;
-      final insertIndex = current == null
-          ? backup.length
-          : backup.indexWhere((item) => item.path == current.path) + 1;
-      backup.insert(insertIndex <= 0 ? backup.length : insertIndex, audio);
-      _setPlaylistBackup(backup);
-    } else {
-      _setPlaylistBackup(_playlist.value);
+      final original = _originalOrder.indexOf(current);
+      for (var i = 0; i < _originalOrder.length; i++) {
+        if (_originalOrder[i] > current) _originalOrder[i]++;
+      }
+      _originalOrder.insert(original + 1, current + 1);
     }
-    if (nowPlaying != null) {
-      _persistLastSession(
-        playlist: _playlist.value,
-        playlistIndex: _playlistIndex!,
-        nowPlaying: nowPlaying!,
-      );
-    }
+    _setPlaylist(nextList, current);
+    unawaited(_persistCurrentSession());
     _rebuildGaplessPreparation();
   }
 
@@ -2403,25 +2391,10 @@ class PlaybackService extends ChangeNotifier {
   void clearQueue() {
     log.playback.debug('legacy', '[action] clearQueue');
     AudioEchoLogRecorder.instance.mark('clearQueue');
-    _setPlaylist([]);
-    _playlistBackup = const [];
-    _playlistIndex = null;
+    _synchronizeGaplessTransition();
+    _originalOrder = const [];
+    _setPlaylist(const [], null);
     _clearCurrentPlaybackAfterQueueChange();
-  }
-
-  void _syncBackupAfterQueueRemove(Audio removedAudio) {
-    if (shuffle.value) {
-      final backup = List<Audio>.from(_playlistBackup);
-      final backupIndex = backup.indexWhere(
-        (audio) => audio.path == removedAudio.path,
-      );
-      if (backupIndex >= 0) {
-        backup.removeAt(backupIndex);
-      }
-      _setPlaylistBackup(backup);
-      return;
-    }
-    _setPlaylistBackup(_playlist.value);
   }
 
   /// 只移除指定位置的曲目，同一首歌在队列中的其他位置不受影响。
@@ -2433,96 +2406,71 @@ class PlaybackService extends ChangeNotifier {
     );
     if (index < 0 || index >= _playlist.value.length) return;
     _synchronizeGaplessTransition();
-    final removedAudio = _playlist.value[index];
     final current = _playlistIndex;
-    final remaining = _setPlaylist([..._playlist.value]..removeAt(index));
-    _syncBackupAfterQueueRemove(removedAudio);
+    final remaining = [..._playlist.value]..removeAt(index);
+    if (shuffle.value) {
+      _originalOrder.remove(index);
+      for (var i = 0; i < _originalOrder.length; i++) {
+        if (_originalOrder[i] > index) _originalOrder[i]--;
+      }
+    }
     // 移除当前曲时接续原位置的下一首，移除末曲时回到剩余的最后一首。
     int? nextIndex;
     if (current != null && remaining.isNotEmpty) {
       final shifted = index < current ? current - 1 : current;
       nextIndex = shifted.clamp(0, remaining.length - 1);
     }
-    _finishQueueRemoval(nextIndex, currentRemoved: current == index);
+    _setPlaylist(remaining, nextIndex);
+    _finishQueueRemoval(currentRemoved: current == index);
   }
 
   void useShuffle(bool flag) {
     if (flag == shuffle.value) return;
     if (nowPlaying == null) {
       if (!flag) {
+        _originalOrder = const [];
         shuffle.value = false;
-        _setPlaylistBackup(const []);
       }
       return;
     }
     _synchronizeGaplessTransition();
+    final current = _playlistIndex;
+    if (current == null) return;
     log.playback.debug('legacy', '[action] useShuffle=$flag');
     AudioEchoLogRecorder.instance.mark('useShuffle', extra: {'flag': flag});
 
+    final items = _playlist.value;
     if (flag) {
-      final shuffled = [..._playlist.value]
-        ..remove(nowPlaying!)
-        ..shuffle()
-        ..insert(0, nowPlaying!);
-      _setPlaylist(shuffled);
-      _playlistIndex = 0;
+      _setPlaylist(_shufflePlaylist(items, firstIndex: current), 0);
       shuffle.value = true;
       setPlayMode(PlayMode.forward);
     } else {
-      _setPlaylist(_playlistBackup);
-      _playlistIndex = _playlist.value.indexOf(nowPlaying!);
+      final order = _originalOrder;
+      _originalOrder = const [];
+      _setPlaylist(order.map((i) => items[i]), order.indexOf(current));
       shuffle.value = false;
+      _rebuildGaplessPreparation();
     }
-
-    if (_playlistIndex != null) {
-      _persistLastSession(
-        playlist: _playlist.value,
-        playlistIndex: _playlistIndex!,
-        nowPlaying: nowPlaying!,
-      );
-    }
-    _rebuildGaplessPreparation();
+    unawaited(_persistCurrentSession());
   }
 
-  void _persistLastSession({
-    required List<Audio> playlist,
-    required int playlistIndex,
-    required Audio nowPlaying,
-  }) {
-    unawaited(
-      _sessionStore.save(
-        PlaybackSessionSnapshot(
-          lastAudioPath: nowPlaying.path,
-          lastPlaylistPaths: playlist.map((e) => e.path).toList(),
-          lastPlaylistIndex: playlistIndex,
-          lastShuffleActive: shuffle.value,
-          lastOriginalPlaylistPaths: shuffle.value
-              ? _playlistBackup.map((e) => e.path).toList()
-              : const [],
-          lastPositionSeconds: _rememberedPositionSeconds(),
-        ),
+  Future<bool> _persistCurrentSession() {
+    final items = _playlist.value;
+    final current = _playlistIndex;
+    final audio = nowPlaying;
+    if (current == null || audio == null || items.isEmpty) {
+      return _sessionStore.clear();
+    }
+    return _sessionStore.save(
+      PlaybackSessionSnapshot(
+        lastAudioPath: audio.path,
+        lastPlaylistPaths: items.map((item) => item.path),
+        lastPlaylistIndex: current,
+        lastShuffleActive: shuffle.value,
+        lastOriginalPlaylistPaths: _originalOrder.map((i) => items[i].path),
+        lastPositionSeconds: _rememberedPositionSeconds(),
       ),
     );
-  }
-
-  void _persistCurrentSession() {
-    final currentIndex = _playlistIndex;
-    final currentAudio = nowPlaying;
-    if (currentIndex == null ||
-        currentAudio == null ||
-        _playlist.value.isEmpty) {
-      _clearPersistedLastSession();
-      return;
-    }
-    _persistLastSession(
-      playlist: _playlist.value,
-      playlistIndex: currentIndex.clamp(0, _playlist.value.length - 1),
-      nowPlaying: currentAudio,
-    );
-  }
-
-  void _clearPersistedLastSession() {
-    unawaited(_sessionStore.clear());
   }
 
   double _rememberedPositionSeconds() {
@@ -2535,51 +2483,25 @@ class PlaybackService extends ChangeNotifier {
 
   Future<void> persistPlaybackPositionForExit() async {
     if (_closed) return;
-    if (!AppSettings.instance.rememberPlaybackPosition) {
-      if (_sessionStore.snapshot.lastPositionSeconds != 0.0) {
-        await _sessionStore.save(
-          _sessionStore.snapshot.copyWith(lastPositionSeconds: 0.0),
-        );
-      }
-      log.playback.info(
-        'legacy',
-        '[persist] rememberPlaybackPosition disabled, cleared position',
-      );
-      await AppPreference.instance.clearPlaybackPositionCheckpoint();
-      return;
-    }
-    final currentAudio = nowPlaying;
-    if (currentAudio == null || _playlist.value.isEmpty) {
+    // 切歌后的延迟保存可能还没执行，退出时以实时队列为准。
+    if (_playlistRevision != 0) {
+      await _persistCurrentSession();
+    } else if (_pref.lastPositionSeconds != 0.0) {
       await _sessionStore.save(
         _sessionStore.snapshot.copyWith(lastPositionSeconds: 0.0),
       );
-      log.playback.info(
-        'legacy',
-        '[persist] no audio playing, cleared position',
-      );
-      await AppPreference.instance.clearPlaybackPositionCheckpoint();
-      return;
     }
-    final remembered = _rememberedPositionSeconds();
-    await _sessionStore.save(
-      _sessionStore.snapshot.copyWith(lastPositionSeconds: remembered),
-    );
     await AppPreference.instance.clearPlaybackPositionCheckpoint();
-    log.playback.info(
-      'legacy',
-      '[persist] saved position: $remembered (from pos=$position, len=$length)',
-    );
   }
 
   Future<void> _restoreLastSession() async {
-    if (_closed) return;
-    var session = _sessionStore.snapshot;
-    var lastPath = session.lastAudioPath;
-    if (lastPath.isEmpty) return;
+    if (_closed || _playlistRevision != 0 || _pref.lastAudioPath.isEmpty) {
+      return;
+    }
     if (!await _waitForLibraryAudios()) return;
-    if (_closed) return;
-    session = _sessionStore.snapshot;
-    lastPath = session.lastAudioPath;
+    if (_closed || _playlistRevision != 0) return;
+    final session = _sessionStore.snapshot;
+    final lastPath = session.lastAudioPath;
     if (lastPath.isEmpty) return;
     final pathToAudio = <String, Audio>{
       for (final audio in AudioLibrary.instance.audioCollection)
@@ -2628,20 +2550,37 @@ class PlaybackService extends ChangeNotifier {
     return restoredPlaylist;
   }
 
+  List<int> _restoreOriginalOrder(
+    List<Audio> items,
+    List<String> originalPaths,
+    Map<String, Audio> pathToAudio,
+  ) {
+    // 旧存档只记录路径，按出现顺序逐个匹配重复项。
+    final first = <String, int>{};
+    final nextSame = Int32List(items.length);
+    for (var i = items.length - 1; i >= 0; i--) {
+      final path = items[i].path;
+      nextSame[i] = first[path] ?? -1;
+      first[path] = i;
+    }
+    final order = <int>[];
+    for (final path in originalPaths) {
+      if (!pathToAudio.containsKey(path)) continue;
+      final index = first[path];
+      if (index == null || index < 0) break;
+      order.add(index);
+      first[path] = nextSame[index];
+    }
+    if (order.length == items.length) return order;
+    return List<int>.generate(items.length, (i) => i);
+  }
+
   void _installRestoredSession(
     PlaybackSessionSnapshot session,
     List<Audio> restoredPlaylist,
     Map<String, Audio> pathToAudio,
     String lastPath,
   ) {
-    final restoredOriginalPlaylist = <Audio>[];
-    for (final p in session.lastOriginalPlaylistPaths) {
-      final a = pathToAudio[p];
-      if (a != null) {
-        restoredOriginalPlaylist.add(a);
-      }
-    }
-
     var restoredIndex = session.lastPlaylistIndex;
     // 同一路径可能入队多次，只有原位置失效时才按路径找回曲目。
     if (restoredIndex < 0 ||
@@ -2653,14 +2592,15 @@ class PlaybackService extends ChangeNotifier {
           : restoredIndex.clamp(0, restoredPlaylist.length - 1);
     }
 
-    _setPlaylist(restoredPlaylist);
-    _setPlaylistBackup(
-      restoredOriginalPlaylist.isNotEmpty
-          ? restoredOriginalPlaylist
-          : restoredPlaylist,
-    );
+    if (session.lastShuffleActive) {
+      _originalOrder = _restoreOriginalOrder(
+        restoredPlaylist,
+        session.lastOriginalPlaylistPaths,
+        pathToAudio,
+      );
+    }
+    _setPlaylist(restoredPlaylist, restoredIndex);
     shuffle.value = session.lastShuffleActive;
-    _playlistIndex = restoredIndex;
     _nowPlaying.value = restoredPlaylist[restoredIndex];
     final restored = restoredPlaylist[restoredIndex];
     logSongChanged(
@@ -2687,6 +2627,12 @@ class PlaybackService extends ChangeNotifier {
     String lastPath,
   ) async {
     if (_closed) return;
+    final revision = _smtcDisplayRevision;
+    bool canRestore() =>
+        !_closed &&
+        revision == _smtcDisplayRevision &&
+        _player.playerState != PlayerState.playing;
+
     try {
       _player.setSource(_playbackPathFor(nowPlaying!));
       _eq.reapplyOutputGain();
@@ -2704,8 +2650,9 @@ class PlaybackService extends ChangeNotifier {
         duration: restoredAudio.duration * 1000,
         path: restoredAudio.path,
       );
+      if (!canRestore()) return;
       await _smtc.updateState(SMTCState.paused);
-      if (_closed || !identical(nowPlaying, restoredAudio)) return;
+      if (!canRestore()) return;
       final restoreTo = restoredPositionSeconds(
         enabled: AppSettings.instance.rememberPlaybackPosition,
         savedPosition: session.lastPositionSeconds,
@@ -2727,6 +2674,11 @@ class PlaybackService extends ChangeNotifier {
       _syncSmtcPositionTimer();
       _rebuildGaplessPreparation();
     } catch (err) {
+      if (!_closed &&
+          revision == _smtcDisplayRevision &&
+          !_player.hasAudioSource) {
+        _clearCurrentPlaybackAfterQueueChange();
+      }
       log.playback.error('legacy', '[restore last session] $err');
     }
   }
