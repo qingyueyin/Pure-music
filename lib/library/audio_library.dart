@@ -374,6 +374,7 @@ Future<_FolderConversionResult> _convertSqliteFolders(
 Future<_FolderConversionResult> _convertJsonFolders(
   List<dynamic> foldersJson, {
   required int objectBatchSize,
+  required Set<String> hiddenPaths,
 }) async {
   final conversionStopwatch = Stopwatch()..start();
   final folders = <AudioFolder>[];
@@ -382,6 +383,9 @@ Future<_FolderConversionResult> _convertJsonFolders(
   for (final folderMap in foldersJson) {
     final map = folderMap as Map<String, dynamic>;
     final List<dynamic> audiosJson = map['audios'];
+    audiosJson.removeWhere(
+      (audio) => audio['valid'] == false || hiddenPaths.contains(audio['path']),
+    );
     final converted = await _fillConvertedAudios<dynamic>(
       audiosJson,
       (source, pool) => _audioFromMap(source as Map<String, dynamic>, pool),
@@ -719,13 +723,10 @@ class AudioLibrary {
     indexStr = '';
     jsonDecodeStopwatch.stop();
     final rssAfterDecode = ProcessInfo.currentRss;
-    final List<dynamic> foldersJson = _filterHiddenJsonFolders(
-      indexJson['folders'],
-      hiddenPaths,
-    );
     final converted = await _convertJsonFolders(
-      foldersJson,
+      indexJson['folders'] as List<dynamic>,
       objectBatchSize: objectBatchSize,
+      hiddenPaths: hiddenPaths,
     );
     indexJson.clear();
     final installMetrics = await _installLoadedFolders(
@@ -744,25 +745,6 @@ class AudioLibrary {
       rssAfterDecode: rssAfterDecode,
     );
     _publishLoadedLibrary();
-  }
-
-  static List<dynamic> _filterHiddenJsonFolders(
-    dynamic foldersValue,
-    Set<String> hiddenPaths,
-  ) {
-    if (hiddenPaths.isEmpty || foldersValue is! List) {
-      return foldersValue as List<dynamic>;
-    }
-    return foldersValue.map((folder) {
-      if (folder is! Map || folder['audios'] is! List) return folder;
-      final filtered = Map<String, dynamic>.from(folder);
-      filtered['audios'] = (folder['audios'] as List)
-          .where(
-            (audio) => audio is! Map || !hiddenPaths.contains(audio['path']),
-          )
-          .toList();
-      return filtered;
-    }).toList();
   }
 
   static void _publishLoadedLibrary() {

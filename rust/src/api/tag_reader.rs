@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc, Mutex, OnceLock,
     },
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use dsf_meta::DsfFile;
@@ -642,6 +642,8 @@ const MAX_TAG_READER_WORKERS: usize = 4;
 const RESERVED_LOGICAL_CORES: usize = 2;
 const INDEX_PROGRESS_MIN_BATCH: usize = 16;
 const INDEX_PROGRESS_TARGET_UPDATES: usize = 200;
+const SCAN_CHECK_DIRECTORIES: usize = 256;
+const SCAN_CHECK_FILES: usize = 1024;
 const MAX_REMOTE_DIRECTORIES: usize = 10_000;
 const NETWORK_FOLDER_ERROR: &str = "网络共享文件夹不能作为本地曲库文件夹，请通过远程音乐添加";
 const REMOTE_FOLDER_ERROR: &str = "SMB 远程来源必须使用 Windows 网络共享路径";
@@ -777,9 +779,6 @@ impl Audio {
         })
     }
 
-    /// 不支持：None  
-    /// 所有格式先由 Lofty 读取，再按格式使用其他解析器和 Windows API 回退。
-    /// 再不能的话：title: filename 代替
     fn read_from_path(path: impl AsRef<Path>) -> Option<Self> {
         let path = path.as_ref();
         let ext_lower = path
@@ -798,6 +797,9 @@ impl Audio {
                 return None;
             }
         };
+        if !file_metadata.is_file() || file_metadata.len() == 0 {
+            return None;
+        }
         let modified = file_metadata
             .modified()
             .unwrap_or(UNIX_EPOCH)
@@ -826,16 +828,21 @@ impl Audio {
         if let Some(value) = read_by_alternative(path, modified, created) {
             return Some(finalize(value));
         }
-        match Self::read_by_win_music_properties(path, modified, created) {
-            Ok(value) => Some(finalize(value)),
-            Err(err) => {
-                log::warn!(target: "tag", "metadata fallback failed: {}", err);
-                let mut value = Self::new_with_path(path, None)?;
-                value.modified = modified;
-                value.created = created;
-                Some(finalize(value))
+        if let Ok(value) = Self::read_by_win_music_properties(path, modified, created) {
+            if value.duration > 0 || value.bitrate.unwrap_or(0) > 0 {
+                return Some(finalize(value));
             }
         }
+        if is_generic_id3_path(path)
+            || matches!(ext_lower.as_str(), "aac" | "adts")
+            || (is_midi_path(path) && midi::has_large_midi_header(path, file_metadata.len()))
+        {
+            let mut value = Self::new_with_path(path, None)?;
+            value.modified = modified;
+            value.created = created;
+            return Some(finalize(value));
+        }
+        None
     }
 
     /// 使用 lofty 获取音乐标签。只在文件名不正确、没有标签或包含不支持的编码时返回 None
@@ -1047,12 +1054,170 @@ fn tag_reader_worker_count(job_count: usize) -> usize {
     )
 }
 
-fn read_audio_paths_parallel<F>(paths: &[PathBuf], mut on_progress: F) -> Vec<Option<Audio>>
+struct IndexScan {
+    sink: StreamSink<IndexActionState>,
+    cancelled: bool,
+    progress: f64,
+    unreadable_total: u64,
+    folder_times: HashMap<String, SystemTime>,
+}
+
+impl IndexScan {
+    fn run<E: std::fmt::Display>(
+        sink: StreamSink<IndexActionState>,
+        scan: impl FnOnce(&mut Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut task = Self {
+            sink,
+            cancelled: false,
+            progress: 0.0,
+            unreadable_total: 0,
+            folder_times: HashMap::new(),
+        };
+        // Dart 只订阅进度流，直接返回异常会绕过订阅者的错误处理。
+        if let Err(error) = scan(&mut task) {
+            if !task.cancelled {
+                let _ = task.sink.add_error(error.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, state: IndexActionState) -> io::Result<()> {
+        self.progress = state.progress;
+        self.sink.add(state).map_err(|_| {
+            self.cancelled = true;
+            io::ErrorKind::Interrupted.into()
+        })
+    }
+
+    fn scanning(&mut self, progress: f64, message: String) -> io::Result<()> {
+        self.send(IndexActionState {
+            progress,
+            message,
+            phase: IndexPhase::Scanning,
+            unreadable_total: self.unreadable_total,
+        })
+    }
+
+    fn preparing(&mut self) -> io::Result<()> {
+        self.send(IndexActionState {
+            progress: 0.0,
+            message: String::new(),
+            phase: IndexPhase::Preparing,
+            unreadable_total: self.unreadable_total,
+        })
+    }
+
+    fn save(&mut self, index_dir: &Path, index: &serde_json::Value) -> io::Result<()> {
+        self.send(IndexActionState {
+            progress: 1.0,
+            message: String::from("正在保存索引"),
+            phase: IndexPhase::Saving,
+            unreadable_total: self.unreadable_total,
+        })?;
+        library_db::write_index_snapshot(index_dir, index).map_err(io::Error::other)
+    }
+
+    fn complete(&mut self, message: &str) -> io::Result<()> {
+        self.send(IndexActionState {
+            progress: 1.0,
+            message: message.to_string(),
+            phase: IndexPhase::Complete,
+            unreadable_total: self.unreadable_total,
+        })
+    }
+
+    fn report_read(&mut self, completed: u64, total: u64) -> io::Result<()> {
+        if should_emit_index_progress(completed as usize, total as usize) {
+            self.scanning(completed as f64 / total.max(1) as f64, String::new())?;
+        }
+        Ok(())
+    }
+
+    fn read_new_paths(&mut self, paths: &[PathBuf]) -> io::Result<Vec<Audio>> {
+        let results = read_audio_paths_parallel(paths, |completed| {
+            if completed < paths.len() && should_emit_index_progress(completed, paths.len()) {
+                self.scanning(self.progress, String::new())?;
+            }
+            Ok(())
+        })?;
+        let audios: Vec<_> = results.into_iter().flatten().collect();
+        self.unreadable_total += (paths.len() - audios.len()) as u64;
+        Ok(audios)
+    }
+
+    fn track_folder(&mut self, path: &str, metadata: &fs::Metadata) -> io::Result<u64> {
+        let modified = metadata.modified()?;
+        self.folder_times.insert(path.to_string(), modified);
+        Ok(modified
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs())
+    }
+
+    fn recheck_folders(
+        &mut self,
+        folders: &mut [serde_json::Value],
+        keep_invalid: bool,
+    ) -> io::Result<bool> {
+        let mut changed = false;
+        for folder in folders {
+            let Some(path) = folder["path"].as_str() else {
+                continue;
+            };
+            let Some(before) = self.folder_times.get(path) else {
+                continue;
+            };
+            let now = probe_indexed_path(fs::metadata(path).and_then(|m| m.modified()))?;
+            if now.as_ref() == Some(before) {
+                continue;
+            }
+            // 目录在读取期间有变动，保留下一次增量发现新文件的机会。
+            folder["modified"] = serde_json::json!(0);
+            changed = true;
+            let Some(audios) = folder["audios"].as_array_mut() else {
+                continue;
+            };
+            for audio in audios.iter_mut().filter(|a| audio_json_is_valid(a)) {
+                let Some(file) = audio["path"].as_str() else {
+                    continue;
+                };
+                if now.is_none()
+                    || !probe_indexed_path(fs::metadata(file))?.is_some_and(|m| m.is_file())
+                {
+                    set_audio_json_valid(audio, false);
+                    self.unreadable_total += 1;
+                }
+            }
+            if !keep_invalid {
+                audios.retain(audio_json_is_valid);
+            }
+            let latest = audios
+                .iter()
+                .filter(|a| audio_json_is_valid(a))
+                .filter_map(|a| a["created"].as_u64())
+                .max()
+                .unwrap_or(0);
+            folder["latest"] = serde_json::json!(latest);
+        }
+        Ok(changed)
+    }
+}
+
+fn read_index_audio(path: &Path) -> Option<Audio> {
+    std::panic::catch_unwind(|| Audio::read_from_path(path)).unwrap_or(None)
+}
+
+fn read_audio_paths_parallel<F>(
+    paths: &[PathBuf],
+    mut on_progress: F,
+) -> io::Result<Vec<Option<Audio>>>
 where
-    F: FnMut(usize),
+    F: FnMut(usize) -> io::Result<()>,
 {
     if paths.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let worker_count = tag_reader_worker_count(paths.len());
     if worker_count <= 1 {
@@ -1060,9 +1225,9 @@ where
             .iter()
             .enumerate()
             .map(|(index, path)| {
-                let audio = Audio::read_from_path(path);
-                on_progress(index + 1);
-                audio
+                let audio = read_index_audio(path);
+                on_progress(index + 1)?;
+                Ok(audio)
             })
             .collect();
     }
@@ -1083,7 +1248,7 @@ where
                         break;
                     }
                     if sender
-                        .send((index, Audio::read_from_path(&paths[index])))
+                        .send((index, read_index_audio(&paths[index])))
                         .is_err()
                     {
                         break;
@@ -1092,15 +1257,12 @@ where
             });
         }
         drop(sender);
-        for completed in 1..=paths.len() {
-            let Ok((index, audio)) = receiver.recv() else {
-                break;
-            };
+        for (completed, (index, audio)) in receiver.into_iter().enumerate() {
             results[index] = audio;
-            on_progress(completed);
+            on_progress(completed + 1)?;
         }
-    });
-    results
+        Ok(results)
+    })
 }
 
 fn should_emit_index_progress(completed: usize, total: usize) -> bool {
@@ -1144,22 +1306,18 @@ struct AudioFolder {
 
 impl AudioFolder {
     fn to_json_value(&self) -> serde_json::Value {
-        let mut audios_json: Vec<serde_json::Value> = Vec::new();
-        for audio in &self.audios {
-            audios_json.push(audio.to_json_value());
-        }
-
-        serde_json::json!({
+        let mut folder = serde_json::json!({
             "path": self.path,
             "modified": self.modified,
             "latest": self.latest,
-            "audios": audios_json,
-        })
+        });
+        folder["audios"] =
+            serde_json::Value::Array(self.audios.iter().map(Audio::to_json_value).collect());
+        folder
     }
 
     /// 扫描路径为 path 的文件夹
-    fn read_from_folder(path: impl AsRef<Path>) -> Result<AudioFolder, io::Error> {
-        let path = path.as_ref();
+    fn read_from_folder(path: &Path, scan: &mut IndexScan) -> io::Result<AudioFolder> {
         let mut paths = Vec::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -1167,27 +1325,17 @@ impl AudioFolder {
                 paths.push(entry.path());
             }
         }
-        let read_results = read_audio_paths_parallel(&paths, |_| {});
-        let failed = read_results.iter().filter(|audio| audio.is_none()).count();
-        if failed > 0 {
-            log::warn!(
-                target: "tag",
-                "skipped {} unreadable files while scanning {}",
-                failed,
-                path.display()
-            );
+        if paths.is_empty() {
+            return Err(io::ErrorKind::NotFound.into());
         }
-        let audios: Vec<Audio> = read_results.into_iter().flatten().collect();
+        let metadata = fs::metadata(path)?;
+        let audios = scan.read_new_paths(&paths)?;
         let latest = audios.iter().map(|audio| audio.created).max().unwrap_or(0);
 
         if !audios.is_empty() {
             return Ok(AudioFolder {
                 path: path.to_string_lossy().to_string(),
-                modified: fs::metadata(path)?
-                    .modified()?
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or(Duration::ZERO)
-                    .as_secs(),
+                modified: scan.track_folder(&path.to_string_lossy(), &metadata)?,
                 latest,
                 audios,
             });
@@ -1880,7 +2028,7 @@ fn reusable_audio_from_record(
     if old_modified != new_modified || old_size != new_size {
         return None;
     }
-    if record.get("valid").and_then(|value| value.as_bool()) == Some(false) {
+    if !audio_json_is_valid(record) || needs_metadata_retry(record, new_size) {
         return None;
     }
     let text = |key: &str| {
@@ -1925,35 +2073,40 @@ fn collect_audio_files_by_folder(
     folder: impl AsRef<Path>,
     count: &mut u64,
     by_folder: &mut HashMap<String, Vec<PathBuf>>,
-    seen: &mut HashSet<String>,
-    directory_count: &mut usize,
+    seen: &mut HashSet<PathBuf>,
+    scan: &mut IndexScan,
     max_directories: Option<usize>,
 ) -> io::Result<()> {
-    let folder_str = folder.as_ref().to_string_lossy().to_string();
-    if !seen.insert(folder_str.clone()) {
+    if !seen.insert(folder.as_ref().to_path_buf()) {
         return Ok(());
     }
-    *directory_count += 1;
-    if max_directories.is_some_and(|limit| *directory_count > limit) {
+    let folder_str = folder.as_ref().to_string_lossy().to_string();
+    if max_directories.is_some_and(|limit| seen.len() > limit) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "SMB 远程曲库目录数量超过限制",
         ));
     }
+    if seen.len().is_multiple_of(SCAN_CHECK_DIRECTORIES) {
+        scan.preparing()?;
+    }
     for entry in fs::read_dir(folder.as_ref())? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            collect_audio_files_by_folder(
+            probe_indexed_path(collect_audio_files_by_folder(
                 entry.path(),
                 count,
                 by_folder,
                 seen,
-                directory_count,
+                scan,
                 max_directories,
-            )?;
+            ))?;
         } else if file_type.is_file() && is_supported_audio_path(&entry.path()) {
             *count += 1;
+            if count.is_multiple_of(SCAN_CHECK_FILES as u64) {
+                scan.preparing()?;
+            }
             by_folder
                 .entry(folder_str.clone())
                 .or_default()
@@ -1970,7 +2123,9 @@ pub fn build_index_from_folders_recursively(
     index_path: String,
     sink: StreamSink<IndexActionState>,
 ) -> Result<(), io::Error> {
-    build_index_from_folders(folders, index_path, sink, false)
+    IndexScan::run(sink, |scan| {
+        build_index_from_folders(folders, index_path, scan, false)
+    })
 }
 
 /// for Flutter
@@ -1980,13 +2135,15 @@ pub fn build_remote_index_from_folders_recursively(
     index_path: String,
     sink: StreamSink<IndexActionState>,
 ) -> Result<(), io::Error> {
-    build_index_from_folders(folders, index_path, sink, true)
+    IndexScan::run(sink, |scan| {
+        build_index_from_folders(folders, index_path, scan, true)
+    })
 }
 
 fn build_index_from_folders(
     folders: Vec<String>,
     index_path: String,
-    sink: StreamSink<IndexActionState>,
+    scan: &mut IndexScan,
     remote: bool,
 ) -> Result<(), io::Error> {
     validate_scan_roots(&folders, remote)?;
@@ -2000,53 +2157,34 @@ fn build_index_from_folders(
     };
     let mut reused_total = 0_u64;
     let mut reread_total = 0_u64;
-    let mut audio_folders: Vec<AudioFolder> = vec![];
+    let mut audio_folders = Vec::new();
     let mut scanned: u64 = 0;
-    let mut unreadable_total: u64 = 0;
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen = HashSet::new();
     let mut total: u64 = 0;
     let mut by_folder: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    let mut directory_count = 0_usize;
     for item in &folders {
         collect_audio_files_by_folder(
             Path::new(item),
             &mut total,
             &mut by_folder,
             &mut seen,
-            &mut directory_count,
+            scan,
             remote.then_some(MAX_REMOTE_DIRECTORIES),
         )?;
     }
 
     for (dir_path, file_paths) in by_folder {
-        let _ = sink.add(IndexActionState {
-            progress: if total == 0 {
-                0.0
-            } else {
-                scanned as f64 / total as f64
-            },
-            message: String::from("正在扫描 ") + &dir_path,
-            phase: IndexPhase::Scanning,
-            unreadable_total,
-        });
-
         let file_count = file_paths.len();
-        let scanned_before = scanned;
-        let report_read = |completed: usize| {
-            let completed = scanned_before + completed as u64;
-            if should_emit_index_progress(completed as usize, total as usize) {
-                let _ = sink.add(IndexActionState {
-                    progress: if total == 0 {
-                        1.0
-                    } else {
-                        completed as f64 / total as f64
-                    },
-                    message: String::new(),
-                    phase: IndexPhase::Scanning,
-                    unreadable_total,
-                });
-            }
+        let Some(metadata) = probe_indexed_path(fs::metadata(&dir_path))? else {
+            scan.unreadable_total += file_count as u64;
+            scanned += file_count as u64;
+            continue;
         };
+        let modified = scan.track_folder(&dir_path, &metadata)?;
+        scan.scanning(
+            scanned as f64 / total as f64,
+            format!("正在扫描 {dir_path}"),
+        )?;
         let mut reused_in_folder = 0_usize;
         let results = if let Some(records) = &reusable {
             let mut results = Vec::with_capacity(file_count);
@@ -2073,28 +2211,30 @@ fn build_index_from_folders(
                 results.push(reused);
                 // SMB 预检也要分批发进度，Dart 侧收到事件才能检查取消。
                 if should_emit_index_progress(index + 1, file_count) {
-                    let _ = sink.add(reuse_scan_progress_state(
-                        scanned_before,
+                    scan.send(reuse_scan_progress_state(
+                        scanned,
                         reused_in_folder,
                         total,
-                        unreadable_total,
-                    ));
+                        scan.unreadable_total,
+                    ))?;
                 }
             }
             let read_results = read_audio_paths_parallel(&to_read, |completed| {
-                report_read(reused_in_folder + completed);
-            });
+                scan.report_read(scanned + (reused_in_folder + completed) as u64, total)
+            })?;
             for (slot, audio) in to_read_slots.into_iter().zip(read_results) {
                 results[slot] = audio;
             }
             results
         } else {
-            read_audio_paths_parallel(&file_paths, report_read)
+            read_audio_paths_parallel(&file_paths, |completed| {
+                scan.report_read(scanned + completed as u64, total)
+            })?
         };
 
         let failed = results.iter().filter(|audio| audio.is_none()).count();
         if failed > 0 {
-            unreadable_total += failed as u64;
+            scan.unreadable_total += failed as u64;
             log::warn!(
                 target: "tag",
                 "skipped {} unreadable files while indexing {}",
@@ -2109,17 +2249,15 @@ fn build_index_from_folders(
         let latest = audios.iter().map(|audio| audio.created).max().unwrap_or(0);
 
         if !audios.is_empty() {
-            let modified = fs::metadata(&dir_path)?
-                .modified()?
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or(Duration::ZERO)
-                .as_secs();
-            audio_folders.push(AudioFolder {
-                path: dir_path,
-                modified,
-                latest,
-                audios,
-            });
+            audio_folders.push(
+                AudioFolder {
+                    path: dir_path,
+                    modified,
+                    latest,
+                    audios,
+                }
+                .to_json_value(),
+            );
         }
     }
 
@@ -2132,97 +2270,80 @@ fn build_index_from_folders(
         );
     }
 
-    let mut audio_folders_json: Vec<serde_json::Value> = vec![];
-    for item in &audio_folders {
-        audio_folders_json.push(item.to_json_value());
+    if scan.recheck_folders(&mut audio_folders, false)? {
+        audio_folders.retain(|f| f["audios"].as_array().is_some_and(|a| !a.is_empty()));
     }
-    let json_value = serde_json::json!({
+    let roots = root_folder_snapshots(&folders);
+    if roots.len() != folders.len() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "曲库根目录不可用"));
+    }
+    let mut json_value = serde_json::json!({
         "version": CURRENT_INDEX_VERSION,
-        "folders": audio_folders_json,
-        "roots": root_folder_snapshots(&folders),
+        "roots": roots,
     });
+    json_value["folders"] = serde_json::Value::Array(audio_folders);
 
-    let _ = sink.add(IndexActionState {
-        progress: 1.0,
-        message: String::from("正在保存索引"),
-        phase: IndexPhase::Saving,
-        unreadable_total,
-    });
-
-    library_db::write_index_snapshot(&index_dir, &json_value).map_err(io::Error::other)?;
-
-    let _ = sink.add(IndexActionState {
-        progress: 1.0,
-        message: String::from("曲库扫描完成"),
-        phase: IndexPhase::Complete,
-        unreadable_total,
-    });
-
-    Ok(())
+    scan.save(&index_dir, &json_value)?;
+    scan.complete("曲库扫描完成")
 }
 
 fn _update_index_below_1_1_0(
     index: &serde_json::Value,
     index_path: &PathBuf,
-    sink: &StreamSink<IndexActionState>,
+    scan: &mut IndexScan,
 ) -> Result<(), io::Error> {
     let mut audio_folders_json: Vec<serde_json::Value> = vec![];
     let folders = index
         .as_array()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "index is not an array"))?;
-    for item in folders {
+    for (position, item) in folders.iter().enumerate() {
         let path = item["path"]
             .as_str()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing 'path' field"))?;
         reject_network_folder(Path::new(path))?;
-        let _ = sink.add(IndexActionState {
-            progress: audio_folders_json.len() as f64 / folders.len() as f64,
-            message: String::from("正在扫描 ") + path,
-            phase: IndexPhase::Scanning,
-            unreadable_total: 0,
-        });
+        scan.scanning(
+            position as f64 / folders.len() as f64,
+            format!("正在扫描 {path}"),
+        )?;
         let folder_path = Path::new(path);
-        match AudioFolder::read_from_folder(folder_path) {
+        match AudioFolder::read_from_folder(folder_path, scan) {
             Ok(audio_folder) => audio_folders_json.push(audio_folder.to_json_value()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         }
-        let _ = sink.add(IndexActionState {
-            progress: audio_folders_json.len() as f64 / folders.len() as f64,
-            message: String::new(),
-            phase: IndexPhase::Scanning,
-            unreadable_total: 0,
-        });
+        scan.scanning((position + 1) as f64 / folders.len() as f64, String::new())?;
     }
     let index_dir = index_path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "index path has no parent"))?;
-    let migrated = serde_json::json!({
-        "version": CURRENT_INDEX_VERSION,
-        "folders": audio_folders_json,
-    });
-    library_db::write_index_snapshot(index_dir, &migrated).map_err(io::Error::other)?;
-
-    Ok(())
+    scan.recheck_folders(&mut audio_folders_json, false)?;
+    let mut migrated = serde_json::json!({"version": CURRENT_INDEX_VERSION});
+    migrated["folders"] = serde_json::Value::Array(audio_folders_json);
+    scan.save(index_dir, &migrated)?;
+    scan.complete("音乐库更新完成")
 }
 
 fn discover_new_audio_folders(
     root: &Path,
-    existing_paths: &HashSet<String>,
+    existing_paths: &HashSet<PathBuf>,
     new_entries: &mut Vec<serde_json::Value>,
-    scanned: &mut HashSet<String>,
-) {
-    let dir_str = root.to_string_lossy().to_string();
-    if !scanned.insert(dir_str.clone()) {
-        return;
+    scanned: &mut HashSet<PathBuf>,
+    scan: &mut IndexScan,
+) -> io::Result<()> {
+    if !scanned.insert(root.to_path_buf()) {
+        return Ok(());
+    }
+    if scanned.len().is_multiple_of(SCAN_CHECK_DIRECTORIES) {
+        scan.scanning(scan.progress, String::new())?;
     }
 
-    if !existing_paths.contains(&dir_str) {
-        match AudioFolder::read_from_folder(root) {
+    if !existing_paths.contains(root) {
+        match AudioFolder::read_from_folder(root, scan) {
             Ok(audio_folder) => {
                 new_entries.push(audio_folder.to_json_value());
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if scan.cancelled => return Err(error),
             Err(error) => {
                 log::warn!(target: "library", "skipped folder {}: {}", root.display(), error);
             }
@@ -2231,10 +2352,10 @@ fn discover_new_audio_folders(
 
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             log::warn!(target: "library", "skipped folder {}: {}", root.display(), error);
-            return;
+            return Ok(());
         }
     };
     for entry in entries {
@@ -2253,25 +2374,27 @@ fn discover_new_audio_folders(
             }
         };
         if is_dir {
-            discover_new_audio_folders(&entry.path(), existing_paths, new_entries, scanned);
+            discover_new_audio_folders(&entry.path(), existing_paths, new_entries, scanned, scan)?;
         }
     }
+    Ok(())
 }
 
 fn add_missing_audio_files(
     folder_path: &str,
     audios: &mut Vec<serde_json::Value>,
     latest: u64,
-) -> io::Result<(u64, bool, u64)> {
-    let existing_audio_paths: HashSet<String> = audios
+    scan: &mut IndexScan,
+) -> io::Result<(u64, bool)> {
+    let existing_audio_paths: HashSet<&Path> = audios
         .iter()
-        .filter_map(|item| item["path"].as_str().map(|path| path.to_string()))
+        .filter_map(|item| item["path"].as_str().map(Path::new))
         .collect();
     let mut new_latest = latest;
     let dir = match fs::read_dir(folder_path) {
         Ok(value) => value,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok((new_latest, false, 0));
+            return Ok((new_latest, false));
         }
         Err(error) => return Err(error),
     };
@@ -2280,26 +2403,20 @@ fn add_missing_audio_files(
         let entry = entry?;
         if entry.file_type()?.is_file()
             && is_supported_audio_path(&entry.path())
-            && !existing_audio_paths.contains(&entry.path().to_string_lossy().to_string())
+            && !existing_audio_paths.contains(entry.path().as_path())
         {
             paths.push(entry.path());
         }
     }
-    let read_results = read_audio_paths_parallel(&paths, |_| {});
-    let mut added = false;
-    let mut unreadable = 0_u64;
-    for new_audio in read_results.into_iter() {
-        let Some(new_audio) = new_audio else {
-            unreadable += 1;
-            continue;
-        };
+    let new_audios = scan.read_new_paths(&paths)?;
+    let added = !new_audios.is_empty();
+    for new_audio in new_audios {
         if new_audio.created > new_latest {
             new_latest = new_audio.created;
         }
         audios.push(new_audio.to_json_value());
-        added = true;
     }
-    Ok((new_latest, added, unreadable))
+    Ok((new_latest, added))
 }
 
 /// for Flutter   
@@ -2334,6 +2451,14 @@ fn audio_json_is_valid(audio_item: &serde_json::Value) -> bool {
         .get("valid")
         .and_then(|value| value.as_bool())
         .unwrap_or(true)
+}
+
+fn needs_metadata_retry(audio: &serde_json::Value, size: u64) -> bool {
+    size == 0
+        || audio.get("by").is_some_and(serde_json::Value::is_null)
+        || (audio["by"] == "Windows"
+            && audio["duration"].as_u64().unwrap_or(0) == 0
+            && audio["bitrate"].as_u64().unwrap_or(0) == 0)
 }
 
 fn set_audio_json_valid(audio_item: &mut serde_json::Value, valid: bool) {
@@ -3142,6 +3267,17 @@ pub fn update_index(
     force_metadata_check: bool,
     sink: StreamSink<IndexActionState>,
 ) -> anyhow::Result<()> {
+    IndexScan::run(sink, |scan| {
+        update_index_inner(folders, index_path, force_metadata_check, scan)
+    })
+}
+
+fn update_index_inner(
+    folders: Vec<String>,
+    index_path: String,
+    force_metadata_check: bool,
+    scan: &mut IndexScan,
+) -> anyhow::Result<()> {
     let index_dir = PathBuf::from(&index_path);
     let sqlite_snapshot = library_db::read_current_index_snapshot(&index_dir)?;
     let sqlite_snapshot_current = sqlite_snapshot.is_some();
@@ -3156,12 +3292,7 @@ pub fn update_index(
                 && index_roots_unchanged(&snapshot.roots, &folders)
             {
                 log::debug!(target: "library", "index update fast path: unchanged");
-                let _ = sink.add(IndexActionState {
-                    progress: 1.0,
-                    message: String::from("音乐库更新完成"),
-                    phase: IndexPhase::Complete,
-                    unreadable_total: 0,
-                });
+                scan.complete("音乐库更新完成")?;
                 return Ok(());
             }
         }
@@ -3173,7 +3304,7 @@ pub fn update_index(
 
     let version = index["version"].as_u64();
     if version.is_none() {
-        return Ok(_update_index_below_1_1_0(&index, &index_path, &sink)?);
+        return Ok(_update_index_below_1_1_0(&index, &index_path, scan)?);
     }
     let refresh_all_metadata = version.is_some_and(|value| value < CURRENT_INDEX_VERSION);
     let mut index_changed = refresh_all_metadata;
@@ -3212,7 +3343,6 @@ pub fn update_index(
     let mut tag_rereads = 0_u64;
     let mut invalidated = 0_u64;
     let mut revived = 0_u64;
-    let mut unreadable_total = 0_u64;
     let total = index_folders
         .iter()
         .filter_map(|folder| folder["audios"].as_array())
@@ -3265,11 +3395,7 @@ pub fn update_index(
                 continue;
             }
         };
-        let new_folder_modified = folder_metadata
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or(Duration::ZERO)
-            .as_secs();
+        let new_folder_modified = scan.track_folder(&folder_path, &folder_metadata)?;
         if !should_scan_indexed_audio_files(
             old_folder_modified,
             new_folder_modified,
@@ -3281,16 +3407,10 @@ pub fn update_index(
         }
         discovery_roots.push(PathBuf::from(&folder_path));
 
-        let _ = sink.add(IndexActionState {
-            progress: if total == 0 {
-                0.0
-            } else {
-                checked as f64 / total as f64
-            },
-            message: String::from("正在更新 ") + &folder_path,
-            phase: IndexPhase::Scanning,
-            unreadable_total,
-        });
+        scan.scanning(
+            checked as f64 / total.max(1) as f64,
+            format!("正在更新 {folder_path}"),
+        )?;
 
         if new_folder_modified != old_folder_modified {
             folder_item["modified"] = serde_json::json!(new_folder_modified);
@@ -3304,6 +3424,9 @@ pub fn update_index(
         let mut refresh_jobs: Vec<(usize, PathBuf)> = Vec::new();
         let mut audio_probe_error = None;
         for (audio_index, audio_item) in audios.iter_mut().enumerate() {
+            if audio_index > 0 && audio_index.is_multiple_of(SCAN_CHECK_FILES) {
+                scan.scanning(scan.progress, String::new())?;
+            }
             let Some(path) = audio_item["path"].as_str().map(str::to_string) else {
                 audio_probe_error = Some(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -3313,12 +3436,10 @@ pub fn update_index(
             };
             match probe_indexed_path(fs::metadata(&path)) {
                 Ok(Some(metadata)) => {
-                    if !audio_json_is_valid(audio_item) {
-                        set_audio_json_valid(audio_item, true);
-                        revived += 1;
-                        index_changed = true;
-                    }
-                    let update = if refresh_all_metadata {
+                    let update = if refresh_all_metadata
+                        || !audio_json_is_valid(audio_item)
+                        || needs_metadata_retry(audio_item, metadata.len())
+                    {
                         IndexedAudioUpdate::RereadTags
                     } else {
                         indexed_audio_update(audio_item, &metadata)
@@ -3358,29 +3479,19 @@ pub fn update_index(
         checked += (audios.len() - refresh_jobs.len()) as u64;
         let refresh_paths: Vec<PathBuf> =
             refresh_jobs.iter().map(|(_, path)| path.clone()).collect();
-        let checked_before_refresh = checked;
         let refreshed = read_audio_paths_parallel(&refresh_paths, |completed| {
-            let completed = checked_before_refresh + completed as u64;
-            if should_emit_index_progress(completed as usize, total as usize) {
-                let _ = sink.add(IndexActionState {
-                    progress: if total == 0 {
-                        1.0
-                    } else {
-                        completed as f64 / total as f64
-                    },
-                    message: String::new(),
-                    phase: IndexPhase::Scanning,
-                    unreadable_total,
-                });
-            }
-        });
+            scan.report_read(checked + completed as u64, total)
+        })?;
         checked += refresh_jobs.len() as u64;
         for ((audio_index, _), modified_audio) in refresh_jobs.into_iter().zip(refreshed) {
             if let Some(modified_audio) = modified_audio {
+                if !audio_json_is_valid(&audios[audio_index]) {
+                    revived += 1;
+                }
                 audios[audio_index] = modified_audio.to_json_value();
                 index_changed = true;
             } else {
-                unreadable_total += 1;
+                scan.unreadable_total += 1;
                 if audio_json_is_valid(&audios[audio_index]) {
                     set_audio_json_valid(&mut audios[audio_index], false);
                     invalidated += 1;
@@ -3389,21 +3500,10 @@ pub fn update_index(
             }
         }
         if refresh_paths.is_empty() {
-            let _ = sink.add(IndexActionState {
-                progress: if total == 0 {
-                    1.0
-                } else {
-                    checked as f64 / total as f64
-                },
-                message: String::new(),
-                phase: IndexPhase::Scanning,
-                unreadable_total,
-            });
+            scan.scanning(checked as f64 / total.max(1) as f64, String::new())?;
         }
 
-        let (new_latest, added, unreadable) =
-            add_missing_audio_files(&folder_path, audios, latest)?;
-        unreadable_total += unreadable;
+        let (new_latest, added) = add_missing_audio_files(&folder_path, audios, latest, scan)?;
         if added || new_latest != latest {
             folder_item["latest"] = serde_json::json!(new_latest);
             index_changed = true;
@@ -3411,29 +3511,24 @@ pub fn update_index(
     }
 
     {
-        let existing_paths: HashSet<String> = index_folders
+        let existing_paths: HashSet<PathBuf> = index_folders
             .iter()
-            .filter_map(|f| f.get("path").and_then(|v| v.as_str()).map(String::from))
+            .filter_map(|f| f.get("path").and_then(|v| v.as_str()).map(PathBuf::from))
             .collect();
         let mut new_entries: Vec<serde_json::Value> = Vec::new();
-        let mut scanned_dirs: HashSet<String> = HashSet::new();
+        let mut scanned_dirs = HashSet::new();
         for root_path in discovery_roots {
-            let _ = sink.add(IndexActionState {
-                progress: if total == 0 {
-                    0.0
-                } else {
-                    checked as f64 / total as f64
-                },
-                message: format!("正在检查新增文件夹 {}", root_path.to_string_lossy()),
-                phase: IndexPhase::Scanning,
-                unreadable_total,
-            });
+            scan.scanning(
+                checked as f64 / total.max(1) as f64,
+                format!("正在检查新增文件夹 {}", root_path.to_string_lossy()),
+            )?;
             discover_new_audio_folders(
                 &root_path,
                 &existing_paths,
                 &mut new_entries,
                 &mut scanned_dirs,
-            );
+                scan,
+            )?;
         }
         if !new_entries.is_empty() {
             index_changed = true;
@@ -3441,6 +3536,7 @@ pub fn update_index(
         }
     }
 
+    index_changed |= scan.recheck_folders(index_folders, true)?;
     let revived_moves = drop_invalid_duplicates_by_media_id(index_folders);
     if revived_moves > 0 {
         revived += revived_moves as u64;
@@ -3448,13 +3544,7 @@ pub fn update_index(
     }
 
     if index_changed || !sqlite_snapshot_current {
-        let _ = sink.add(IndexActionState {
-            progress: 1.0,
-            message: String::from("正在保存索引"),
-            phase: IndexPhase::Saving,
-            unreadable_total,
-        });
-        library_db::write_index_snapshot(&index_dir, &index)?;
+        scan.save(&index_dir, &index)?;
     }
     log::info!(
         target: "library",
@@ -3466,12 +3556,7 @@ pub fn update_index(
         index_changed,
     );
 
-    let _ = sink.add(IndexActionState {
-        progress: 1.0,
-        message: String::from("音乐库更新完成"),
-        phase: IndexPhase::Complete,
-        unreadable_total,
-    });
+    scan.complete("音乐库更新完成")?;
 
     Ok(())
 }

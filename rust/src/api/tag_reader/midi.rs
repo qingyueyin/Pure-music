@@ -1,9 +1,12 @@
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 use midly::{Format as MidiFormat, MetaMessage, Smf, Timing, TrackEventKind};
 
 use super::optional_nonempty;
+
+const MAX_MIDI_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct MidiMetadata {
@@ -80,8 +83,30 @@ fn midi_track_micros(ticks: u64, tempos: Vec<(u64, u32)>, timing: Timing) -> u12
     }
 }
 
+pub(super) fn has_large_midi_header(path: &Path, size: u64) -> bool {
+    if size <= MAX_MIDI_BYTES {
+        return false;
+    }
+    let mut header = [0; 22];
+    if File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_err()
+    {
+        return false;
+    }
+    (header.starts_with(b"MThd\0\0\0\x06") && &header[14..18] == b"MTrk")
+        || (header.starts_with(b"RIFF") && &header[8..12] == b"RMID")
+}
+
 pub(super) fn read_midi_metadata(path: &Path) -> Option<MidiMetadata> {
-    let bytes = fs::read(path).ok()?;
+    // MIDI 解析会把事件展开到内存，超出预算时交给系统属性读取。
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size > MAX_MIDI_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes).ok()?;
     parse_midi_metadata(&bytes)
 }
 
