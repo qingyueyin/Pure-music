@@ -1,8 +1,9 @@
 use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 // ──────────────────────────────────────────────
 // 镜像源配置
@@ -15,6 +16,9 @@ static GITHUB_RAW_BASE: &str =
 static BIKONOO_INDEX_URL: &str = "https://amlldb.bikonoo.com/metadata/raw-lyrics-index.jsonl";
 static BIKONOO_RAW_BASE: &str = "https://amlldb.bikonoo.com/raw-lyrics";
 const INDEX_CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const INDEX_RETRY_DELAY: Duration = Duration::from_secs(30);
+const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TTML_BYTES: u64 = 8 * 1024 * 1024;
 const INDEX_CACHE_FILE: &str = "amll/raw-lyrics-index.jsonl";
 
 // ──────────────────────────────────────────────
@@ -63,7 +67,8 @@ struct IndexEntry {
 
 struct CachedIndex {
     path: PathBuf,
-    entries: Arc<Vec<IndexEntry>>,
+    entries: Result<Arc<Vec<IndexEntry>>, String>,
+    retry_after: Option<Instant>,
 }
 
 fn cache() -> &'static Mutex<Option<CachedIndex>> {
@@ -214,7 +219,7 @@ pub struct AmllSearchItem {
 fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
     let mut entries = Vec::new();
     let mut invalid_lines = 0;
-    for line in text.lines() {
+    for line in text.trim_start_matches('\u{feff}').lines() {
         if line.trim().is_empty() {
             continue;
         }
@@ -241,18 +246,37 @@ fn write_index_cache(path: &Path, text: &str) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "AMLL cache path has no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("create AMLL cache dir: {e}"))?;
-    std::fs::write(path, text).map_err(|e| format!("write AMLL index cache: {e}"))
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if let Err(error) = std::fs::write(&temp, text).and_then(|_| std::fs::rename(&temp, path)) {
+        let _ = std::fs::remove_file(temp);
+        return Err(format!("write AMLL index cache: {error}"));
+    }
+    Ok(())
+}
+
+fn read_bounded_text(reader: impl Read, limit: u64) -> Result<String, String> {
+    let mut text = String::new();
+    reader
+        .take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("read AMLL data: {e}"))?;
+    if text.len() as u64 > limit {
+        return Err("AMLL data exceeds size limit".to_string());
+    }
+    Ok(text)
 }
 
 fn resolve_index<F>(cache_file: &Path, refresh: bool, fetch: F) -> Result<Vec<IndexEntry>, String>
 where
     F: FnOnce() -> Result<String, String>,
 {
-    let cached = std::fs::read_to_string(cache_file)
-        .ok()
-        .and_then(|text| parse_index(&text).ok());
+    let read_cached = || {
+        let file = std::fs::File::open(cache_file).ok()?;
+        let text = read_bounded_text(file, MAX_INDEX_BYTES).ok()?;
+        parse_index(&text).ok()
+    };
     if !refresh {
-        if let Some(entries) = cached {
+        if let Some(entries) = read_cached() {
             return Ok(entries);
         }
     }
@@ -262,7 +286,8 @@ where
             let _ = write_index_cache(cache_file, &text);
             Ok(entries)
         }
-        Err(error) => cached.ok_or(error),
+        Err(error) if refresh => read_cached().ok_or(error),
+        Err(error) => Err(error),
     }
 }
 
@@ -293,42 +318,41 @@ fn best_display_title(entry: &IndexEntry, terms: &[String]) -> String {
 }
 
 fn load_index_entries(cache_file: PathBuf) -> Result<Arc<Vec<IndexEntry>>, String> {
-    {
-        let cache_guard = cache()
-            .lock()
-            .map_err(|_| "AMLL index cache lock poisoned".to_string())?;
-        if let Some(cached) = cache_guard.as_ref() {
-            if cached.path == cache_file && !should_refresh_index(&cache_file) {
-                return Ok(Arc::clone(&cached.entries));
-            }
-        }
-    }
-
-    let loaded = resolve_index(
-        &cache_file,
-        should_refresh_index(&cache_file),
-        download_index_text,
-    )?;
-    let entries = Arc::new(loaded);
+    // 各搜索词共用一个索引，刷新和发布在同一把锁内完成。
     let mut cache_guard = cache()
         .lock()
         .map_err(|_| "AMLL index cache lock poisoned".to_string())?;
-    if let Some(cached) = cache_guard.as_ref() {
-        if cached.path == cache_file && !should_refresh_index(&cache_file) {
-            return Ok(Arc::clone(&cached.entries));
+    let refresh = should_refresh_index(&cache_file);
+    let previous = cache_guard.as_ref().filter(|c| c.path == cache_file);
+    if let Some(cached) = previous {
+        if cached
+            .retry_after
+            .map_or(!refresh, |until| Instant::now() < until)
+        {
+            return cached.entries.clone();
         }
     }
+    let loaded = resolve_index(&cache_file, refresh, download_index_text).map(Arc::new);
+    let retry_after = (loaded.is_err() || should_refresh_index(&cache_file))
+        .then(|| Instant::now() + INDEX_RETRY_DELAY);
+    let entries = loaded.or_else(|error| {
+        previous
+            .and_then(|cache| cache.entries.as_ref().ok())
+            .cloned()
+            .ok_or(error)
+    });
     *cache_guard = Some(CachedIndex {
         path: cache_file,
-        entries: Arc::clone(&entries),
+        entries: entries.clone(),
+        retry_after,
     });
-    Ok(entries)
+    entries
 }
 
 fn download_index_text() -> Result<String, String> {
     let mut errors = Vec::new();
     for url in [BIKONOO_INDEX_URL, GITHUB_INDEX_URL] {
-        match http_get(url, 20) {
+        match http_get(url, 20, MAX_INDEX_BYTES) {
             Ok(text) => return Ok(text),
             Err(error) => errors.push(error),
         }
@@ -410,7 +434,7 @@ pub fn amll_search_lyrics(
         .collect())
 }
 
-fn http_get(url: &str, timeout_secs: u64) -> Result<String, String> {
+fn http_get(url: &str, timeout_secs: u64, limit: u64) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_secs))
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -420,7 +444,7 @@ fn http_get(url: &str, timeout_secs: u64) -> Result<String, String> {
     if !resp.status().is_success() {
         return Err(format!("status {}", resp.status()));
     }
-    resp.text().map_err(|e| format!("body: {e}"))
+    read_bounded_text(resp, limit)
 }
 
 fn is_safe_lyric_id(id: &str) -> bool {
@@ -433,10 +457,10 @@ pub fn amll_get_ttml(id: &str) -> Option<String> {
         return None;
     }
     let url = format!("{BIKONOO_RAW_BASE}/{id}");
-    http_get(&url, 30)
+    http_get(&url, 30, MAX_TTML_BYTES)
         .or_else(|_| {
             let url2 = format!("{GITHUB_RAW_BASE}/{id}");
-            http_get(&url2, 30)
+            http_get(&url2, 30, MAX_TTML_BYTES)
         })
         .ok()
 }

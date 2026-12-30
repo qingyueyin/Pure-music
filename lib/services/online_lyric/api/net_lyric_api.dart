@@ -131,32 +131,81 @@ final _lrcMetadataRegex = RegExp(
 );
 final _searchWhitespaceRegex = RegExp(r'\s+');
 
+int _searchItemBytes(Object? item) {
+  final characters = switch (item) {
+    QmSearchItem() =>
+      item.id.length +
+          item.mid.length +
+          item.title.length +
+          item.artist.length +
+          item.album.length +
+          item.picUrl.length,
+    KgSearchItem() =>
+      item.id.length +
+          item.hash.length +
+          item.title.length +
+          item.artist.length +
+          item.album.length +
+          item.picUrl.length,
+    NeSearchItem() =>
+      item.id.length +
+          item.title.length +
+          item.artist.length +
+          item.album.length +
+          item.picUrl.length,
+    AmllSearchItem() =>
+      item.id.length +
+          item.title.length +
+          item.artist.length +
+          item.album.length,
+    _ => throw StateError('Unknown lyric search item'),
+  };
+  return 128 + characters * 2;
+}
+
 class _SearchCache<T> {
   static const _maxEntries = 64;
+  static const _maxBytes = 1024 * 1024;
   static const _ttl = Duration(minutes: 5);
   static const _emptyTtl = Duration(seconds: 30);
 
-  final _entries = <String, ({List<T> items, DateTime expiresAt})>{};
+  final _entries = <String, ({List<T> items, DateTime expiresAt, int bytes})>{};
+  int _bytes = 0;
   final _inFlight =
       <String, ({Future<List<T>?> future, LyricRequestToken? token})>{};
   int _generation = 0;
 
+  void _remove(String key) {
+    _bytes -= _entries.remove(key)?.bytes ?? 0;
+  }
+
+  void _removeExpired(DateTime now) {
+    _entries.removeWhere((key, entry) {
+      if (entry.expiresAt.isAfter(now)) return false;
+      _bytes -= entry.bytes;
+      return true;
+    });
+  }
+
   Future<List<T>> getOrLoad(
     String key, {
     required bool forceRefresh,
+    bool throwOnFailure = false,
     required Future<List<T>?> Function() load,
   }) async {
     final token = currentLyricRequestToken;
     if (token?.isCancelled == true) return <T>[];
+    List<T> unavailable() {
+      if (throwOnFailure) throw Exception('Lyric search unavailable');
+      return <T>[];
+    }
+
+    _removeExpired(DateTime.now());
     if (!forceRefresh) {
-      final entry = _entries[key];
+      final entry = _entries.remove(key);
       if (entry != null) {
-        if (entry.expiresAt.isAfter(DateTime.now())) {
-          _entries.remove(key);
-          _entries[key] = entry;
-          return entry.items;
-        }
-        _entries.remove(key);
+        _entries[key] = entry;
+        return entry.items;
       }
     }
 
@@ -166,27 +215,47 @@ class _SearchCache<T> {
       final generation = _generation;
       try {
         final items = await running.future;
-        if (owner?.isCancelled != true) return items ?? <T>[];
+        if (token?.isCancelled == true || generation != _generation) {
+          return <T>[];
+        }
+        if (owner?.isCancelled != true) return items ?? unavailable();
       } catch (_) {
         if (owner?.isCancelled != true) rethrow;
       }
       if (generation != _generation) return <T>[];
-      return getOrLoad(key, forceRefresh: forceRefresh, load: load);
+      return getOrLoad(
+        key,
+        forceRefresh: forceRefresh,
+        throwOnFailure: throwOnFailure,
+        load: load,
+      );
     }
 
     final future = Future.sync(load);
     _inFlight[key] = (future: future, token: token);
     try {
       final items = await future;
-      if (items == null || token?.isCancelled == true) return <T>[];
-      if (!identical(_inFlight[key]?.future, future)) return items;
-      _entries.remove(key);
+      if (token?.isCancelled == true ||
+          !identical(_inFlight[key]?.future, future)) {
+        return <T>[];
+      }
+      if (items == null) return unavailable();
+      final now = DateTime.now();
+      _removeExpired(now);
+      _remove(key);
+      var bytes = key.length * 2;
+      for (final item in items) {
+        bytes += _searchItemBytes(item);
+      }
+      if (bytes > _maxBytes) return items;
       _entries[key] = (
         items: items,
-        expiresAt: DateTime.now().add(items.isEmpty ? _emptyTtl : _ttl),
+        bytes: bytes,
+        expiresAt: now.add(items.isEmpty ? _emptyTtl : _ttl),
       );
-      while (_entries.length > _maxEntries) {
-        _entries.remove(_entries.keys.first);
+      _bytes += bytes;
+      while (_entries.length > _maxEntries || _bytes > _maxBytes) {
+        _remove(_entries.keys.first);
       }
       return items;
     } finally {
@@ -197,6 +266,7 @@ class _SearchCache<T> {
   void clear() {
     _generation++;
     _entries.clear();
+    _bytes = 0;
     _inFlight.clear();
   }
 }
@@ -236,11 +306,13 @@ Future<List<QmSearchItem>> qqSearchLyric({
   int page = 1,
   int pageSize = 8,
   bool forceRefresh = false,
+  bool throwOnFailure = false,
   Duration? timeout,
 }) {
   return _qqSearchCache.getOrLoad(
     _searchCacheKey(keyword, page, pageSize),
     forceRefresh: forceRefresh,
+    throwOnFailure: throwOnFailure,
     load: () async {
       final rawResults = await iso.qqSearchIsolate(
         text: keyword,
@@ -366,11 +438,13 @@ Future<List<NeSearchItem>> neSearchLyric({
   int page = 1,
   int pageSize = 8,
   bool forceRefresh = false,
+  bool throwOnFailure = false,
   Duration? timeout,
 }) {
   return _neSearchCache.getOrLoad(
     _searchCacheKey(keyword, page, pageSize),
     forceRefresh: forceRefresh,
+    throwOnFailure: throwOnFailure,
     load: () async {
       final searchTimeout = timeout ?? const Duration(seconds: 8);
       if (page <= 1) {
@@ -427,11 +501,13 @@ Future<List<KgSearchItem>> kgSearchLyric({
   int page = 1,
   int pageSize = 8,
   bool forceRefresh = false,
+  bool throwOnFailure = false,
   Duration? timeout,
 }) {
   return _kgSearchCache.getOrLoad(
     _searchCacheKey(keyword, page, pageSize),
     forceRefresh: forceRefresh,
+    throwOnFailure: throwOnFailure,
     load: () async {
       final rawResults = await iso.kgSearchIsolate(
         text: keyword,

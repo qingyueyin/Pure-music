@@ -24,6 +24,7 @@ import 'package:pure_music/services/online_lyric/api/lyric_request_scheduler.dar
 enum ResultSource { qq, kugou, ne, amll }
 
 const int _lyricCacheMaxSize = 64;
+const int lyricCacheByteLimit = 16 * 1024 * 1024;
 const int _amllSearchLimit = 30;
 const int _preferredSourceSearchLimit = 12;
 const int _searchQueryLimit = 5;
@@ -38,15 +39,46 @@ const Duration _unifiedSearchTimeLimit = Duration(seconds: 17);
 const Duration _onlineSourceFallbackTimeLimit = Duration(seconds: 24);
 const Duration _preferredSourceBudget = Duration(seconds: 12);
 final Map<String, (Future<Lyric?>, LyricRequestToken?)> _lyricFetchCache = {};
-final Map<String, Lyric> _lyricResultCache = {};
-final List<String> _lyricCacheAccessOrder = [];
+final _lyricResultCache = <String, ({Lyric lyric, int bytes})>{};
+int _lyricCacheBytes = 0;
+
+typedef LyricTrackKey = ({
+  String path,
+  String title,
+  String artist,
+  String? album,
+  int duration,
+});
+
+LyricTrackKey lyricTrackKey(Audio audio) => (
+  path: audio.path,
+  title: audio.title,
+  artist: audio.artist,
+  album: audio.album,
+  duration: audio.duration,
+);
+
+// 只保留已通过自动匹配的来源 ID，搜索过期且断网时仍能找到对应的正文。
+final _verifiedMatches = <(ResultSource, LyricTrackKey), String>{};
+
+void _rememberMatch(Audio audio, SongSearchResult result, Lyric lyric) {
+  final id = _onlineResultKey(result);
+  if (!identical(_lyricResultCache[id]?.lyric, lyric)) return;
+  final key = (result.source, lyricTrackKey(audio));
+  _verifiedMatches.remove(key);
+  _verifiedMatches[key] = id;
+  if (_verifiedMatches.length > _lyricCacheMaxSize) {
+    _verifiedMatches.remove(_verifiedMatches.keys.first);
+  }
+}
 
 void clearOnlineLyricCache() {
   LyricRequestScheduler.instance.cancelInteractive();
   net_api.clearLyricSearchCache();
   _lyricFetchCache.clear();
   _lyricResultCache.clear();
-  _lyricCacheAccessOrder.clear();
+  _lyricCacheBytes = 0;
+  _verifiedMatches.clear();
 }
 
 String _cacheKey({
@@ -66,6 +98,60 @@ String _cacheKey({
       : '';
 }
 
+// 按 UTF-16 文本和行、逐字对象估算驻留体积，避免为计量再序列化一次。
+int estimateLyricBytes(Lyric lyric) {
+  int text(String? value) => (value?.length ?? 0) * 2;
+  int words(List<SyncLyricWord> items) {
+    var bytes = 0;
+    for (final word in items) {
+      bytes += 96 + text(word.content);
+      for (final ruby in word.ruby ?? const <RubyTag>[]) {
+        bytes += 48 + text(ruby.text);
+      }
+    }
+    return bytes;
+  }
+
+  var bytes = text(lyric.rawText);
+  for (final line in lyric.lines) {
+    bytes +=
+        128 +
+        text(line.translation) +
+        text(line.romanLyric) +
+        text(line.secondary) +
+        text(line.agent);
+    if (line is UnsyncLyricLine) bytes += text(line.content);
+    if (line is SyncLyricLine) {
+      bytes +=
+          words(line.words) +
+          words(line.bgWords) +
+          text(line.bgText) +
+          text(line.bgTranslation);
+      final bg = line.bg;
+      if (bg != null) {
+        bytes += text(bg.text) + text(bg.translation) + text(bg.romanLyric);
+        if (!identical(bg.words, line.bgWords)) bytes += words(bg.words);
+      }
+    }
+    if (bytes > lyricCacheByteLimit) break;
+  }
+  return bytes;
+}
+
+void _removeCachedLyric(String key) {
+  final removed = _lyricResultCache.remove(key);
+  if (removed == null) return;
+  _lyricCacheBytes -= removed.bytes;
+  _verifiedMatches.removeWhere((_, id) => id == key);
+}
+
+Lyric? _cachedLyric(String key) {
+  final entry = _lyricResultCache.remove(key);
+  if (entry == null) return null;
+  _lyricResultCache[key] = entry;
+  return entry.lyric;
+}
+
 void cacheLyric({
   String? qqSongId,
   String? kugouSongHash,
@@ -79,16 +165,15 @@ void cacheLyric({
     neSongId: neSongId,
     amllTtmlFile: amllTtmlFile,
   );
-  if (key.isEmpty) return;
-
-  _lyricResultCache[key] = lyric;
-
-  _lyricCacheAccessOrder.remove(key);
-  _lyricCacheAccessOrder.add(key);
-
-  while (_lyricResultCache.length > _lyricCacheMaxSize) {
-    final oldestKey = _lyricCacheAccessOrder.removeAt(0);
-    _lyricResultCache.remove(oldestKey);
+  if (key.isEmpty || lyric.isEmpty) return;
+  final bytes = estimateLyricBytes(lyric) + key.length * 2;
+  _removeCachedLyric(key);
+  if (bytes > lyricCacheByteLimit) return;
+  _lyricResultCache[key] = (lyric: lyric, bytes: bytes);
+  _lyricCacheBytes += bytes;
+  while (_lyricResultCache.length > _lyricCacheMaxSize ||
+      _lyricCacheBytes > lyricCacheByteLimit) {
+    _removeCachedLyric(_lyricResultCache.keys.first);
   }
 }
 
@@ -104,14 +189,7 @@ Lyric? getCachedLyric({
     neSongId: neSongId,
     amllTtmlFile: amllTtmlFile,
   );
-  if (key.isEmpty) return null;
-
-  final lyric = _lyricResultCache[key];
-  if (lyric != null) {
-    _lyricCacheAccessOrder.remove(key);
-    _lyricCacheAccessOrder.add(key);
-  }
-  return lyric;
+  return _cachedLyric(key);
 }
 
 Duration _remainingDuration(Duration budget, Stopwatch stopwatch) {
@@ -149,36 +227,52 @@ Future<({Lyric? lyric, int attempts})> _loadFirstValidLyric(
   final candidateLimit = min(maxCandidates, ranked.length);
   var attempts = 0;
 
+  Future<Lyric?> tryCandidate(
+    SongSearchResult candidate,
+    Duration timeout,
+  ) async {
+    try {
+      final lyric = await loadLyric(candidate, timeout).timeout(timeout);
+      if (lyric == null || lyric.lines.isEmpty) return null;
+      candidate.lyricType = lyric.isWordByWord ? '逐字' : '逐行';
+      return lyric;
+    } catch (error, trace) {
+      log.onlineLyric.warn(
+        'legacy',
+        'Preferred lyric validation failed: ${error.runtimeType}',
+        stackTrace: trace,
+      );
+      return null;
+    }
+  }
+
   for (var offset = 0; offset < candidateLimit; offset += batchSize) {
-    final remaining = _remainingDuration(timeLimit, stopwatch);
-    if (remaining == Duration.zero) break;
-
     final end = min(offset + batchSize, candidateLimit);
-    final batch = ranked.sublist(offset, end);
-    attempts += batch.length;
-    final timeout = _shorterDuration(remaining, candidateTimeout);
-    final loaded = await Future.wait(
-      batch.map((candidate) async {
-        try {
-          final lyric = await loadLyric(candidate, timeout).timeout(timeout);
-          if (lyric == null || lyric.lines.isEmpty) return null;
-          candidate.lyricType = lyric.isWordByWord ? '逐字' : '逐行';
-          return lyric;
-        } catch (error, trace) {
-          log.onlineLyric.warn(
-            'legacy',
-            'Preferred lyric validation failed: ${error.runtimeType}',
-            stackTrace: trace,
-          );
-          return null;
-        }
-      }),
-    );
+    final pending = <Future<Lyric?>>[];
+    for (var i = offset; i < end; i++) {
+      // 首选快速命中就省掉备用请求，慢时仍并行，按排名取第一个成功结果。
+      if (pending.isNotEmpty) {
+        final first = await pending.first.timeout(
+          const Duration(milliseconds: 250),
+          onTimeout: () => null,
+        );
+        if (first != null) break;
+      }
+      final remaining = _remainingDuration(timeLimit, stopwatch);
+      if (remaining == Duration.zero ||
+          currentLyricRequestToken?.isCancelled == true) {
+        break;
+      }
+      pending.add(
+        tryCandidate(ranked[i], _shorterDuration(remaining, candidateTimeout)),
+      );
+      attempts++;
+    }
 
-    // Future.wait 保留候选排名，记录的单曲来源必须和最终返回的歌词一致。
-    for (final (index, lyric) in loaded.indexed) {
+    for (final (index, request) in pending.indexed) {
+      final lyric = await request;
       if (lyric == null) continue;
-      onHit?.call(batch[index]);
+      onHit?.call(ranked[offset + index]);
       return (lyric: lyric, attempts: attempts);
     }
   }
@@ -203,7 +297,7 @@ Future<Lyric?> _preferredLoadOnce(
       : _loadOnlineLyricResult(candidate, timeout: timeout);
 }
 
-Future<List<SongSearchResult>> _searchPreferredQuery(
+Future<List<SongSearchResult>?> _searchPreferredQuery(
   String query,
   Audio audio,
   ResultSource source,
@@ -227,11 +321,7 @@ Future<List<SongSearchResult>> _searchPreferredQuery(
       return await searchWithTimeout(query, audio, source, searchTimeout);
     }
     if (search != null) {
-      return await search(
-        query,
-        audio,
-        source,
-      ).timeout(searchTimeout, onTimeout: () => const <SongSearchResult>[]);
+      return await search(query, audio, source).timeout(searchTimeout);
     }
     return await _searchPreferredSource(query, audio, source, searchTimeout);
   } catch (error, trace) {
@@ -240,7 +330,7 @@ Future<List<SongSearchResult>> _searchPreferredQuery(
       '[preferred] query failed: ${error.runtimeType}',
       stackTrace: trace,
     );
-    return const <SongSearchResult>[];
+    return null;
   }
 }
 
@@ -391,10 +481,21 @@ Future<({Lyric? lyric, int attemptsRemaining})> _preferredExactFromBatches({
         ),
       ),
     );
+    if (currentLyricRequestToken?.isCancelled == true) break;
+    final matchKey = (source, lyricTrackKey(audio));
+    if (resultGroups.every((items) => items == null)) {
+      final id = _verifiedMatches[matchKey];
+      final lyric = id == null ? null : _cachedLyric(id);
+      if (lyric != null) {
+        return (lyric: lyric, attemptsRemaining: attemptsRemaining);
+      }
+      continue;
+    }
+    _verifiedMatches.remove(matchKey);
     final exactCandidates = <SongSearchResult>[];
     _classifyPreferredResults(
       audio,
-      resultGroups.expand((results) => results),
+      resultGroups.whereType<List<SongSearchResult>>().expand((items) => items),
       seen: seen,
       exactCandidates: exactCandidates,
       manualFallbacks: manualFallbacks,
@@ -493,7 +594,7 @@ Future<Lyric?> getLyricFromPreferredSource(
   Future<Lyric?> Function(SongSearchResult result, Duration timeout)?
   loadLyricWithTimeout,
   Duration timeLimit = _preferredTotalTimeout,
-  bool allowUnmatchedFirstResult = true,
+  bool allowUnmatchedFirstResult = false,
   void Function(SongSearchResult result)? onHit,
 }) async {
   final searchQueries = buildOnlineLyricSearchQueries(audio);
@@ -549,6 +650,9 @@ _lyricFromSource(
                 ))
             .timeout(sourceBudget);
     if (lyric != null && lyric.lines.isNotEmpty) {
+      if (currentLyricRequestToken?.isCancelled == true) return null;
+      final hit = hitResult;
+      if (hit != null) _rememberMatch(audio, hit, lyric);
       log.onlineLyric.info('legacy', '[fallback] lyric found from $source');
       return (lyric: lyric, source: source, result: hitResult);
     }
@@ -640,6 +744,7 @@ getLyricWithSourceFallback(
       found = null;
     } finally {
       running--;
+      if (currentLyricRequestToken?.isCancelled == true) finish(null);
       if (!completer.isCompleted) {
         log.onlineLyric.info(
           'legacy',
@@ -678,7 +783,7 @@ getLyricWithSourceFallback(
   return result;
 }
 
-Future<List<SongSearchResult>> _searchPreferredSource(
+Future<List<SongSearchResult>?> _searchPreferredSource(
   String query,
   Audio audio,
   ResultSource source,
@@ -1002,11 +1107,13 @@ Set<String> _normalizedArtistParts(String value) {
 }
 
 String _normalizeArtistMatchText(String value) {
-  final normalized = _normalizeExactMatchText(value);
-  if (RegExp(r'^the[a-z0-9]').hasMatch(normalized)) {
-    return normalized.substring(3);
-  }
-  return normalized;
+  final name = value.trim().replaceFirst(
+    RegExp(r'^the\s+', caseSensitive: false),
+    '',
+  );
+  final exact = _normalizeExactMatchText(name);
+  final normalized = normalizeLyricMatchText(exact);
+  return normalized.isEmpty ? exact : normalized;
 }
 
 int _titleMatchQuality(String audioTitle, String resultTitle) {
@@ -1090,12 +1197,15 @@ bool _isVersionDurationCompatible(Audio audio, SongSearchResult result) {
 
 bool _isCompatibleAggregateMatch(Audio audio, SongSearchResult result) {
   final untaggedParts = _untaggedFileNameParts(audio);
+  // 有歌手标签时优先用标签，避免同名、时长相近的其他歌手被自动选中。
+  if (_artistMatchQuality(audio.artist, result.artists) == 0) return false;
   if (untaggedParts != null) {
     final titleQuality = _matchTitleQuality(audio, result.title);
     if (titleQuality == 0) return false;
     final artistQuality = _matchArtistQuality(audio, result.artists);
     if (titleQuality == 2 && artistQuality == 2) return true;
     if (artistQuality != 2) {
+      if (untaggedParts.length > 1 && artistQuality == 0) return false;
       return titleQuality == 2 && _durationMatchQuality(audio, result) >= 3;
     }
     return _isVersionDurationCompatible(audio, result);
@@ -1112,7 +1222,7 @@ bool _isCompatibleAggregateMatch(Audio audio, SongSearchResult result) {
   final match = _scoreMatch(audio, result);
   if (match.isReliable) return true;
 
-  // 精确标题且时长高度一致时，允许来源的歌手字段缺失或写法异常。
+  // 歌手缺失时仍允许精确标题和高度一致的时长兜底。
   return titleQuality == 2 && _durationMatchQuality(audio, result) >= 3;
 }
 
@@ -1629,7 +1739,10 @@ Future<List<SongSearchResult>> uniSearch(
       i,
       bestBySource,
       stopwatch,
-      allowed,
+      [
+        for (final source in allowed)
+          if (!bestBySource.containsKey(source)) source,
+      ],
       onSourceArrived: (source, list) {
         if (activeRound != i) return;
         if (bestBySource.containsKey(source)) return;
@@ -1708,7 +1821,7 @@ Future<List<List<SongSearchResult>>> _uniSearchSourceResults(
   void Function(ResultSource, List<SongSearchResult>)? onSourceArrived,
 }) {
   const int perSourceSearchLimit = 6;
-  final futures = <ResultSource, Future<List<SongSearchResult>>>{
+  final futures = <ResultSource, Future<List<SongSearchResult>?>>{
     if (sources.contains(ResultSource.kugou))
       ResultSource.kugou: _searchKugouWithTimeout(
         searchQuery,
@@ -1739,18 +1852,19 @@ Future<List<List<SongSearchResult>>> _uniSearchSourceResults(
       ),
   };
   for (final entry in futures.entries) {
-    entry.value.then(
-      (list) {
-        if (list.isNotEmpty) onSourceArrived?.call(entry.key, list);
-      },
-      onError: (Object _) {},
-    );
+    entry.value.then((list) {
+      if (list != null && list.isNotEmpty) {
+        onSourceArrived?.call(entry.key, list);
+      }
+    }, onError: (Object _) {});
   }
   final empty = List<List<SongSearchResult>>.generate(
     futures.length,
     (_) => <SongSearchResult>[],
   );
-  return Future.wait(futures.values, eagerError: false).timeout(
+  return Future.wait(
+    futures.values.map((future) async => await future ?? <SongSearchResult>[]),
+  ).timeout(
     _shorterDuration(remaining, const Duration(seconds: 6)),
     onTimeout: () {
       log.onlineLyric.warn(
@@ -1792,7 +1906,7 @@ Future<List<SongSearchResult>> _uniSearchPickResults(
   );
 }
 
-Future<List<SongSearchResult>> _searchKugouWithTimeout(
+Future<List<SongSearchResult>?> _searchKugouWithTimeout(
   String query,
   Audio audio,
   int seconds,
@@ -1802,7 +1916,12 @@ Future<List<SongSearchResult>> _searchKugouWithTimeout(
   try {
     log.onlineLyric.debug('legacy', '[KG] searching');
     final kugouResults = await net_api
-        .kgSearchLyric(keyword: query, pageSize: limit, timeout: timeout)
+        .kgSearchLyric(
+          keyword: query,
+          pageSize: limit,
+          timeout: timeout,
+          throwOnFailure: true,
+        )
         .timeout(
           Duration(seconds: seconds),
           onTimeout: () => throw TimeoutException('KG search timeout'),
@@ -1822,11 +1941,11 @@ Future<List<SongSearchResult>> _searchKugouWithTimeout(
     return results;
   } catch (err) {
     log.onlineLyric.warn('legacy', '[KG] search failed: ${err.runtimeType}');
-    return [];
+    return null;
   }
 }
 
-Future<List<SongSearchResult>> _searchQQWithTimeout(
+Future<List<SongSearchResult>?> _searchQQWithTimeout(
   String query,
   Audio audio,
   int seconds,
@@ -1836,7 +1955,12 @@ Future<List<SongSearchResult>> _searchQQWithTimeout(
   try {
     log.onlineLyric.debug('legacy', '[QQ] searching');
     final qqResults = await net_api
-        .qqSearchLyric(keyword: query, pageSize: limit, timeout: timeout)
+        .qqSearchLyric(
+          keyword: query,
+          pageSize: limit,
+          timeout: timeout,
+          throwOnFailure: true,
+        )
         .timeout(
           Duration(seconds: seconds),
           onTimeout: () => throw TimeoutException('QQ search timeout'),
@@ -1853,11 +1977,11 @@ Future<List<SongSearchResult>> _searchQQWithTimeout(
     return results;
   } catch (err) {
     log.onlineLyric.warn('legacy', '[QQ] search failed: ${err.runtimeType}');
-    return [];
+    return null;
   }
 }
 
-Future<List<SongSearchResult>> _searchNEWithTimeout(
+Future<List<SongSearchResult>?> _searchNEWithTimeout(
   String query,
   Audio audio,
   int seconds,
@@ -1867,7 +1991,12 @@ Future<List<SongSearchResult>> _searchNEWithTimeout(
   try {
     log.onlineLyric.debug('legacy', '[NE] searching');
     final neResults = await net_api
-        .neSearchLyric(keyword: query, pageSize: limit, timeout: timeout)
+        .neSearchLyric(
+          keyword: query,
+          pageSize: limit,
+          timeout: timeout,
+          throwOnFailure: true,
+        )
         .timeout(
           Duration(seconds: seconds),
           onTimeout: () => throw TimeoutException('NE search timeout'),
@@ -1884,11 +2013,11 @@ Future<List<SongSearchResult>> _searchNEWithTimeout(
     return results;
   } catch (err) {
     log.onlineLyric.warn('legacy', '[NE] search failed: ${err.runtimeType}');
-    return [];
+    return null;
   }
 }
 
-Future<List<SongSearchResult>> _searchAMLLWithTimeout(
+Future<List<SongSearchResult>?> _searchAMLLWithTimeout(
   String query,
   Audio audio,
   int seconds,
@@ -1917,7 +2046,7 @@ Future<List<SongSearchResult>> _searchAMLLWithTimeout(
     return results;
   } catch (err) {
     log.onlineLyric.warn('legacy', '[AMLL] search failed: ${err.runtimeType}');
-    return [];
+    return null;
   }
 }
 

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
 import 'dart:math' show max, min;
 
@@ -309,34 +308,38 @@ int? lyricHighlightDeadlineMsForLine(Lyric lyric, int lineIndex) {
 typedef _CachedLocalLyric = ({Lyric lyric, bool isExternal});
 
 class _LyricCache {
-  final LinkedHashMap<String, _CachedLocalLyric> _cache = LinkedHashMap();
+  final _cache = <String, ({_CachedLocalLyric value, int bytes})>{};
+  int _bytes = 0;
 
   _CachedLocalLyric? get(String path) {
-    final lyric = _cache[path];
-    if (lyric != null) {
-      _cache.remove(path);
-      _cache[path] = lyric;
-    }
-    return lyric;
+    final entry = _cache.remove(path);
+    if (entry == null) return null;
+    _cache[path] = entry;
+    return entry.value;
   }
 
   bool containsKey(String path) => _cache.containsKey(path);
 
   void put(String path, _CachedLocalLyric lyric) {
-    if (_cache.containsKey(path)) {
-      _cache.remove(path);
-    } else if (_cache.length >= _kLyricCacheCapacity) {
-      _cache.remove(_cache.keys.first);
+    if (_cache[path]?.value == lyric) return;
+    remove(path);
+    final bytes = estimateLyricBytes(lyric.lyric) + path.length * 2;
+    if (bytes > lyricCacheByteLimit) return;
+    _cache[path] = (value: lyric, bytes: bytes);
+    _bytes += bytes;
+    while (_cache.length > _kLyricCacheCapacity ||
+        _bytes > lyricCacheByteLimit) {
+      remove(_cache.keys.first);
     }
-    _cache[path] = lyric;
   }
 
   void remove(String path) {
-    _cache.remove(path);
+    _bytes -= _cache.remove(path)?.bytes ?? 0;
   }
 
   void clear() {
     _cache.clear();
+    _bytes = 0;
   }
 }
 
@@ -370,7 +373,8 @@ class LyricService extends ChangeNotifier {
   int _lyricRequestToken = 0;
   int _prefetchGeneration = 0;
   final Map<String, Future<_CachedLocalLyric?>> _lyricPrefetches = {};
-  String? _activeLyricPath;
+  LyricTrackKey? _activeLyricTrack;
+  String? get _activeLyricPath => _activeLyricTrack?.path;
 
   final LyricWritePromptHistory _lyricWritePromptHistory =
       LyricWritePromptHistory();
@@ -1088,12 +1092,13 @@ class LyricService extends ChangeNotifier {
     });
   }
 
-  int _beginLyricRequest(String path) {
+  int _beginLyricRequest(Audio audio) {
     LyricRequestScheduler.instance.beginInteractive();
     currLyricFuture.ignore();
     // 同一首歌重新取词时保留当前歌词，避免刷新/换源失败后闪空。
-    final keepCurrent = path == _activeLyricPath && _currLyric != null;
-    _activeLyricPath = path;
+    final track = lyricTrackKey(audio);
+    final keepCurrent = track == _activeLyricTrack && _currLyric != null;
+    _activeLyricTrack = track;
     _lyricRequestToken += 1;
     if (!keepCurrent) {
       _currLyric = null;
@@ -1291,7 +1296,7 @@ class LyricService extends ChangeNotifier {
     if (nowPlaying == null) return;
     final audioPath = nowPlaying.path;
     unawaited(LyricManualOffset.instance.bind(audioPath));
-    final requestToken = _beginLyricRequest(audioPath);
+    final requestToken = _beginLyricRequest(nowPlaying);
     _activeLyricSourceType = LyricSourceType.local;
     _activeLocalIsExternal = null;
     final lyricSource = lyricSources[audioPath];
@@ -1333,7 +1338,7 @@ class LyricService extends ChangeNotifier {
     if (lyricSource.source == LyricSourceType.local) {
       return _loadLocalLyric(audioPath, notifyFailure: true);
     }
-    return _runSavedOnlineLyric(
+    final online = await _runSavedOnlineLyric(
       () => getOnlineLyric(
         qqSongId: lyricSource.qqSongId,
         kugouSongHash: lyricSource.kugouSongHash,
@@ -1345,6 +1350,16 @@ class LyricService extends ChangeNotifier {
         durationSec: nowPlaying.duration,
       ),
     );
+    if (online != null ||
+        requestToken != _lyricRequestToken ||
+        settings.lyricMatchMode == LyricMatchMode.onlineOnly) {
+      return online;
+    }
+    final local = await _loadLocalLyric(audioPath);
+    if (local != null && requestToken == _lyricRequestToken) {
+      _activeLyricSourceType = LyricSourceType.local;
+    }
+    return local;
   }
 
   /// 按全局匹配方式决定本地 / 在线的尝试顺序。
@@ -1623,7 +1638,7 @@ class LyricService extends ChangeNotifier {
     final nowPlaying = _getNowPlaying();
     if (nowPlaying == null) return;
     final audioPath = nowPlaying.path;
-    final requestToken = _beginLyricRequest(audioPath);
+    final requestToken = _beginLyricRequest(nowPlaying);
     _activeLyricSourceType = LyricSourceType.local;
     _activeLocalIsExternal = null;
 
@@ -1786,7 +1801,7 @@ class LyricService extends ChangeNotifier {
     final nowPlaying = _getNowPlaying();
     if (nowPlaying == null) return;
     final audioPath = nowPlaying.path;
-    final requestToken = _beginLyricRequest(audioPath);
+    final requestToken = _beginLyricRequest(nowPlaying);
     currLyricFuture = _onlineLyricFuture(nowPlaying, audioPath, requestToken);
     final future = currLyricFuture;
     future.then((value) {
@@ -1851,7 +1866,7 @@ class LyricService extends ChangeNotifier {
     final nowPlaying = _getNowPlaying();
     if (nowPlaying == null) return;
     final audioPath = nowPlaying.path;
-    final requestToken = _beginLyricRequest(audioPath);
+    final requestToken = _beginLyricRequest(nowPlaying);
     _activeLyricSourceType = LyricSourceType.local;
     _activeLocalIsExternal = true; // useSpecificLyric 由用户手动选择外置文件触发
 
