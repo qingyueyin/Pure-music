@@ -357,7 +357,7 @@ function Update-RunnerRcVersion([string]$version) {
     $content = $content -replace '(?m)^#define\s+PRODUCT_VERSION\s+"[^"]*"', "#define PRODUCT_VERSION `"$major.$minor.$patch`""
     $content = $content -replace '(?m)^#define\s+FILE_VERSION_STR\s+"[^"]*"', "#define FILE_VERSION_STR `"$major.$minor.$patch.$build`""
 
-    Set-Content -Path $runnerRcPath -Value $content -Encoding UTF8 -NoNewline
+    [System.IO.File]::WriteAllText($runnerRcPath, $content, [System.Text.UTF8Encoding]::new($false))
     Write-Host "Synced Runner.rc: ProductVersion=$major.$minor.$patch, FileVersion=$major.$minor.$patch.$build" -ForegroundColor Gray
 }
 
