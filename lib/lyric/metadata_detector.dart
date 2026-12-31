@@ -1,11 +1,19 @@
 import 'package:pure_music/lyric/exclude_data.dart';
 
-final List<String> _metadataLabels =
-    defaultExcludeKeywords
-        .map((label) => label.trim().toLowerCase())
-        .where((label) => label.isNotEmpty)
-        .toList(growable: false)
-      ..sort((a, b) => b.length.compareTo(a.length));
+final _metadataLabelsByInitial = _indexMetadataLabels();
+
+Map<int, List<String>> _indexMetadataLabels() {
+  final labels = <int, List<String>>{};
+  for (final keyword in defaultExcludeKeywords) {
+    final label = keyword.trim().toLowerCase();
+    if (label.isEmpty) continue;
+    (labels[label.codeUnitAt(0)] ??= []).add(label);
+  }
+  return labels;
+}
+
+List<String> _candidateLabels(String text) =>
+    _metadataLabelsByInitial[text.codeUnitAt(0)] ?? const [];
 
 final Set<String> _structuredChineseCreditBases = <String>{
   ...defaultExcludeKeywords.where(
@@ -533,7 +541,7 @@ bool _isEnglishCreditHead(String text) {
   if (normalized.isEmpty) return false;
   if (_isStructuredEnglishCreditLabel(normalized)) return true;
   final lower = normalized.toLowerCase();
-  for (final label in _metadataLabels) {
+  for (final label in _candidateLabels(lower)) {
     if (lower == label || lower.startsWith('$label ')) return true;
   }
   final tokens = lower
@@ -610,7 +618,7 @@ bool isLyricMetadataText(String text) {
   }
 
   final normalized = cleaned.toLowerCase();
-  for (final label in _metadataLabels) {
+  for (final label in _candidateLabels(normalized)) {
     if (!normalized.startsWith(label)) continue;
     final remainder = normalized.substring(label.length).trimLeft();
     if (remainder.startsWith(':') || remainder.startsWith('：')) return true;

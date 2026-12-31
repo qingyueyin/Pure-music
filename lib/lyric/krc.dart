@@ -44,7 +44,7 @@ class Krc extends Lyric {
         final tag = item.substring(bracketStart + 1, bracketEnd);
         var splitedTag = tag.split(':');
         final tagName = splitedTag.firstOrNull;
-        if (tagName?.contains('language') == true) {
+        if (splitedTag.length > 1 && tagName?.contains('language') == true) {
           languageFrame = splitedTag[1];
         }
       }
@@ -142,6 +142,7 @@ class KrcLine extends SyncLyricLine {
 
   static KrcLine? fromLine(String line, [String? translation, int offset = 0]) {
     final splitedLine = line.split(']');
+    if (splitedLine.length < 2) return null;
     final from = splitedLine[0].indexOf('[') + 1;
     final splitedTime = splitedLine[0].substring(from).split(',');
 

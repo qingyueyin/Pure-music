@@ -169,7 +169,7 @@ List<SyncLyricLine> parseWordByWordLrc(String content) {
   SyncLyricLine? prevLine;
   final agentBySinger = <String, String>{};
   String? currentAgent;
-  final wordByWordRe = RegExp(r'\[(\d{1,3}):(\d{2})\.(\d{1,3})\]([^\[\]]*)');
+  final wordByWordRe = RegExp(r'\[(\d{1,3}):(\d{2})(?:\.(\d*))?\]([^\[\]]*)');
 
   for (final raw in content.split(RegExp(r'\r?\n'))) {
     final line = raw.trim();
@@ -180,7 +180,7 @@ List<SyncLyricLine> parseWordByWordLrc(String content) {
     SyncLyricWord? prevWord;
 
     for (final m in wordByWordRe.allMatches(line)) {
-      final startMs = _parseTimeToMs(m.group(1)!, m.group(2)!, m.group(3)!);
+      final startMs = _parseTimeToMs(m.group(1)!, m.group(2)!, m.group(3) ?? '');
       final wordText = m.group(4)!;
 
       if (wordText.isEmpty && words.isEmpty) continue;

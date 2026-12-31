@@ -65,7 +65,9 @@ class Qrc extends Lyric {
         if (parts.length >= 2) {
           final mins = int.tryParse(parts[0]) ?? 0;
           final secs = double.tryParse(parts[1]) ?? 0.0;
-          final transTimeMs = (mins * 60000 + (secs * 1000).round());
+          final milliseconds = secs * 1000;
+          if (!milliseconds.isFinite) continue;
+          final transTimeMs = mins * 60000 + milliseconds.round();
           final t = transLine
               .replaceAll(RegExp(r'\[\d{2}:\d{2}\.\d{2,}\]'), '')
               .trim();
@@ -137,6 +139,7 @@ class QrcLine extends SyncLyricLine {
 
   static QrcLine? fromLine(String line, [String? translation, int offset = 0]) {
     final splitedLine = line.split(']');
+    if (splitedLine.length < 2) return null;
     final from = splitedLine[0].indexOf('[') + 1;
     final splitedTime = splitedLine[0].substring(from).split(',');
 

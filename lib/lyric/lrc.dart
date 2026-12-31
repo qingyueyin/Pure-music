@@ -107,40 +107,36 @@ class LrcLine extends UnsyncLyricLine {
     return isLyricMetadataText(text);
   }
 
+  static int? _startMs(String tag, int offset) {
+    final parts = tag.split(':');
+    if (parts.length < 2) return null;
+    final minute = int.tryParse(parts[0]);
+    final second = double.tryParse(parts[1]);
+    if (minute == null || second == null) return null;
+    final ms = (minute * 60.0 + second) * 1000;
+    if (!ms.isFinite || ms.abs() > _maxDurationMs) return null;
+    final start = ms.toInt() - offset;
+    return start > _maxDurationMs ? null : max(start, 0);
+  }
+
   /// line: [mm:ss.msmsms]content
   static LrcLine? fromLine(String line, [int? offset]) {
-    if (line.trim().isEmpty) {
-      return null;
+    var left = line.indexOf('[');
+    var right = -1;
+    int? start;
+    while (left >= 0) {
+      right = line.indexOf(']', left + 1);
+      if (right < 0) return null;
+      start = _startMs(line.substring(left + 1, right), offset ?? 0);
+      if (start != null) break;
+      left = line.indexOf('[', left + 1);
     }
+    if (start == null) return null;
 
-    final left = line.indexOf('[');
-    final right = line.indexOf(']');
-
-    if (left == -1 || right == -1) {
-      return null;
+    var content = line.substring(right + 1).trim();
+    if (content.contains('[')) {
+      content = content.replaceAll(RegExp(r'\[\d{2}:\d{2}\.\d{2,}\]'), '');
     }
-
-    var lrcTimeString = line.substring(left + 1, right);
-
-    // replace [mm:ss.msms...] with ""
-    var content = line
-        .substring(right + 1)
-        .trim()
-        .replaceAll(RegExp(r'\[\d{2}:\d{2}\.\d{2,}\]'), '');
-
-    var timeList = lrcTimeString.split(':');
-    int? minute;
-    double? second;
-    if (timeList.length >= 2) {
-      minute = int.tryParse(timeList[0]);
-      second = double.tryParse(timeList[1]);
-    }
-
-    if (minute == null || second == null) {
-      return null;
-    }
-
-    var inMilliseconds = ((minute * 60 + second) * 1000).toInt();
 
     final isMetadata = content.isNotEmpty && isLyricMetadataLine(content);
 
@@ -159,7 +155,7 @@ class LrcLine extends UnsyncLyricLine {
     }
 
     return LrcLine(
-      Duration(milliseconds: max(inMilliseconds - (offset ?? 0), 0)),
+      Duration(milliseconds: start),
       primaryContent,
       requiredIsBlank: primaryContent.isEmpty,
       isMetadata: isMetadata,
@@ -167,6 +163,8 @@ class LrcLine extends UnsyncLyricLine {
     );
   }
 }
+
+const _maxDurationMs = 0x7FFFFFFFFFFFFFFF ~/ Duration.microsecondsPerMillisecond;
 
 class Lrc extends Lyric {
   Lrc(super.lines, super.source, [super.rawText]);
@@ -1247,6 +1245,8 @@ class Lrc extends Lyric {
   }
 
   static bool _isWordTimedParenFormat(String text) {
+    // 普通歌词没有括号时间戳，避免从每个非空字符重复扫描到行尾。
+    if (!RegExp(r'\(\d+,\d+\)').hasMatch(text)) return false;
     return RegExp(r'\S.*?\(\d+,\d+\)').hasMatch(text);
   }
 
@@ -1271,11 +1271,14 @@ class Lrc extends Lyric {
         final seconds = int.tryParse(parts[1].trim());
         final fraction = double.tryParse('0.${parts[2].trim()}');
         if (seconds == null || fraction == null) continue;
-        return ((minutes * 60 + seconds + fraction) * 1000).round();
+        final ms = (minutes * 60 + seconds + fraction) * 1000;
+        if (!ms.isFinite) continue;
+        return ms.round();
       }
       final seconds = double.tryParse(parts[1].trim());
       if (seconds == null) continue;
-      return ((minutes * 60 + seconds) * 1000).round();
+      final ms = (minutes * 60 + seconds) * 1000;
+      if (ms.isFinite) return ms.round();
     }
     return null;
   }
@@ -1299,7 +1302,7 @@ class Lrc extends Lyric {
     final offsetMs = offsetInMilliseconds ?? 0;
     final lengthMs = _parseSongLengthMs(lrcLines);
 
-    final timeTagRe = RegExp(r'\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]');
+    final timeTagRe = RegExp(r'\[(\d{1,3}):(\d{2}(?:\.\d*)?)\]');
     final syllablePattern = RegExp(r'([^\(]*?)\((\d+),(\d+)\)');
     final attributePattern = RegExp(r'^\[(\d+)\]');
 
@@ -1736,33 +1739,31 @@ class Lrc extends Lyric {
     final offsetMs = offsetInMilliseconds ?? 0;
     final lengthMs = _parseSongLengthMs(lrcLines);
 
-    final timeTagRe = RegExp(r'\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]');
+    final timeTagRe = RegExp(r'\[(\d{1,3}):(\d{2}(?:\.\d*)?)\]');
     final wordTagRe = RegExp(r'<(\d+:\d+\.\d+|\d+)>([^<]*)');
 
-    int? parseTimeTagToMs(String timeStr) {
+    int? parseRawTimeTag(String timeStr) {
+      final int? rawMs;
       if (timeStr.contains(':')) {
         final p = timeStr.split(':');
         if (p.length != 2) return null;
         final wm = int.tryParse(p[0]);
         final ws = double.tryParse(p[1]);
         if (wm == null || ws == null) return null;
-        return max(((wm * 60 + ws) * 1000).round() - offsetMs, 0);
+        final ms = (wm * 60.0 + ws) * 1000;
+        if (!ms.isFinite) return null;
+        rawMs = ms.round();
+      } else {
+        rawMs = int.tryParse(timeStr);
       }
-      final rawMs = int.tryParse(timeStr);
-      if (rawMs == null) return null;
-      return max(rawMs - offsetMs, 0);
+      return rawMs != null && rawMs <= _maxDurationMs ? rawMs : null;
     }
 
-    int? parseRawTimeTag(String timeStr) {
-      if (timeStr.contains(':')) {
-        final p = timeStr.split(':');
-        if (p.length != 2) return null;
-        final wm = int.tryParse(p[0]);
-        final ws = double.tryParse(p[1]);
-        if (wm == null || ws == null) return null;
-        return ((wm * 60 + ws) * 1000).round();
-      }
-      return int.tryParse(timeStr);
+    int? parseTimeTagToMs(String timeStr) {
+      final rawMs = parseRawTimeTag(timeStr);
+      if (rawMs == null) return null;
+      final ms = rawMs - offsetMs;
+      return ms > _maxDurationMs ? null : max(ms, 0);
     }
 
     // 预计算整首歌的近似总时长，用于把元数据过滤限制在首尾附近。
@@ -2416,7 +2417,15 @@ class Lrc extends Lyric {
         if (timeStr == null) continue;
 
         final wordStartMs = parseTimeTagToMs(timeStr);
-        if (wordStartMs == null) continue;
+        if (wordStartMs == null) {
+          if (text.isEmpty) continue;
+          if (words.isEmpty) {
+            words.add(EnhancedLrcWord(start, Duration.zero, text));
+          } else {
+            words.last.content += text;
+          }
+          continue;
+        }
         if (text.isEmpty) {
           explicitLineEndMs = wordStartMs;
           continue;
