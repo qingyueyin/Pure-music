@@ -87,6 +87,7 @@ class FrostedChrome extends StatelessWidget {
           child: RepaintBoundary(
             child: BackdropFilter(
               filter: blurFilter,
+              blendMode: BlendMode.src,
               child: ColoredBox(color: color),
             ),
           ),

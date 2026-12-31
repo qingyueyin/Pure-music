@@ -199,6 +199,7 @@ class _AppBackgroundState extends State<_AppBackground> {
         if (windowBlur > 0 && windowVisible)
           BackdropFilter(
             filter: _downsampledBlurFilter(windowBlur),
+            blendMode: BlendMode.src,
             child: widget.child,
           )
         else

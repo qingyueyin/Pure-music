@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:pure_music/page/now_playing_page/component/audio_reactive_flow.dart';
 import 'package:pure_music/page/now_playing_page/component/now_playing_background_inputs.dart';
@@ -249,10 +250,10 @@ Color flowingLightCoverBaseColor(ByteData pixels, int width, int height) {
       final x = (((column + 0.5) * width) / grid).floor().clamp(0, width - 1);
       final index = y * stride + x * 4;
       if (index + 3 >= data.length) continue;
-      final alpha = data[index + 3] / 255.0;
-      red += data[index] * alpha;
-      green += data[index + 1] * alpha;
-      blue += data[index + 2] * alpha;
+      // rawRgba 的颜色通道已经乘过透明度。
+      red += data[index];
+      green += data[index + 1];
+      blue += data[index + 2];
       count++;
     }
   }
@@ -403,10 +404,11 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
   @override
   void didUpdateWidget(covariant FlowingLightBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(
+    final coverChanged = !listEquals(
       widget.inputs.albumCoverBytes,
       oldWidget.inputs.albumCoverBytes,
-    )) {
+    );
+    if (coverChanged) {
       _scheduleCoverDecode();
     }
     if (!identical(
@@ -436,10 +438,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
       _lastSpectrumElapsed = null;
     }
     final needsSync =
-        !identical(
-          widget.inputs.albumCoverBytes,
-          oldWidget.inputs.albumCoverBytes,
-        ) ||
+        coverChanged ||
         !identical(
           widget.inputs.spectrumStream,
           oldWidget.inputs.spectrumStream,
@@ -752,7 +751,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     final primary = await _prefilterCoverImage(source, sigmas.primary);
     ui.Image? softSource;
     try {
-      softSource = await _downscaleCover(source);
+      softSource = _downscaleCover(source);
       final soft = await _prefilterCoverImage(
         softSource,
         sigmas.soft,
@@ -767,7 +766,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     }
   }
 
-  Future<ui.Image> _downscaleCover(ui.Image source) async {
+  ui.Image _downscaleCover(ui.Image source) {
     final width = max(1, source.width ~/ 2);
     final height = max(1, source.height ~/ 2);
     final recorder = ui.PictureRecorder();
@@ -780,7 +779,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     );
     final picture = recorder.endRecording();
     try {
-      return await picture.toImage(width, height);
+      return picture.toImageSync(width, height);
     } finally {
       picture.dispose();
     }
@@ -810,7 +809,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     final horizontal = program?.fragmentShader();
     final vertical = program?.fragmentShader();
     try {
-      paddedImage = await padded.toImage(width, height);
+      paddedImage = padded.toImageSync(width, height);
       ui.ImageFilter filter;
       if (horizontal != null && vertical != null) {
         _configureSeparableBlurShader(
@@ -1032,12 +1031,8 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
     final overscanSize = _overscanSize;
     if (cover == null || overscanSize == null || overscanSize.isEmpty) return;
     final sigmas = flowingLightPrefilterSigmas(overscanSize, widget.tuning);
-    if (_sigmaCloseEnough(sigmas.primary, cover.sigmas.primary)) return;
+    if (sigmas == cover.sigmas) return;
     _reprefilter(cover, sigmas);
-  }
-
-  static bool _sigmaCloseEnough(double a, double b) {
-    return (a - b).abs() <= b * 0.08;
   }
 
   Future<void> _reprefilter(
@@ -1052,10 +1047,7 @@ class _FlowingLightBackgroundState extends State<FlowingLightBackground> {
           generation != _prefilterGeneration ||
           !identical(_cover, cover) ||
           overscanSize == null ||
-          !_sigmaCloseEnough(
-            flowingLightPrefilterSigmas(overscanSize, widget.tuning).primary,
-            sigmas.primary,
-          )) {
+          flowingLightPrefilterSigmas(overscanSize, widget.tuning) != sigmas) {
         textures.dispose();
         return;
       }

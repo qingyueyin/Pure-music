@@ -20,6 +20,7 @@ class DetailCoverAtmosphere extends StatefulWidget {
 
 class _DetailCoverAtmosphereState extends State<DetailCoverAtmosphere> {
   ImageProvider? _provider;
+  Future<ImageProvider?>? _resolvedPic;
   ui.Image? _blurred;
   int _requestId = 0;
 
@@ -46,11 +47,18 @@ class _DetailCoverAtmosphereState extends State<DetailCoverAtmosphere> {
   }
 
   Future<void> _load() async {
-    final requestId = ++_requestId;
-    final provider = await widget.pic;
-    if (!mounted || requestId != _requestId) return;
-    if (identical(provider, _provider) && _blurred != null) return;
+    final pic = widget.pic;
+    ImageProvider? provider;
+    try {
+      provider = await pic;
+    } catch (_) {
+      provider = null;
+    }
+    if (!mounted || !identical(pic, widget.pic)) return;
+    _resolvedPic = pic;
+    if (provider != null && provider == _provider) return;
 
+    final requestId = ++_requestId;
     _provider = provider;
     if (provider == null) {
       _replaceBlurred(null);
@@ -62,6 +70,12 @@ class _DetailCoverAtmosphereState extends State<DetailCoverAtmosphere> {
       blurred?.dispose();
       return;
     }
+    if (!identical(widget.pic, _resolvedPic)) {
+      _provider = null;
+      blurred?.dispose();
+      return;
+    }
+    if (blurred == null) _provider = null;
     _replaceBlurred(blurred);
   }
 
@@ -108,14 +122,18 @@ Future<ui.Image?> resolveAndBlurCover(ImageProvider provider) async {
   late final ImageStreamListener listener;
   listener = ImageStreamListener(
     (info, _) {
-      if (!completer.isCompleted) completer.complete(info.clone());
+      if (completer.isCompleted) {
+        info.dispose();
+      } else {
+        completer.complete(info);
+      }
     },
     onError: (error, stackTrace) {
       if (!completer.isCompleted) completer.completeError(error, stackTrace);
     },
   );
-  stream.addListener(listener);
   try {
+    stream.addListener(listener);
     final info = await completer.future;
     try {
       return await blurCoverImage(info.image);
