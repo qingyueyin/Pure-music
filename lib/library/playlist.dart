@@ -441,7 +441,8 @@ class Playlist {
   Set<String>? _pathKeys;
   final Map<String, DateTime> _addedAt = {};
   List<Audio>? _audiosCache;
-  AudioLibrary? _audiosCacheLibrary;
+  int _audiosCacheVersion = -1;
+  WeakReference<List<AudioFolder>>? _audiosCacheFolders;
 
   Playlist(this.name, List<String> paths)
     : paths = _uniquePlaylistPaths(paths) {
@@ -466,9 +467,13 @@ class Playlist {
         .toSet();
   }
 
-  void _invalidateAudioCache() {
-    _audiosCache = null;
-    _audiosCacheLibrary = null;
+  List<Audio>? get _cachedAudios {
+    // 目录替换可能早于版本通知，弱引用避免旧歌单留住整份曲库。
+    if (_audiosCacheVersion != AudioLibrary.libraryVersion.value ||
+        !identical(_audiosCacheFolders?.target, AudioLibrary.instance.folders)) {
+      _audiosCache = null;
+    }
+    return _audiosCache;
   }
 
   Future<Uint8List?> resolveCoverBytes() async {
@@ -531,42 +536,28 @@ class Playlist {
   }
 
   List<Audio> get audios {
+    final cached = _cachedAudios;
+    if (cached != null) return List<Audio>.from(cached);
     final library = AudioLibrary.instance;
-    final cached = _audiosCache;
-    if (cached != null && identical(_audiosCacheLibrary, library)) {
-      return List<Audio>.from(cached);
+    final resolved = <Audio>[];
+    for (final path in paths) {
+      final audio = library.audioByPath(path);
+      if (audio != null) resolved.add(audio);
     }
-    final resolved = paths
-        .map((path) {
-          final key = _playlistPathKey(path);
-          if (key.isEmpty) return null;
-          return library.audioByPath(path);
-        })
-        .whereType<Audio>()
-        .toList();
     // 曲库暂时对不上时不要把空列表缓存住，否则歌单会一直显示 0 首。
-    if (paths.isNotEmpty && resolved.isEmpty) {
-      _audiosCache = null;
-      _audiosCacheLibrary = null;
-      return const [];
-    }
+    if (paths.isNotEmpty && resolved.isEmpty) return resolved;
     _audiosCache = resolved;
-    _audiosCacheLibrary = library;
+    _audiosCacheVersion = AudioLibrary.libraryVersion.value;
+    _audiosCacheFolders = WeakReference(library.folders);
     return List<Audio>.from(resolved);
   }
 
   Audio? get firstAudio {
+    final cached = _cachedAudios;
+    if (cached != null && cached.isNotEmpty) return cached.first;
     final library = AudioLibrary.instance;
-    final cached = _audiosCache;
-    if (cached != null &&
-        cached.isNotEmpty &&
-        identical(_audiosCacheLibrary, library)) {
-      return cached.first;
-    }
     // 空缓存不能当成最终结果，否则曲库稍后对上了仍会一直拿不到第一首。
     for (final path in paths) {
-      final key = _playlistPathKey(path);
-      if (key.isEmpty) continue;
       final audio = library.audioByPath(path);
       if (audio != null) return audio;
     }
@@ -585,7 +576,7 @@ class Playlist {
     if (_pathKeySet.add(key)) {
       paths.add(path);
       _addedAt[key] = DateTime.now();
-      _invalidateAudioCache();
+      _audiosCache = null;
     }
   }
 
@@ -596,20 +587,19 @@ class Playlist {
     paths.removeWhere((item) => _playlistPathKey(item) == key);
     _pathKeys?.remove(key);
     _addedAt.remove(key);
-    _invalidateAudioCache();
+    _audiosCache = null;
   }
 
   void replacePaths(Iterable<String> paths) {
     this.paths = _uniquePlaylistPaths(paths);
-    _pathKeys = null;
-    _addedAt.clear();
+    final keys = this.paths.map(_playlistPathKey).toSet();
+    _pathKeys = keys;
+    _addedAt.removeWhere((key, _) => !keys.contains(key));
     var ms = DateTime.now().millisecondsSinceEpoch;
-    for (final path in this.paths) {
-      _addedAt[_playlistPathKey(path)] = DateTime.fromMillisecondsSinceEpoch(
-        ms++,
-      );
+    for (final key in keys) {
+      _addedAt.putIfAbsent(key, () => DateTime.fromMillisecondsSinceEpoch(ms++));
     }
-    _invalidateAudioCache();
+    _audiosCache = null;
   }
 
   Map<String, dynamic> toMap() => {'name': name, 'audios': paths};

@@ -395,7 +395,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   List<Audio> _filteredAudios(List<Audio> allAudios) {
-    if (_searchQuery.isEmpty) return List<Audio>.from(allAudios);
+    if (_searchQuery.isEmpty) return allAudios;
     final q = _searchQuery.toLowerCase();
     return allAudios
         .where(
@@ -421,7 +421,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Widget _buildReorderBody(List<Audio> contentList, ColorScheme scheme) {
-    final paths = List<String>.from(widget.playlist.paths);
     final enableStackedEffect =
         AppSettings.instance.enableStackedScrollEffect &&
         !MediaQuery.disableAnimationsOf(context);
@@ -433,10 +432,29 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       buildDefaultDragHandles: false,
       itemCount: contentList.length,
       onReorderItem: (oldIndex, newIndex) {
-        final oldPaths = List<String>.from(widget.playlist.paths);
+        final oldPaths = widget.playlist.paths;
+        final paths = List<String>.of(oldPaths);
+        if (paths.length == contentList.length) {
+          paths.insert(newIndex, paths.removeAt(oldIndex));
+        } else {
+          // 搜索和缺失曲目会使显示下标与歌单路径错位，只交换可见位置。
+          final library = AudioLibrary.instance;
+          final slots = <int>[];
+          for (var i = 0; i < paths.length; i++) {
+            final audio = library.audioByPath(paths[i]);
+            if (identical(audio, contentList[slots.length])) {
+              slots.add(i);
+              if (slots.length == contentList.length) break;
+            }
+          }
+          if (slots.length != contentList.length) return;
+          final visible = [for (final i in slots) paths[i]];
+          visible.insert(newIndex, visible.removeAt(oldIndex));
+          for (var i = 0; i < slots.length; i++) {
+            paths[slots[i]] = visible[i];
+          }
+        }
         setState(() {
-          final item = paths.removeAt(oldIndex);
-          paths.insert(newIndex, item);
           widget.playlist.replacePaths(paths);
           _refreshCoverFutures();
         });
