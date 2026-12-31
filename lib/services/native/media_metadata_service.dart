@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:pure_music/core/cache.dart';
 import 'package:pure_music/core/cover_palette.dart';
 import 'package:pure_music/native/rust/api/tag_reader.dart' as rust_tag_reader;
-import 'package:pure_music/remote/remote_library.dart';
 import 'package:pure_music/remote/remote_source.dart';
 
 class AudioExtraItem {
@@ -131,6 +131,7 @@ class MediaMetadataService {
 
   Future<({Uint8List? bytes, List<int> colors})> getPictureAndColors({
     required String path,
+    int? modified,
     required int width,
     required int height,
     required int numColors,
@@ -140,18 +141,23 @@ class MediaMetadataService {
     // 否则播放页的背景渐变会整块消失（取不到色就没有渐变）。
     if (remoteSourceIdOf(path) != null) {
       final target = math.max(math.max(width, height), 160);
-      final bytes = await RemoteLibrary.instance.coverBytes(path, target);
+      final bytes = await CoverImageCache.instance.loadPhysicalBytes(
+        path: path,
+        width: target,
+        height: target,
+      );
       if (bytes == null) return (bytes: null, colors: const <int>[]);
       final colors = await extractCoverPalette(bytes, numColors: numColors);
       return (bytes: bytes, colors: colors);
     }
-    final value = await rust_tag_reader.getPictureAndColors(
+    final value = await CoverImageCache.instance.loadLocalPictureAndColors(
       path: path,
+      modified: modified,
       width: width,
       height: height,
       numColors: numColors,
     );
-    return (bytes: value.$1, colors: List<int>.from(value.$2));
+    return (bytes: value.$1, colors: value.$2);
   }
 
   Future<String?> readEmbeddedLyric(String path) {

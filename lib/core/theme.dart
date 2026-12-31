@@ -37,8 +37,10 @@ ColorScheme _applyDarkSurfacePalette(ColorScheme scheme) {
   );
 }
 
-Color _contrastingTextColor(Color background) =>
-    contrastingTextColor(background);
+Color _contrastingTextColor(Color background, [CoverToneMetrics? tone]) =>
+    tone == null
+        ? contrastingTextColor(background)
+        : contrastingTextColorForCover(tone, background: background);
 
 /// 播放页主题色开关：开着用主题色，关着用黑白，不用被染色的字色。
 Color playerThemeForeground(ColorScheme scheme, {required bool enabled}) {
@@ -62,9 +64,7 @@ ColorScheme _buildIndependentColorScheme(
     accent.withValues(alpha: isDark ? 0.32 : 0.18),
     surfaces.surfaceContainer,
   );
-  final onAccent = coverTone != null
-      ? contrastingTextColorForCover(coverTone, background: accent)
-      : _contrastingTextColor(accent);
+  final onAccent = _contrastingTextColor(accent, coverTone);
   final onAccentContainer = _contrastingTextColor(accentContainer);
   return _independentAccentScheme(
     brightness: brightness,
@@ -200,8 +200,13 @@ Color _configuredThemeSeedColor() {
 }
 
 class ThemeProvider extends ChangeNotifier {
-  late ColorScheme lightScheme;
-  late ColorScheme darkScheme;
+  ColorScheme? _lightScheme;
+  ColorScheme? _darkScheme;
+
+  ColorScheme get lightScheme =>
+      _lightScheme ??= _buildColorScheme(Brightness.light);
+  ColorScheme get darkScheme =>
+      _darkScheme ??= _buildColorScheme(Brightness.dark);
 
   String? fontFamily = AppSettings.instance.fontFamily;
   String? lyricFontFamily = AppSettings.instance.lyricFontFamily;
@@ -234,7 +239,6 @@ class ThemeProvider extends ChangeNotifier {
   ThemeProvider._() {
     _appliedSeedColor = _configuredThemeSeedColor();
     _appliedThemeColorMode = AppSettings.instance.themeColorMode;
-    _updateColorSchemes(_appliedSeedColor, _appliedThemeColorMode);
   }
 
   static ThemeProvider get instance {
@@ -246,53 +250,53 @@ class ThemeProvider extends ChangeNotifier {
   late ThemeColorMode _appliedThemeColorMode;
   CoverToneMetrics? _appliedCoverTone;
 
-  void _updateColorSchemes(Color seedColor, ThemeColorMode colorMode) {
-    switch (colorMode) {
+  ColorScheme _buildColorScheme(Brightness brightness) {
+    switch (_appliedThemeColorMode) {
       case ThemeColorMode.material3:
-        lightScheme = _applyLightSurfacePalette(
-          ColorScheme.fromSeed(
-            seedColor: seedColor,
-            brightness: Brightness.light,
-          ),
+        final scheme = ColorScheme.fromSeed(
+          seedColor: _appliedSeedColor,
+          brightness: brightness,
         );
-        darkScheme = _applyDarkSurfacePalette(
-          ColorScheme.fromSeed(
-            seedColor: seedColor,
-            brightness: Brightness.dark,
-          ),
-        );
+        return brightness == Brightness.dark
+            ? _applyDarkSurfacePalette(scheme)
+            : _applyLightSurfacePalette(scheme);
       case ThemeColorMode.independent:
-        lightScheme = _buildIndependentColorScheme(
-          seedColor,
-          Brightness.light,
-          coverTone: _appliedCoverTone,
-        );
-        darkScheme = _buildIndependentColorScheme(
-          seedColor,
-          Brightness.dark,
+        return _buildIndependentColorScheme(
+          _appliedSeedColor,
+          brightness,
           coverTone: _appliedCoverTone,
         );
     }
   }
 
+  void _invalidateColorSchemes() {
+    _lightScheme = null;
+    _darkScheme = null;
+  }
+
   bool _setSeedColor(Color seedColor, {CoverToneMetrics? tone}) {
     final colorMode = AppSettings.instance.themeColorMode;
-    if (_appliedSeedColor == seedColor &&
-        _appliedThemeColorMode == colorMode &&
-        _appliedCoverTone == tone) {
-      return false;
+    final previousTone = _appliedCoverTone;
+    _appliedCoverTone = tone;
+    if (_appliedSeedColor == seedColor && _appliedThemeColorMode == colorMode) {
+      if (colorMode == ThemeColorMode.material3 || previousTone == tone) {
+        return false;
+      }
+      if (_contrastingTextColor(seedColor, previousTone) ==
+          _contrastingTextColor(seedColor, tone)) {
+        return false;
+      }
     }
     _appliedSeedColor = seedColor;
     _appliedThemeColorMode = colorMode;
-    _appliedCoverTone = tone;
-    _updateColorSchemes(seedColor, colorMode);
+    _invalidateColorSchemes();
     return true;
   }
 
   void applyThemeColorMode(ThemeColorMode colorMode) {
     if (_appliedThemeColorMode == colorMode) return;
     _appliedThemeColorMode = colorMode;
-    _updateColorSchemes(_appliedSeedColor, colorMode);
+    _invalidateColorSchemes();
     _notifyThemeChanged();
   }
 
@@ -393,6 +397,7 @@ class ThemeProvider extends ChangeNotifier {
       try {
         final result = await MediaMetadataService.instance.getPictureAndColors(
           path: path,
+          modified: modified,
           width: 160,
           height: 160,
           numColors: 4,

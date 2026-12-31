@@ -243,6 +243,9 @@ class RemoteLibrary {
     _sourceById
       ..clear()
       ..addEntries(sources.map((source) => MapEntry(source.id, source)));
+    final cachedHeadTracks = {
+      for (final path in _headCache.keys) path: trackForPath(path),
+    };
     _tracksByPath.clear();
     _tracksByLowerPath.clear();
     // 先统计每个小写键对应几个不同的精确路径：WebDAV URL 区分大小写，
@@ -260,6 +263,15 @@ class RemoteLibrary {
         _tracksByLowerPath[path.toLowerCase()] = track;
       }
     }
+    _headCache.removeWhere((path, _) {
+      final previous = cachedHeadTracks[path];
+      final current = trackForPath(path);
+      return previous == null ||
+          current == null ||
+          previous.trackId != current.trackId ||
+          previous.modified != current.modified ||
+          previous.coverId != current.coverId;
+    });
     _audioByPath.clear();
     _audioByLowerPath.clear();
     for (final track in tracks) {

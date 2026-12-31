@@ -1365,8 +1365,13 @@ class PlaybackService extends ChangeNotifier {
     if (!RemoteLibrary.isRemotePath(audio.path)) return;
     unawaited(() async {
       try {
-        final bytes = await RemoteLibrary.instance.coverBytes(audio.path, 256);
-        if (bytes == null) return;
+        final bytes = await CoverImageCache.instance.loadPhysicalBytes(
+          path: audio.path,
+          modified: audio.modified,
+          width: 256,
+          height: 256,
+        );
+        if (bytes == null || !identical(nowPlaying, audio)) return;
         await _smtc.queueThumbnailBytes(path: audio.path, bytes: bytes);
       } catch (error, stackTrace) {
         log.smtc.warn(

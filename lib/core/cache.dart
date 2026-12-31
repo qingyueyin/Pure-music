@@ -513,64 +513,30 @@ class CacheStats {
   }
 }
 
-/// 统一封面 ImageProvider 缓存
-/// 按尺寸分层：小(48x48)、中(200x200)、大(400x400)
-/// 缓存 ImageProvider 而非 bytes，避免重复解码
-@immutable
-class _StableCoverKey {
-  const _StableCoverKey({
-    required this.path,
-    required this.width,
-    required this.height,
-    required this.pixelRatio,
-    required this.generation,
-  });
+typedef _CoverBytesKey = ({
+  String path,
+  int width,
+  int height,
+  int? modified,
+  String? coverId,
+});
 
-  final String path;
-  final int width;
-  final int height;
-  final double pixelRatio;
-  final int generation;
-
-  @override
-  bool operator ==(Object other) =>
-      other is _StableCoverKey &&
-      other.path == path &&
-      other.width == width &&
-      other.height == height &&
-      other.pixelRatio == pixelRatio &&
-      other.generation == generation;
-
-  @override
-  int get hashCode => Object.hash(path, width, height, pixelRatio, generation);
-}
+typedef _StableCoverKey = ({
+  _CoverBytesKey bytes,
+  int width,
+  int height,
+  double pixelRatio,
+  int generation,
+});
 
 @immutable
 class _StableCoverImage extends ImageProvider<_StableCoverKey> {
-  const _StableCoverImage({
-    required this.path,
-    required this.width,
-    required this.height,
-    required this.pixelRatio,
-    required this.generation,
-    this.initialBytes,
-  });
+  const _StableCoverImage(this.cacheKey, {this.initialBytes});
 
-  final String path;
-  final int width;
-  final int height;
-  final double pixelRatio;
-  final int generation;
+  final _StableCoverKey cacheKey;
   final Uint8List? initialBytes;
 
   int get byteLength => initialBytes?.length ?? 0;
-  _StableCoverKey get cacheKey => _StableCoverKey(
-    path: path,
-    width: width,
-    height: height,
-    pixelRatio: pixelRatio,
-    generation: generation,
-  );
 
   @override
   Future<_StableCoverKey> obtainKey(ImageConfiguration configuration) =>
@@ -581,50 +547,32 @@ class _StableCoverImage extends ImageProvider<_StableCoverKey> {
     _StableCoverKey key,
     ImageDecoderCallback decode,
   ) {
-    return MultiFrameImageStreamCompleter(
-      codec: _loadAsync(key, decode),
+    final stream = MultiFrameImageStreamCompleter(
+      codec: _loadAsync(key),
       scale: 1,
-      debugLabel: 'CoverImage(${key.path}, ${key.width}x${key.height})',
+      debugLabel: 'CoverImage(${key.width}x${key.height})',
     );
+    stream.addEphemeralErrorListener((error, stackTrace) {
+      CoverImageCache.instance._discardBrokenImage(this);
+    });
+    return stream;
   }
 
-  Future<ui.Codec> _loadAsync(
-    _StableCoverKey key,
-    ImageDecoderCallback decode,
-  ) async {
+  Future<ui.Codec> _loadAsync(_StableCoverKey key) async {
     final watch = Stopwatch()..start();
     final bytesCached = initialBytes != null;
     final bytes =
-        initialBytes ??
-        await CoverImageCache.instance._loadBytesAt(
-          path: key.path,
-          width: key.width,
-          height: key.height,
-          pixelRatio: key.pixelRatio,
-        );
+        initialBytes ?? await CoverImageCache.instance._loadBytesAt(key.bytes);
     final bytesMicros = watch.elapsedMicroseconds;
     if (bytes == null) {
-      throw StateError('Cover image is unavailable: ${key.path}');
+      throw StateError('Cover image is unavailable: ${key.bytes.path}');
+    }
+    final targetWidth = key.bytes.width;
+    final targetHeight = key.bytes.height;
+    if (targetWidth <= 0 || targetHeight <= 0) {
+      throw StateError('Invalid cover dimensions');
     }
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    // key 存的是逻辑尺寸，解码要用物理像素，否则高分屏上封面会糊。
-    final targetWidth = (key.width * key.pixelRatio).round();
-    final targetHeight = (key.height * key.pixelRatio).round();
-    if (targetWidth <= 0 || targetHeight <= 0) {
-      final fallback = await decode(buffer);
-      if (!PerfProbe.enabled) return fallback;
-      return _ProbedCodec(
-        fallback,
-        path: key.path,
-        targetWidth: targetWidth,
-        targetHeight: targetHeight,
-        intrinsicWidth: 0,
-        intrinsicHeight: 0,
-        bytesMicros: bytesMicros,
-        bytesCached: bytesCached,
-        startMicros: watch.elapsedMicroseconds,
-      );
-    }
     // 按请求的物理尺寸解码，避免大封面按原图解码后再整张上传纹理（raster 尖峰）。
     var intrinsicWidth = 0;
     var intrinsicHeight = 0;
@@ -653,7 +601,7 @@ class _StableCoverImage extends ImageProvider<_StableCoverKey> {
     if (!PerfProbe.enabled) return codec;
     return _ProbedCodec(
       codec,
-      path: key.path,
+      path: key.bytes.path,
       targetWidth: targetWidth,
       targetHeight: targetHeight,
       intrinsicWidth: intrinsicWidth,
@@ -735,47 +683,34 @@ class CoverImageCache {
   @visibleForTesting
   int? debugSmallByteBudget;
 
-  late final _small = _LruMap<String, ImageProvider>(
+  late final _small = _LruMap<_StableCoverKey, ImageProvider>(
     256,
     onRemove: (key, _) => _smallBytes.remove(key),
     onEvict: (_, provider) => unawaited(provider.evict()),
   );
-  late final _medium = _LruMap<String, ImageProvider>(
+  late final _medium = _LruMap<_StableCoverKey, ImageProvider>(
     64,
     onRemove: (key, _) => _mediumBytes.remove(key),
     onEvict: (_, provider) => unawaited(provider.evict()),
   );
-  late final _large = _LruMap<String, ImageProvider>(
+  late final _large = _LruMap<_StableCoverKey, ImageProvider>(
     4,
     onRemove: (key, _) => _largeBytes.remove(key),
     onEvict: (_, provider) => unawaited(provider.evict()),
   );
-  final _smallBytes = <String, int>{};
-  final _mediumBytes = <String, int>{};
-  final _largeBytes = <String, int>{};
-  final _pending = <String, Future<ImageProvider?>>{};
-  final _pendingBytes = <String, Future<Uint8List?>>{};
-  final _decodedBytes = _LruMap<String, Uint8List>(20);
+  final _smallBytes = <_StableCoverKey, int>{};
+  final _mediumBytes = <_StableCoverKey, int>{};
+  final _largeBytes = <_StableCoverKey, int>{};
+  final _pending = <_StableCoverKey, Future<ImageProvider?>>{};
+  final _pendingBytes = <_CoverBytesKey, Future<Uint8List?>>{};
+  final _pendingPalettes =
+      <(_CoverBytesKey, int), Future<(Uint8List?, List<int>)>>{};
+  final _decodedBytes = _LruMap<_CoverBytesKey, Uint8List>(20);
   final _persistentWarmCompleted = <String>{};
   final _persistentWarmPending = <String>{};
-  late final _missing = _LruMap<String, bool>(512);
-
-  /// 远程封面取失败时的重试时间点。远程失败多半是瞬时的（同步占满带宽、
-  /// 请求超时），永久标记缺失会让这首曲子整场会话都没有封面。
+  // 本地按版本记缺失，远程首次失败冷却后允许再取一次。
+  final _missing = _LruMap<_CoverBytesKey, ({DateTime? retryAt})>(512);
   static const _remoteMissRetry = Duration(seconds: 45);
-  final _remoteMissAt = <String, DateTime>{};
-
-  /// 记录失败时间点前先清掉过期项：不再重试的旧记录会让这张表整个
-  /// 会话只增不减。
-  void _rememberRemoteMiss(String key) {
-    if (_remoteMissAt.length > 256) {
-      final now = DateTime.now();
-      _remoteMissAt.removeWhere(
-        (_, at) => now.difference(at) >= _remoteMissRetry,
-      );
-    }
-    _remoteMissAt[key] = DateTime.now();
-  }
 
   final _coverLoadSemaphore = _AsyncSemaphore(
     backgroundWorkerConcurrencyFor(applicationProcessorBudget),
@@ -792,17 +727,54 @@ class CoverImageCache {
     _indexPath = indexPath;
   }
 
-  _LruMap<String, ImageProvider> _tierFor(int width, int height) {
+  _LruMap<_StableCoverKey, ImageProvider> _tierFor(int width, int height) {
     final max = width > height ? width : height;
     if (max <= 48) return _small;
     if (max <= 200) return _medium;
     return _large;
   }
 
-  String _coverKey(String path, int width, int height, {int? modified}) {
-    final size = '${width}x$height';
-    if (modified == null) return '$path|$size';
-    return '$path|$modified|$size';
+  double get _pixelRatio =>
+      PaintingBinding.instance.platformDispatcher.views.first.devicePixelRatio;
+
+  Object smallCoverKey(String path, int modified) =>
+      _coverKey(path, 48, 48, modified: modified);
+
+  _CoverBytesKey _bytesKey(String path, int width, int height, int? modified) {
+    final track = RemoteLibrary.isRemotePath(path)
+        ? RemoteLibrary.instance.trackForPath(path)
+        : null;
+    return (
+      path: path,
+      width: width,
+      height: height,
+      modified: track?.modified ?? modified,
+      coverId: track?.coverId,
+    );
+  }
+
+  _StableCoverKey _coverKey(
+    String path,
+    int width,
+    int height, {
+    int? modified,
+  }) {
+    final ratio = _pixelRatio;
+    if (modified == null) {
+      _stableImageConfigurations.add((width, height, ratio));
+    }
+    return (
+      bytes: _bytesKey(
+        path,
+        (width * ratio).round(),
+        (height * ratio).round(),
+        modified,
+      ),
+      width: width,
+      height: height,
+      pixelRatio: ratio,
+      generation: _stableImageGeneration,
+    );
   }
 
   Future<ImageProvider?> get({
@@ -814,13 +786,7 @@ class CoverImageCache {
     final key = _coverKey(path, width, height, modified: modified);
     final tier = _tierFor(width, height);
 
-    final cached = _getCached(
-      key,
-      tier,
-      path: path,
-      width: width,
-      height: height,
-    );
+    final cached = _getCached(key, tier);
     PerfProbe.event('cover.get', {
       'pathId': path.hashCode.toUnsigned(32).toRadixString(16),
       'width': width,
@@ -843,23 +809,19 @@ class CoverImageCache {
     }
 
     _missCount++;
-    final generation = _generation;
-    final future = _fetch(path, width, height, modified: modified);
+    late final Future<ImageProvider?> future;
+    future = _loadBytesAt(key.bytes).then((bytes) {
+      if (bytes == null || !identical(_pending[key], future)) return null;
+      final provider = _StableCoverImage(key, initialBytes: bytes);
+      tier.set(key, provider);
+      _trackBytes(key, tier, provider);
+      return provider;
+    });
     _pending[key] = future;
     try {
-      final result = await future;
-      if (result != null &&
-          generation == _generation &&
-          identical(_pending[key], future)) {
-        tier.set(key, result);
-        _trackBytes(key, tier, result);
-      }
-      return result;
+      return await future;
     } finally {
-      if (identical(_pending[key], future)) {
-        final removed = _pending.remove(key);
-        if (removed != null) unawaited(removed);
-      }
+      if (identical(_pending[key], future)) unawaited(_pending.remove(key));
     }
   }
 
@@ -870,39 +832,38 @@ class CoverImageCache {
     int? modified,
   }) {
     final key = _coverKey(path, width, height, modified: modified);
-    return _getCached(
-      key,
-      _tierFor(width, height),
-      path: path,
-      width: width,
-      height: height,
-    );
+    return _getCached(key, _tierFor(width, height));
   }
 
   ImageProvider? _getCached(
-    String key,
-    _LruMap<String, ImageProvider> tier, {
-    required String path,
-    required int width,
-    required int height,
-  }) {
+    _StableCoverKey key,
+    _LruMap<_StableCoverKey, ImageProvider> tier,
+  ) {
     final cached = tier.get(key);
     if (cached != null) {
       _hitCount++;
       return cached;
     }
-    final stable = _stableImage(path: path, width: width, height: height);
-    final status = PaintingBinding.instance.imageCache.statusForKey(
-      stable.cacheKey,
-    );
+    final status = PaintingBinding.instance.imageCache.statusForKey(key);
     if (!status.pending && !status.keepAlive && !status.live) return null;
     _hitCount++;
-    return stable;
+    return _StableCoverImage(key);
+  }
+
+  void _discardBrokenImage(_StableCoverImage image) {
+    final key = image.cacheKey;
+    final tier = _tierFor(key.width, key.height);
+    if (!identical(tier.get(key), image)) return;
+    tier.remove(key);
+    if (identical(_decodedBytes.get(key.bytes), image.initialBytes)) {
+      _decodedBytes.remove(key.bytes);
+      _missing.set(key.bytes, (retryAt: null));
+    }
   }
 
   void _trackBytes(
-    String key,
-    _LruMap<String, ImageProvider> tier,
+    _StableCoverKey key,
+    _LruMap<_StableCoverKey, ImageProvider> tier,
     ImageProvider provider,
   ) {
     final bytes = switch (provider) {
@@ -916,7 +877,7 @@ class CoverImageCache {
     _trimTierToByteBudget(tier, bytesMap);
   }
 
-  int _byteBudgetFor(_LruMap<String, ImageProvider> tier) {
+  int _byteBudgetFor(_LruMap<_StableCoverKey, ImageProvider> tier) {
     if (identical(tier, _small)) {
       return debugSmallByteBudget ?? _smallByteBudget;
     }
@@ -926,8 +887,8 @@ class CoverImageCache {
 
   /// 超过字节预算就从最久未用的图开始释放，刚放进去的那张留着。
   void _trimTierToByteBudget(
-    _LruMap<String, ImageProvider> tier,
-    Map<String, int> bytesMap,
+    _LruMap<_StableCoverKey, ImageProvider> tier,
+    Map<_StableCoverKey, int> bytesMap,
   ) {
     final budget = _byteBudgetFor(tier);
     var total = 0;
@@ -952,60 +913,17 @@ class CoverImageCache {
   }) {
     final key = _coverKey(path, width, height);
     final tier = _tierFor(width, height);
-    final provider = _stableImage(
-      path: path,
-      width: width,
-      height: height,
-      initialBytes: bytes,
-    );
+    final provider = _StableCoverImage(key, initialBytes: bytes);
     tier.set(key, provider);
     _trackBytes(key, tier, provider);
   }
 
-  Map<String, int> _bytesMapFor(_LruMap<String, ImageProvider> tier) {
+  Map<_StableCoverKey, int> _bytesMapFor(
+    _LruMap<_StableCoverKey, ImageProvider> tier,
+  ) {
     if (identical(tier, _small)) return _smallBytes;
     if (identical(tier, _medium)) return _mediumBytes;
     return _largeBytes;
-  }
-
-  Future<ImageProvider?> _fetch(
-    String path,
-    int width,
-    int height, {
-    int? modified,
-  }) async {
-    final bytes = await loadBytes(
-      path: path,
-      width: width,
-      height: height,
-      modified: modified,
-    );
-    if (bytes == null) return null;
-    return _stableImage(
-      path: path,
-      width: width,
-      height: height,
-      initialBytes: bytes,
-    );
-  }
-
-  _StableCoverImage _stableImage({
-    required String path,
-    required int width,
-    required int height,
-    Uint8List? initialBytes,
-  }) {
-    final pixelRatio =
-        ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
-    _stableImageConfigurations.add((width, height, pixelRatio));
-    return _StableCoverImage(
-      path: path,
-      width: width,
-      height: height,
-      pixelRatio: pixelRatio,
-      generation: _stableImageGeneration,
-      initialBytes: initialBytes,
-    );
   }
 
   @visibleForTesting
@@ -1014,12 +932,7 @@ class CoverImageCache {
     required int width,
     required int height,
     required Uint8List bytes,
-  }) => _stableImage(
-    path: path,
-    width: width,
-    height: height,
-    initialBytes: bytes,
-  );
+  }) => _StableCoverImage(_coverKey(path, width, height), initialBytes: bytes);
 
   @visibleForTesting
   int get stableImageConfigurationCountForTesting =>
@@ -1035,81 +948,63 @@ class CoverImageCache {
     bool lowPriority = false,
     int? modified,
   }) async {
-    final pixelRatio =
-        ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
-    return _loadBytesAt(
-      path: path,
-      width: width,
-      height: height,
-      pixelRatio: pixelRatio,
-      lowPriority: lowPriority,
-      modified: modified,
-    );
+    final key = _coverKey(path, width, height, modified: modified);
+    return _loadBytesAt(key.bytes, lowPriority: lowPriority);
   }
 
   Future<Uint8List?> loadPhysicalBytes({
     required String path,
     required int width,
     required int height,
-  }) => _loadBytesAt(path: path, width: width, height: height, pixelRatio: 1);
-
-  Future<Uint8List?> _loadBytesAt({
-    required String path,
-    required int width,
-    required int height,
-    required double pixelRatio,
-    bool lowPriority = false,
     int? modified,
+  }) => _loadBytesAt(_bytesKey(path, width, height, modified));
+
+  Future<Uint8List?> _loadBytesAt(
+    _CoverBytesKey key, {
+    bool lowPriority = false,
   }) async {
-    final physicalWidth = (width * pixelRatio).round();
-    final physicalHeight = (height * pixelRatio).round();
-    final key = _coverKey(
-      path,
-      physicalWidth,
-      physicalHeight,
-      modified: modified,
-    );
+    if (key.width <= 0 || key.height <= 0) return null;
     final cached = _decodedBytes.get(key);
     if (cached != null) return cached;
     final pending = _pendingBytes[key];
     if (pending != null) return pending;
-
-    if (_missing.get(key) == true) return null;
-    final missAt = _remoteMissAt[key];
-    if (missAt != null &&
-        DateTime.now().difference(missAt) < _remoteMissRetry) {
+    final miss = _missing.get(key);
+    if (miss != null &&
+        (miss.retryAt == null || DateTime.now().isBefore(miss.retryAt!))) {
       return null;
     }
 
-    final generation = _generation;
-    final future = _coverLoadSemaphore.run(
-      () => _loadBytesUncached(
-        path: path,
-        physicalWidth: physicalWidth,
-        physicalHeight: physicalHeight,
-      ),
-      lowPriority: lowPriority,
-    );
+    late final Future<Uint8List?> future;
+    future = _coverLoadSemaphore.run(() async {
+      if (!identical(_pendingBytes[key], future)) return _decodedBytes.get(key);
+      Uint8List? bytes;
+      try {
+        bytes = await _loadBytesUncached(
+          path: key.path,
+          physicalWidth: key.width,
+          physicalHeight: key.height,
+        );
+      } catch (_) {
+        bytes = null;
+      }
+      if (!identical(_pendingBytes[key], future)) return _decodedBytes.get(key);
+      if (bytes == null || bytes.isEmpty) {
+        final retry = miss == null && RemoteLibrary.isRemotePath(key.path);
+        _missing.set(key, (
+          retryAt: retry ? DateTime.now().add(_remoteMissRetry) : null,
+        ));
+        return null;
+      }
+      _missing.remove(key);
+      _decodedBytes.set(key, bytes);
+      return bytes;
+    }, lowPriority: lowPriority);
     _pendingBytes[key] = future;
     try {
-      final result = await future;
-      if (generation == _generation) {
-        if (result == null) {
-          if (RemoteLibrary.isRemotePath(path)) {
-            _rememberRemoteMiss(key);
-          } else {
-            _missing.set(key, true);
-          }
-        } else {
-          _decodedBytes.set(key, result);
-          _remoteMissAt.remove(key);
-        }
-      }
-      return result;
+      return await future;
     } finally {
       if (identical(_pendingBytes[key], future)) {
-        final removed = _pendingBytes.remove(key);
-        if (removed != null) unawaited(removed);
+        unawaited(_pendingBytes.remove(key));
       }
     }
   }
@@ -1222,14 +1117,13 @@ class CoverImageCache {
     required Uint8List bytes,
     int? modified,
   }) {
-    final pixelRatio =
-        ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
-    final key = _coverKey(
-      path,
-      (width * pixelRatio).round(),
-      (height * pixelRatio).round(),
-      modified: modified,
-    );
+    final key = _coverKey(path, width, height, modified: modified).bytes;
+    _storeBytes(key, bytes);
+  }
+
+  void _storeBytes(_CoverBytesKey key, Uint8List bytes) {
+    unawaited(_pendingBytes.remove(key));
+    _missing.remove(key);
     _decodedBytes.set(key, bytes);
   }
 
@@ -1238,38 +1132,76 @@ class CoverImageCache {
     unawaited(_preloadNowPlayingCover(audio));
   }
 
+  Future<(Uint8List?, List<int>)> loadLocalPictureAndColors({
+    required String path,
+    required int width,
+    required int height,
+    required int numColors,
+    required int? modified,
+    bool lowPriority = false,
+  }) async {
+    final key = _bytesKey(path, width, height, modified);
+    const empty = (null, <int>[]);
+    if (_missing.get(key) != null) return empty;
+    final request = (key, numColors);
+    final pending = _pendingPalettes[request];
+    if (pending != null) return pending;
+
+    late final Future<(Uint8List?, List<int>)> future;
+    future = _coverLoadSemaphore.run(() async {
+      if (!identical(_pendingPalettes[request], future)) return empty;
+      (Uint8List?, List<int>) result;
+      try {
+        result = await getPictureAndColors(
+          path: path,
+          width: width,
+          height: height,
+          numColors: numColors,
+        );
+      } catch (_) {
+        result = empty;
+      }
+      if (!identical(_pendingPalettes[request], future)) return empty;
+      final bytes = result.$1;
+      if (_decodedBytes.get(key) == null) {
+        if (bytes == null || bytes.isEmpty) {
+          _missing.set(key, (retryAt: null));
+        } else {
+          _storeBytes(key, bytes);
+        }
+      }
+      return result;
+    }, lowPriority: lowPriority);
+    _pendingPalettes[request] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_pendingPalettes[request], future)) {
+        unawaited(_pendingPalettes.remove(request));
+      }
+    }
+  }
+
   Future<void> _preloadNowPlayingCover(Audio audio) async {
     final generation = _generation;
     final path = audio.path;
     final modified = audio.modified;
     final colors = ColorExtractionService();
-    if (colors.getCachedPaletteForPath(path, modified: modified) != null) {
-      await loadBytes(
-        path: path,
-        width: 160,
-        height: 160,
-        modified: modified,
-        lowPriority: true,
-      );
+    final key = _bytesKey(path, 160, 160, modified);
+    if (RemoteLibrary.isRemotePath(path) ||
+        colors.getCachedPaletteForPath(path, modified: modified) != null) {
+      await _loadBytesAt(key, lowPriority: true);
       return;
     }
     try {
-      final result = await getPictureAndColors(
+      final result = await loadLocalPictureAndColors(
         path: path,
+        modified: modified,
+        lowPriority: true,
         width: 160,
         height: 160,
         numColors: 8,
       );
-      final bytes = result.$1;
-      if (bytes != null && generation == _generation) {
-        putDecodedBytes(
-          path: path,
-          width: 160,
-          height: 160,
-          bytes: bytes,
-          modified: modified,
-        );
-      }
       if (generation == _generation && result.$2.isNotEmpty) {
         final tone = result.$1 == null
             ? null
@@ -1300,6 +1232,7 @@ class CoverImageCache {
     _large.clear();
     _pending.clear();
     _pendingBytes.clear();
+    _pendingPalettes.clear();
     _decodedBytes.clear();
     _missing.clear();
     _persistentWarmCompleted.clear();
@@ -1310,58 +1243,57 @@ class CoverImageCache {
   /// [keepPath] 指定保留当前播放曲目的缓存，避免回退时重新 FFI 加载
   void trimMemory({String? keepPath}) {
     if (keepPath != null) {
-      final prefix = '$keepPath|';
-      bool notKeep(String key) => !key.startsWith(prefix);
+      bool notKeep(_StableCoverKey key) => key.bytes.path != keepPath;
       _medium.removeWhere(notKeep);
       _large.removeWhere(notKeep);
       _pending.removeWhere((key, _) => notKeep(key));
-      _pendingBytes.removeWhere((key, _) => notKeep(key));
-      _decodedBytes.removeWhere(notKeep);
-      _missing.removeWhere(notKeep);
+      _pendingBytes.removeWhere((key, _) => key.path != keepPath);
+      _pendingPalettes.removeWhere((key, _) => key.$1.path != keepPath);
+      _decodedBytes.removeWhere((key) => key.path != keepPath);
     } else {
       _generation++;
       _medium.clear();
       _large.clear();
       _pending.clear();
       _pendingBytes.clear();
+      _pendingPalettes.clear();
       _decodedBytes.clear();
-      _missing.clear();
     }
   }
 
   /// 按上限缩小图缓存，当前播放曲目的图始终保留。
   void trimSmall({required int keepEntries}) {
     final keepPath = AudioLibrary.instance.currentPlayingPath;
-    final keepPrefix = keepPath == null || keepPath.isEmpty
-        ? null
-        : '$keepPath|';
-    bool keep(String key) => keepPrefix != null && key.startsWith(keepPrefix);
+    bool keep(_StableCoverKey key) => key.bytes.path == keepPath;
     _small.trimToSize(keepEntries.clamp(0, 96), keep: keep);
   }
 
   void evictPath(String path) {
     _generation++;
-    final prefix = '$path|';
-    bool matches(String key) => key.startsWith(prefix);
+    bool matches(_StableCoverKey key) => key.bytes.path == path;
     _small.removeWhere(matches);
     _medium.removeWhere(matches);
     _large.removeWhere(matches);
     _pending.removeWhere((key, _) => matches(key));
-    _pendingBytes.removeWhere((key, _) => matches(key));
-    _decodedBytes.removeWhere(matches);
-    _missing.removeWhere(matches);
+    _pendingBytes.removeWhere((key, _) => key.path == path);
+    _pendingPalettes.removeWhere((key, _) => key.$1.path == path);
+    _decodedBytes.removeWhere((key) => key.path == path);
+    _missing.removeWhere((key) => key.path == path);
     _persistentWarmCompleted.removeWhere((key) => key.startsWith('$path|'));
     _persistentWarmPending.removeWhere((key) => key.startsWith('$path|'));
-    for (final configuration in _stableImageConfigurations) {
-      unawaited(
-        _StableCoverImage(
-          path: path,
-          width: configuration.$1,
-          height: configuration.$2,
-          pixelRatio: configuration.$3,
-          generation: _stableImageGeneration,
-        ).evict(),
-      );
+    for (final (width, height, ratio) in _stableImageConfigurations) {
+      PaintingBinding.instance.imageCache.evict((
+        bytes: _bytesKey(
+          path,
+          (width * ratio).round(),
+          (height * ratio).round(),
+          null,
+        ),
+        width: width,
+        height: height,
+        pixelRatio: ratio,
+        generation: _stableImageGeneration,
+      ));
     }
   }
 
@@ -1369,7 +1301,8 @@ class CoverImageCache {
     smallEntries: _small.length,
     mediumEntries: _medium.length,
     largeEntries: _large.length,
-    pendingRequests: _pending.length + _pendingBytes.length,
+    pendingRequests:
+        _pending.length + _pendingBytes.length + _pendingPalettes.length,
     hits: _hitCount,
     misses: _missCount,
     smallBytes: _smallBytes.values.fold(0, (a, b) => a + b),
@@ -1402,6 +1335,7 @@ class CoverImageCache {
     _large.clear();
     _pending.clear();
     _pendingBytes.clear();
+    _pendingPalettes.clear();
     _decodedBytes.clear();
     _missing.clear();
     _persistentWarmCompleted.clear();

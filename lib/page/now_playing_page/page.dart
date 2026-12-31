@@ -127,6 +127,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   final playbackService = PlayService.instance.playbackService;
   Uint8List? _nowPlayingCoverBytes;
   String? _nowPlayingCoverPath;
+  int? _nowPlayingCoverModified;
+  int? _coverDetailsToken;
   // 封面字节来源等级：0无 1小封面缩略 2详情封面 3高清缓存，只升不降。
   int _coverBytesLevel = 0;
   Timer? _coverDebounceTimer;
@@ -141,13 +143,12 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   bool _sessionShown = true;
   bool _backgroundIdle = false;
   bool _backgroundUsesCachedLargeCover = false;
+  final _coverBackgroundNotifier = RebuildNotifier();
   late final Listenable _backgroundListenable;
   Color? _dominantColor;
   List<Color>? _preExtractedPalette;
   String? _palettePath;
   final ColorExtractionService _colorService = ColorExtractionService();
-
-  /// 用于防重复：同一次切歌内只提取一次调色板
 
   void _bumpCursor() {
     _cursorHideTimer?.cancel();
@@ -163,6 +164,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   bool _isCoverRequestStale(int token, String expectedPath) {
     return token != _coverRequestToken ||
         playbackService.nowPlaying?.path != expectedPath ||
+        playbackService.nowPlaying?.modified != _nowPlayingCoverModified ||
         !_routeReady ||
         !mounted;
   }
@@ -175,29 +177,45 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     if (ready) {
       _scheduleCoverDetails();
     } else {
+      _coverRequestToken++;
       _coverDebounceTimer?.cancel();
     }
   }
 
-  void _scheduleCoverDetails({Duration delay = MotionDuration.xFast}) {
+  void _scheduleCoverDetails() {
     if (!PerfLayers.cover) return;
-    _coverDebounceTimer?.cancel();
     final path = _nowPlayingCoverPath;
-    if (!_routeReady || path == null) return;
+    if (!_routeReady ||
+        path == null ||
+        _coverDetailsToken == _coverRequestToken) {
+      return;
+    }
     if (_backgroundUsesCachedLargeCover &&
         _palettePath == path &&
         _preExtractedPalette != null) {
       return;
     }
     final token = _coverRequestToken;
-
-    _coverDebounceTimer = Timer(delay, () => _loadCoverDetails(token, path));
+    _coverDebounceTimer?.cancel();
+    _coverDebounceTimer = Timer(
+      MotionDuration.xFast,
+      () => _loadCoverDetails(token, path),
+    );
   }
 
-  Future<void> _loadCoverDetails(int token, String path) async {
+  Future<void> _loadCoverDetails(
+    int token,
+    String path, {
+    bool switching = false,
+  }) async {
     if (!PerfLayers.cover) return;
     final audio = playbackService.nowPlaying;
-    if (audio == null || _isCoverRequestStale(token, path)) return;
+    if (audio == null ||
+        _isCoverRequestStale(token, path) ||
+        _coverDetailsToken == token) {
+      return;
+    }
+    _coverDetailsToken = token;
     final modified = audio.modified;
     final cachedPalette = _colorService.getCachedPaletteForPath(
       path,
@@ -209,6 +227,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       cachedPalette,
     );
     if (_isCoverRequestStale(token, path)) return;
+    if (loaded.bytes == null && loaded.palette == null) return;
     CoverToneMetrics? tone;
     if (loaded.palette != null && loaded.palette!.isNotEmpty) {
       tone = _colorService.getCachedToneForPath(path, modified: modified);
@@ -217,8 +236,25 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       }
       if (_isCoverRequestStale(token, path)) return;
     }
-    _applyLoadedCover(path, modified, loaded.bytes, loaded.palette, tone: tone);
-    if (mounted) setState(() {});
+    final bytes = loaded.bytes;
+    final defer = switching && bytes != null && _coverBytesLevel < 2;
+    _applyLoadedCover(
+      path,
+      modified,
+      defer ? null : bytes,
+      loaded.palette,
+      tone: tone,
+    );
+    _coverBackgroundNotifier.rebuild();
+    if (defer) {
+      _coverDebounceTimer?.cancel();
+      _coverDebounceTimer = Timer(_coverSwitchDuration, () {
+        if (_isCoverRequestStale(token, path) || _coverBytesLevel >= 2) return;
+        _nowPlayingCoverBytes = bytes;
+        _coverBytesLevel = 2;
+        _coverBackgroundNotifier.rebuild();
+      });
+    }
     NowPlayingPerfProbe.instance.onCoverVisible(
       fromCache: cachedPalette != null && cachedPalette.isNotEmpty,
     );
@@ -230,7 +266,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     List<Color>? cachedPalette,
   ) async {
     if (cachedPalette != null && cachedPalette.isNotEmpty) {
-      final bytes = await CoverImageCache.instance.loadBytes(
+      final bytes = await CoverImageCache.instance.loadPhysicalBytes(
         path: path,
         modified: modified,
         width: 160,
@@ -244,21 +280,15 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     try {
       final result = await MediaMetadataService.instance.getPictureAndColors(
         path: path,
+        modified: modified,
         width: 160,
         height: 160,
         numColors: 8,
       );
       loadedBytes = result.bytes;
       rustColors = result.colors;
-      if (loadedBytes != null) {
-        CoverImageCache.instance.putDecodedBytes(
-          path: path,
-          width: 160,
-          height: 160,
-          bytes: loadedBytes,
-          modified: modified,
-        );
-      }
+    } catch (_) {
+      return (bytes: null, palette: null);
     } finally {
       developer.Timeline.finishSync();
     }
@@ -299,29 +329,27 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           modified: modified,
         );
       }
-      return;
-    }
-    if (bytes == null) {
-      _nowPlayingCoverBytes = null;
-      _coverBytesLevel = 0;
-      _dominantColor = null;
-      _preExtractedPalette = null;
-      _palettePath = null;
-      _backgroundUsesCachedLargeCover = false;
     }
   }
 
   void updateCover() {
-    final path = playbackService.nowPlaying?.path;
-    if (path == null) {
+    final audio = playbackService.nowPlaying;
+    if (audio == null) {
       _clearCoverIfNeeded();
       return;
     }
-    if (path == _nowPlayingCoverPath) return;
+    final path = audio.path;
+    if (path == _nowPlayingCoverPath &&
+        audio.modified == _nowPlayingCoverModified) {
+      return;
+    }
     _nowPlayingCoverPath = path;
-    // Keep the previous frame visible until this track's artwork is ready.
+    _nowPlayingCoverModified = audio.modified;
+    _nowPlayingCoverBytes = null;
+    _dominantColor = null;
+    _preExtractedPalette = null;
+    _palettePath = null;
     _backgroundUsesCachedLargeCover = false;
-    // 旧字节只当占位，来源等级归零，等这首的封面按等级重新升。
     _coverBytesLevel = 0;
     _coverDebounceTimer?.cancel();
     _songChangeTrimTimer?.cancel();
@@ -337,65 +365,11 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     });
     // 高清解码等过渡结束；取色用 160px 低清图，开销小，立即做，
     // 让背景换色与封面过渡同时展开，不再落后近一秒。
-    _loadCoverPaletteOnly(_coverRequestToken, path);
-  }
-
-  Future<void> _loadCoverPaletteOnly(int token, String path) async {
-    if (!PerfLayers.cover) return;
-    final audio = playbackService.nowPlaying;
-    if (audio == null || _isCoverRequestStale(token, path)) return;
-    final modified = audio.modified;
-    final cachedPalette = _colorService.getCachedPaletteForPath(
-      path,
-      modified: modified,
-    );
-    if (cachedPalette != null && cachedPalette.isNotEmpty) {
-      // 调色板缓存命中时走完整加载补齐 160px 字节即可，不需要单独处理。
-      _scheduleCoverDetails(delay: MotionDuration.xFast);
-      return;
+    if (_palettePath == path) {
+      _scheduleCoverDetails();
+    } else {
+      unawaited(_loadCoverDetails(_coverRequestToken, path, switching: true));
     }
-    developer.Timeline.startSync('cover.extractColors');
-    late final List<int> rustColors;
-    Uint8List? coverBytes;
-    try {
-      final result = await MediaMetadataService.instance.getPictureAndColors(
-        path: path,
-        width: 160,
-        height: 160,
-        numColors: 8,
-      );
-      rustColors = result.colors;
-      coverBytes = result.bytes;
-    } finally {
-      developer.Timeline.finishSync();
-    }
-    if (_isCoverRequestStale(token, path)) return;
-    if (rustColors.isNotEmpty) {
-      final palette = rustColors.map((argb) => Color(argb)).toList();
-      final tone = coverBytes == null
-          ? null
-          : await extractCoverToneMetrics(coverBytes);
-      if (_isCoverRequestStale(token, path)) return;
-      _dominantColor = palette.first;
-      _preExtractedPalette = palette;
-      _palettePath = path;
-      _colorService.cachePaletteForPath(
-        path,
-        palette,
-        modified: modified,
-        tone: tone,
-      );
-      if (PerfLayers.theme) {
-        ThemeProvider.instance.applySeedColorDirectly(
-          palette.first,
-          path,
-          modified: modified,
-        );
-      }
-      if (mounted) setState(() {});
-    }
-    // 高清封面和 160px 字节仍等过渡结束再补。
-    _scheduleCoverDetails(delay: _coverSwitchDuration);
   }
 
   void _clearCoverIfNeeded() {
@@ -407,6 +381,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     // 这里只需丢弃本页自己的封面引用，引擎 LRU 自会回收不再显示的图。
     setState(() {
       _nowPlayingCoverPath = null;
+      _nowPlayingCoverModified = null;
       _nowPlayingCoverBytes = null;
       _coverBytesLevel = 0;
       _dominantColor = null;
@@ -445,7 +420,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       return;
     }
     final smallBytes = aud.smallCoverBytes;
-    if (smallBytes != null) {
+    if (smallBytes != null && !PlaybackCoverImage.thumbnailFailed(smallBytes)) {
       _nowPlayingCoverBytes = smallBytes;
       _coverBytesLevel = 1;
     }
@@ -470,6 +445,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     SleepBlocker.instance.setPageVisible(true);
     SleepBlocker.instance.reevaluate();
     _backgroundListenable = Listenable.merge([
+      _coverBackgroundNotifier,
+      WindowRenderGate.instance.backgroundIdle,
       nowPlayingBackgroundModeNotifier,
       nowPlayingDynamicFlowingLightNotifier,
       nowPlayingAudioReactiveFlowNotifier,
@@ -521,6 +498,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     _cursorHideTimer?.cancel();
     _cursorHiddenNotifier.dispose();
     _routeReadyNotifier.dispose();
+    _coverBackgroundNotifier.dispose();
     _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
     CoverImageCache.instance.trimMemory(keepPath: _nowPlayingCoverPath);
     MemoryMonitorService.instance.trimLeftNowPlayingPage();
@@ -538,10 +516,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
           // 都会把全屏 shader 一起重画，实际变成按刷新率满帧绘制。
           RepaintBoundary(
             child: ListenableBuilder(
-              listenable: Listenable.merge([
-                _backgroundListenable,
-                WindowRenderGate.instance.backgroundIdle,
-              ]),
+              listenable: _backgroundListenable,
               builder: (context, _) {
                 _backgroundIdle =
                     WindowRenderGate.instance.backgroundIdle.value;
@@ -3160,10 +3135,12 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
   Uint8List? _immediateCover;
   String? _immediateCoverPath;
   MemoryImage? _cachedImmediateCoverImage;
-  String? _cachedImmediateCoverAlbum;
+  int? _coverModified;
 
   /// 上一次触发过封面过渡的曲目；切歌时过渡还没走完，不能解码高清封面。
   String? _coverSwitchPath;
+  int _decodeSize = 420;
+  double? _decodeRatio;
 
   bool get _routeReady {
     final animation = ModalRoute.of(context)?.animation;
@@ -3204,8 +3181,10 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
       return;
     }
     final path = nextAudio.path;
-    final cachedLargeCover = nextAudio.cachedLargeCover;
-    final switching = _coverSwitchPath != path;
+    final cachedLargeCover = nextAudio.cachedCoverAt(_decodeSize);
+    final switching =
+        _coverSwitchPath != path || _coverModified != nextAudio.modified;
+    _coverModified = nextAudio.modified;
     _coverSwitchPath = path;
     _applyImmediateCover(nextAudio, path, cachedLargeCover);
     if (_immediateCover == null) {
@@ -3229,7 +3208,8 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
       _immediateCover = null;
       _immediateCoverPath = null;
       _cachedImmediateCoverImage = null;
-      _cachedImmediateCoverAlbum = null;
+      _coverModified = null;
+      _coverSwitchPath = null;
     });
   }
 
@@ -3244,31 +3224,23 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
       _immediateCoverPath = path;
       _hiResCover = cachedLargeCover;
       _hiResCoverPath = cachedLargeCover == null ? null : path;
-      // 只有同专辑才沿用上一张；跨专辑宁可占位，也不让上一张顶着新歌。
-      if (bytes != null) {
-        _cachedImmediateCoverImage = MemoryImage(bytes);
-        _cachedImmediateCoverAlbum = nextAudio.album;
-      } else if (!_isSameAlbum(_cachedImmediateCoverAlbum, nextAudio.album)) {
-        _cachedImmediateCoverImage = null;
-        _cachedImmediateCoverAlbum = null;
-      }
+      _cachedImmediateCoverImage = bytes == null ? null : MemoryImage(bytes);
     });
   }
 
-  bool _isSameAlbum(String? left, String? right) {
-    final a = left?.trim().toLowerCase() ?? '';
-    final b = right?.trim().toLowerCase() ?? '';
-    return a.isNotEmpty && a == b;
-  }
+  bool _isCurrentCover(Audio audio, int token, String path) =>
+      mounted &&
+      token == _coverRequestToken &&
+      identical(playbackService.nowPlaying, audio) &&
+      audio.path == path &&
+      audio.modified == _coverModified;
 
   void _loadSmallCover(Audio nextAudio, int token, String path) {
     nextAudio.loadSmallCoverBytes().then((bytes) {
-      if (!mounted || token != _coverRequestToken) return;
-      if (playbackService.nowPlaying?.path != path) return;
+      if (!_isCurrentCover(nextAudio, token, path)) return;
       setState(() {
         _immediateCover = bytes;
         _cachedImmediateCoverImage = bytes != null ? MemoryImage(bytes) : null;
-        _cachedImmediateCoverAlbum = bytes != null ? nextAudio.album : null;
       });
     });
   }
@@ -3282,29 +3254,30 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
     _hiResDebounceTimer = Timer(
       switching ? _coverSwitchDuration : MotionDuration.xFast,
       () {
-        if (!mounted || token != _coverRequestToken) return;
-        nextAudio.largeCover.then((image) async {
-          if (!mounted || token != _coverRequestToken) return;
-          if (playbackService.nowPlaying?.path != path) return;
-          final dpr = MediaQuery.devicePixelRatioOf(context);
+        if (!_isCurrentCover(nextAudio, token, path)) return;
+        final size = _decodeSize;
+        final ratio = _decodeRatio;
+        bool isCurrent() =>
+            _isCurrentCover(nextAudio, token, path) &&
+            size == _decodeSize &&
+            ratio == _decodeRatio;
+        nextAudio.loadPlaybackCover(size).then((image) async {
+          if (!mounted || !isCurrent() || image == null) return;
           final watch = Stopwatch()..start();
-          if (image != null) {
-            await precacheImage(image, context);
-          }
+          var failed = false;
+          await precacheImage(image, context, onError: (_, _) => failed = true);
+          if (failed || !isCurrent()) return;
           watch.stop();
-          if (image != null) {
-            PerfProbe.event('cover.precache', {
-              'pathId': path.hashCode.toUnsigned(32).toRadixString(16),
-              'switching': switching,
-              'dpr': dpr,
-              'provider': image.runtimeType.toString(),
-              'ms': watch.elapsedMicroseconds / 1000,
-            });
-          }
-          if (!mounted || token != _coverRequestToken) return;
+          PerfProbe.event('cover.precache', {
+            'pathId': path.hashCode.toUnsigned(32).toRadixString(16),
+            'switching': switching,
+            'dpr': ratio,
+            'provider': image.runtimeType.toString(),
+            'ms': watch.elapsedMicroseconds / 1000,
+          });
           setState(() {
             _hiResCover = image;
-            _hiResCoverPath = image == null ? null : path;
+            _hiResCoverPath = path;
           });
         });
       },
@@ -3325,9 +3298,7 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
       _cachedImmediateCoverImage = _immediateCover != null
           ? MemoryImage(_immediateCover!)
           : null;
-      _cachedImmediateCoverAlbum = _cachedImmediateCoverImage == null
-          ? null
-          : audio.album;
+      _coverModified = audio.modified;
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3419,7 +3390,24 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
     double coverSize,
     bool heroEnabled,
   ) {
-    if (coverSize != _loggedCoverSize) {
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    if (coverSize != _loggedCoverSize || ratio != _decodeRatio) {
+      final size = coverSize.ceil().clamp(1, 420);
+      final audio = playbackService.nowPlaying;
+      if (_decodeRatio != null &&
+          audio != null &&
+          _routeReady &&
+          (size != _decodeSize || ratio != _decodeRatio)) {
+        _hiResDebounceTimer?.cancel();
+        _scheduleHiResCover(
+          audio,
+          _coverRequestToken,
+          audio.path,
+          switching: true,
+        );
+      }
+      _decodeSize = size;
+      _decodeRatio = ratio;
       _loggedCoverSize = coverSize;
       PerfProbe.event('cover.box', {
         'size': coverSize,
@@ -3529,11 +3517,11 @@ class __NowPlayingInfoState extends State<_NowPlayingInfo> {
             : FilterQuality.medium,
       );
     }
-    // 旧的图留在下面保持不透明，只让新的图淡入：低清换高清是「慢慢变清楚」，
-    // 不是「啪」一下换图；切歌时也不会中途整体发灰。
+    // 同一首歌从缩略图淡入高清图，换歌时卸下上一首的所有图层。
     return _PlaybackCoverFrame(
       scheme: scheme,
       child: AnimatedSwitcher(
+        key: ValueKey((nowPlayingPath, _coverModified)),
         duration: const Duration(milliseconds: 240),
         switchInCurve: Curves.easeOut,
         switchOutCurve: Curves.easeIn,

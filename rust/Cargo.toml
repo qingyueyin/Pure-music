@@ -21,6 +21,7 @@ windows-core = "0.57.0"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 windows = { version = "0.57.0", features = [
     "implement",
+    "Graphics_Imaging",
     "Media_Core",
     "Media_Playback",
     "Storage",

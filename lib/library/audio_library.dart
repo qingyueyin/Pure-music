@@ -2700,7 +2700,10 @@ class Audio {
   /// 小封面原始字节（48×48 PNG）：
   /// 列表 tile 同步检查此字段，已缓存则直接用 Image.memory 渲染，
   /// 不走 FutureBuilder，彻底避免闪烁。
-  Uint8List? _smallCoverBytes;
+  ({Object key, Uint8List bytes})? _smallCoverBytes;
+
+  Object get _smallCoverKey =>
+      CoverImageCache.instance.smallCoverKey(path, modified);
 
   /// 上一次封面被访问的时间戳，用于冷数据回收
   int _coverLastAccessMs = 0;
@@ -2816,7 +2819,7 @@ class Audio {
   }
 
   void _replaceMetadataFrom(Audio other) {
-    if (modified != other.modified) {
+    if (modified != other.modified || path != other.path) {
       evictCoverCacheIfPresent();
     }
     if (path != other.path) {
@@ -2991,12 +2994,8 @@ class Audio {
   /// 缓存ImageProvider实例，避免每次创建新实例导致Flutter ImageCache失效
   /// 缓存bytes时，每次加载图片都要重新解码，内存占用很大。快速滚动时能到700mb
   /// 缓存ImageProvider不用重新解码。快速滚动时最多250mb
-  ///
-  /// 先检查 _coverImage，命中直接返回同一实例；永不走 FFI
   Future<ImageProvider?> get cover async {
     _touchCoverAccess();
-    final cached = _coverImage?.target;
-    if (cached != null) return cached;
     final generation = _coverCacheGeneration;
     try {
       final data = await CoverImageCache.instance.get(
@@ -3020,18 +3019,20 @@ class Audio {
   /// 同步取已缓存的小封面字节（48×48 PNG）
   /// 用于列表 tile 同步渲染，零闪烁。
   Uint8List? get smallCoverBytes {
-    final bytes = _smallCoverBytes;
-    if (bytes != null) {
+    final cached = _smallCoverBytes;
+    if (cached != null && cached.key == _smallCoverKey) {
       _touchCoverAccess();
       AudioLibrary.instance._registerSmallCoverBytes(this);
+      return cached.bytes;
     }
-    return bytes;
+    return null;
   }
 
   /// 异步加载小封面字节并缓存在 [_smallCoverBytes] 中
   Future<Uint8List?> loadSmallCoverBytes() async {
     final cached = smallCoverBytes;
     if (cached != null) return cached;
+    final key = _smallCoverKey;
     final generation = _coverCacheGeneration;
     try {
       final bytes = await CoverImageCache.instance.loadBytes(
@@ -3040,11 +3041,11 @@ class Audio {
         width: 48,
         height: 48,
       );
-      if (generation != _coverCacheGeneration) {
+      if (generation != _coverCacheGeneration || key != _smallCoverKey) {
         return null;
       }
       if (bytes != null) {
-        _smallCoverBytes = bytes;
+        _smallCoverBytes = (key: key, bytes: bytes);
         _touchCoverAccess();
         AudioLibrary.instance._registerSmallCoverBytes(this);
       }
@@ -3056,8 +3057,15 @@ class Audio {
 
   /// 同步获取已缓存的封面（不触发异步加载）
   /// 用于需要立即显示封面的场景，避免异步等待导致的闪烁
-  ImageProvider? get cachedMediumCover => _mediumCoverImage?.target;
-  ImageProvider? get cachedLargeCover => _largeCoverImage?.target;
+  ImageProvider? get cachedMediumCover => cachedCoverAt(200);
+  ImageProvider? get cachedLargeCover => cachedCoverAt(420);
+
+  ImageProvider? cachedCoverAt(int size) => CoverImageCache.instance.getCached(
+    path: path,
+    modified: modified,
+    width: size,
+    height: size,
+  );
 
   /// Evict cover cache only when this Audio actually retains one.
   bool evictCoverCacheIfPresent() => evictCoverCache();
@@ -3104,8 +3112,6 @@ class Audio {
   /// 200 * 200
   Future<ImageProvider?> get mediumCover async {
     _touchCoverAccess();
-    final cached = _mediumCoverImage?.target;
-    if (cached != null) return cached;
     final generation = _coverCacheGeneration;
     try {
       final data = await CoverImageCache.instance.get(
@@ -3127,18 +3133,18 @@ class Audio {
   }
 
   /// now playing
-  /// size: 520 * devicePixelRatio（屏幕缩放大小）
-  Future<ImageProvider?> get largeCover async {
+  /// size: 420 * devicePixelRatio（屏幕缩放大小）
+  Future<ImageProvider?> get largeCover => loadPlaybackCover(420);
+
+  Future<ImageProvider?> loadPlaybackCover(int size) async {
     _touchCoverAccess();
-    final cached = _largeCoverImage?.target;
-    if (cached != null) return cached;
     final generation = _coverCacheGeneration;
     try {
       final data = await CoverImageCache.instance.get(
         path: path,
         modified: modified,
-        width: 420,
-        height: 420,
+        width: size,
+        height: size,
       );
       if (generation != _coverCacheGeneration) {
         if (data != null) unawaited(data.evict());

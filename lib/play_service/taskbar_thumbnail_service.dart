@@ -354,7 +354,7 @@ class TaskbarThumbnailService {
       final quickFuture = cachedQuickBytes != null
           ? Future<Uint8List?>.value(cachedQuickBytes)
           : audio.loadSmallCoverBytes();
-      final fullFuture = _loadFullCover(audio.path);
+      final fullFuture = _loadFullCover(audio);
       final quickBytes = await quickFuture;
       if (!_isCurrentCover(generation)) return;
       final quickPushed =
@@ -373,10 +373,11 @@ class TaskbarThumbnailService {
     }
   }
 
-  Future<Uint8List?> _loadFullCover(String path) async {
+  Future<Uint8List?> _loadFullCover(Audio audio) async {
     try {
       return await CoverImageCache.instance.loadPhysicalBytes(
-        path: path,
+        path: audio.path,
+        modified: audio.modified,
         width: _coverSize,
         height: _coverSize,
       );

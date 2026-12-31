@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 /// 播放中的曲目共用同一张缺省封面。裁剪与旋转由各自的封面框负责。
@@ -12,16 +14,49 @@ class PlaybackCoverImage extends StatelessWidget {
   final ImageProvider<Object>? image;
   final bool circle;
   final FilterQuality filterQuality;
+  // 只标记这份坏数据，字节释放后标记也随之消失。
+  static final _failedThumbnails = Expando<bool>();
+
+  static bool thumbnailFailed(Uint8List bytes) =>
+      _failedThumbnails[bytes] == true;
 
   @override
   Widget build(BuildContext context) {
-    if (image == null) return _vinyl(context);
+    final provider = image;
+    if (provider == null) return _vinyl(context);
+    if (provider is MemoryImage) {
+      if (thumbnailFailed(provider.bytes)) return _vinyl(context);
+      final ratio = MediaQuery.devicePixelRatioOf(context);
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final size = constraints.biggest.shortestSide;
+          final pixels = ((size.isFinite ? size : 48) * ratio).round();
+          if (pixels <= 0) return _vinyl(context);
+          return _image(
+            context,
+            ResizeImage(
+              provider,
+              width: pixels,
+              height: pixels,
+              policy: ResizeImagePolicy.fit,
+            ),
+          );
+        },
+      );
+    }
+    return _image(context, provider);
+  }
+
+  Widget _image(BuildContext context, ImageProvider provider) {
     return Image(
-      image: image!,
+      image: provider,
       fit: BoxFit.cover,
-      gaplessPlayback: true,
       filterQuality: filterQuality,
-      errorBuilder: (context, _, _) => _vinyl(context),
+      errorBuilder: (context, _, _) {
+        final source = image;
+        if (source is MemoryImage) _failedThumbnails[source.bytes] = true;
+        return _vinyl(context);
+      },
     );
   }
 

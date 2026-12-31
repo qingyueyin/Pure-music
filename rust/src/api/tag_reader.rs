@@ -1410,12 +1410,72 @@ fn _get_picture_by_lofty(path: &str) -> Option<Vec<u8>> {
     picture.or_else(|| read_picture_by_alternative(Path::new(path)))
 }
 
+fn decode_cover(bytes: &[u8], width: u32, height: u32) -> image::ImageResult<DynamicImage> {
+    // 先让系统解码器按目标尺寸取像素，避免并发请求各保留一份原图。
+    if let Some(image) = scaled_cover(bytes, width, height) {
+        return Ok(image);
+    }
+    let image = image::load_from_memory(bytes)?;
+    if image.width() <= width && image.height() <= height {
+        return Ok(image);
+    }
+    Ok(image.resize(width.max(1), height.max(1), imageops::FilterType::Triangle))
+}
+
+fn scaled_cover(bytes: &[u8], width: u32, height: u32) -> Option<DynamicImage> {
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
+        ColorManagementMode, ExifOrientationMode,
+    };
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+
+    let (w, h) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    if w == 0 || h == 0 || (w <= width && h <= height) {
+        return None;
+    }
+    let scale = (width as f64 / w as f64).min(height as f64 / h as f64);
+    let target_w = ((w as f64 * scale).round() as u32).max(1);
+    let target_h = ((h as f64 * scale).round() as u32).max(1);
+    let _guard = WinRtWorkerGuard::initialize()?;
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    let writer = DataWriter::CreateDataWriter(&stream).ok()?;
+    writer.WriteBytes(bytes).ok()?;
+    writer.StoreAsync().ok()?.get().ok()?;
+    writer.DetachStream().ok()?;
+    stream.Seek(0).ok()?;
+    let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.get().ok()?;
+    let transform = BitmapTransform::new().ok()?;
+    transform.SetScaledWidth(target_w).ok()?;
+    transform.SetScaledHeight(target_h).ok()?;
+    transform
+        .SetInterpolationMode(BitmapInterpolationMode::Fant)
+        .ok()?;
+    let pixels = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Rgba8,
+            BitmapAlphaMode::Straight,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )
+        .ok()?
+        .get()
+        .ok()?
+        .DetachPixelData()
+        .ok()?;
+    image::RgbaImage::from_raw(target_w, target_h, pixels.to_vec()).map(DynamicImage::ImageRgba8)
+}
+
 pub(crate) fn get_embedded_picture_from_path(
     path: &str,
     width: u32,
     height: u32,
 ) -> Option<Vec<u8>> {
-    let cache_key = _picture_cache_key(path, width, height);
+    let cache_key = format!("{}|embedded", _picture_cache_key(path, width, height));
     // 同一首歌同一尺寸命中就交缓存副本，避免托盘反复解码封面。
     if let Ok(cache_lock) = PICTURE_CACHE
         .get_or_init(|| Mutex::new(VecDeque::new()))
@@ -1432,19 +1492,7 @@ pub(crate) fn get_embedded_picture_from_path(
     }
 
     let picture = _get_picture_by_lofty(path)?;
-    let loaded = image::load_from_memory(&picture).ok()?;
-    let ratio = loaded.width() as f32 / loaded.height() as f32;
-    let (result_width, result_height) = if ratio > 1.0 {
-        (width, (width as f32 / ratio).round() as u32)
-    } else {
-        ((height as f32 * ratio).round() as u32, height)
-    };
-    let resized = imageops::resize(
-        &loaded,
-        result_width.max(1),
-        result_height.max(1),
-        imageops::FilterType::Triangle,
-    );
+    let resized = decode_cover(&picture, width, height).ok()?;
     let mut output = Cursor::new(Vec::new());
     resized
         .write_to(&mut output, image::ImageFormat::Png)
@@ -1470,13 +1518,14 @@ type PictureCache = OnceLock<Mutex<VecDeque<(String, Vec<u8>)>>>;
 static PICTURE_CACHE: PictureCache = OnceLock::new();
 
 fn _picture_cache_key(path: &str, width: u32, height: u32) -> String {
-    let modified_secs = fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
+    let metadata = fs::metadata(path).ok();
+    let size = metadata.as_ref().map_or(0, |m| m.len());
+    let modified = metadata
+        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{path}|{modified_secs}|{width}x{height}")
+    format!("{path}|{modified}|{size}|{width}x{height}")
 }
 
 fn evict_picture_cache_for_path(path: &str) {
@@ -1508,7 +1557,7 @@ pub fn get_picture_and_colors(
             }
         },
     };
-    let loaded = match image::load_from_memory(&pic) {
+    let loaded = match decode_cover(&pic, width, height) {
         Ok(loaded) => loaded,
         Err(err) => {
             log::warn!(target: "tag", "fail to decode cover: {}", err);
@@ -1525,21 +1574,8 @@ pub fn get_picture_and_colors(
             vec![]
         }
     };
-    let ratio = loaded.width() as f32 / loaded.height() as f32;
-    let (rw, rh) = if ratio > 1.0 {
-        (width, (width as f32 / ratio).round() as u32)
-    } else {
-        ((height as f32 * ratio).round() as u32, height)
-    };
-    let resized = image::imageops::resize(
-        &loaded,
-        rw.max(1),
-        rh.max(1),
-        image::imageops::FilterType::Triangle,
-    );
-    drop(loaded);
     let mut buf = std::io::Cursor::new(Vec::new());
-    let resized_png = if resized.write_to(&mut buf, image::ImageFormat::Png).is_ok() {
+    let resized_png = if loaded.write_to(&mut buf, image::ImageFormat::Png).is_ok() {
         Some(buf.into_inner())
     } else {
         None
@@ -1575,48 +1611,29 @@ pub fn get_picture_from_path(path: String, width: u32, height: u32) -> Option<Ve
             }
         });
 
-    if let Some(pic) = &pic_option {
-        if let Ok(loaded_pic) = image::load_from_memory(pic) {
-            // 计算新的宽高，保持原比例
-            let pic_ratio = loaded_pic.width() as f32 / loaded_pic.height() as f32;
-
-            let (result_width, result_height) = if pic_ratio > 1.0 {
-                (width, (width as f32 / pic_ratio).round() as u32)
-            } else {
-                ((height as f32 * pic_ratio).round() as u32, height)
-            };
-
-            let resized_img = imageops::resize(
-                &loaded_pic,
-                result_width,
-                result_height,
-                imageops::FilterType::Triangle,
-            );
-
-            let mut output = Cursor::new(Vec::new());
-            let rgb = image::DynamicImage::ImageRgba8(resized_img).to_rgb8();
-            if rgb.write_to(&mut output, image::ImageFormat::Jpeg).is_ok() {
-                let out = output.into_inner();
-                if let Ok(mut cache) = PICTURE_CACHE
-                    .get_or_init(|| Mutex::new(VecDeque::new()))
-                    .lock()
-                {
-                    if let Some(pos) = cache.iter().position(|(k, _)| k == &cache_key) {
-                        cache.remove(pos);
-                    }
-                    cache.push_front((cache_key, out.clone()));
-                    while cache.len() > PICTURE_CACHE_CAPACITY {
-                        cache.pop_back();
-                    }
-                }
-                return Some(out);
-            }
-            // 已经能解码时不要把原图大图送回界面
-            return None;
+    let pic = pic_option?;
+    let rgb = match decode_cover(&pic, width, height) {
+        Ok(image) => image.into_rgb8(),
+        // 其他格式仍交给界面解码，已确认损坏的封面不落盘。
+        Err(image::ImageError::Unsupported(_)) => return Some(pic),
+        Err(_) => return None,
+    };
+    let mut output = Cursor::new(Vec::new());
+    rgb.write_to(&mut output, image::ImageFormat::Jpeg).ok()?;
+    let out = output.into_inner();
+    if let Ok(mut cache) = PICTURE_CACHE
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+    {
+        if let Some(pos) = cache.iter().position(|(k, _)| k == &cache_key) {
+            cache.remove(pos);
+        }
+        cache.push_front((cache_key, out.clone()));
+        while cache.len() > PICTURE_CACHE_CAPACITY {
+            cache.pop_back();
         }
     }
-
-    pic_option
+    Some(out)
 }
 
 fn is_lyric_item_key(key: &ItemKey) -> bool {

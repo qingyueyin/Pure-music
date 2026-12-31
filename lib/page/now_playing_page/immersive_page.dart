@@ -333,6 +333,7 @@ class _ImmersiveCoverThumbnail extends StatefulWidget {
 
 class _ImmersiveCoverThumbnailState extends State<_ImmersiveCoverThumbnail> {
   ImageProvider<Object>? _cover;
+  int _coverRequest = 0;
   final playbackService = PlayService.instance.playbackService;
   bool _exiting = false;
 
@@ -350,14 +351,17 @@ class _ImmersiveCoverThumbnailState extends State<_ImmersiveCoverThumbnail> {
     if (_exiting) return;
 
     final nextAudio = playbackService.nowPlaying;
+    final request = ++_coverRequest;
+    final size = widget.size.ceil();
+    final modified = nextAudio?.modified;
     // 新歌没有缓存时立即回退，避免在异步读取期间展示上一首的封面。
-    setState(() => _cover = nextAudio?.cachedMediumCover);
+    setState(() => _cover = nextAudio?.cachedCoverAt(size));
     if (nextAudio == null || _cover != null) return;
 
-    nextAudio.mediumCover.then((image) {
+    nextAudio.loadPlaybackCover(size).then((image) {
       if (!mounted || _exiting || image == null) return;
+      if (request != _coverRequest || nextAudio.modified != modified) return;
       if (!identical(playbackService.nowPlaying, nextAudio)) return;
-      precacheImage(image, context);
       setState(() => _cover = image);
     });
   }
