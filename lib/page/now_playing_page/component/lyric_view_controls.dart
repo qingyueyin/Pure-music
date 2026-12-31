@@ -32,6 +32,7 @@ class LyricViewController extends ChangeNotifier {
   }
 
   bool _disposed = false;
+  Timer? _saveTimer;
   bool _isListening = false;
   bool offsetAdjusting = false;
   String? _offsetTrackPath;
@@ -169,6 +170,7 @@ class LyricViewController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _saveTimer?.cancel();
     _isListening = false;
     PlayService.instance.playbackService.nowPlayingNotifier.removeListener(
       _handleOffsetTrackChanged,
@@ -223,6 +225,13 @@ class LyricViewController extends ChangeNotifier {
   ZhConversionMode get zhConversionMode =>
       AppSettings.instance.zhConversionMode;
 
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 250), () {
+      unawaited(AppPreference.instance.save());
+    });
+  }
+
   void switchLyricTextAlign() {
     lyricTextAlign = switch (lyricTextAlign) {
       LyricTextAlign.left => LyricTextAlign.center,
@@ -230,7 +239,7 @@ class LyricViewController extends ChangeNotifier {
       LyricTextAlign.right => LyricTextAlign.left,
     };
     nowPlayingPagePref.lyricTextAlign = lyricTextAlign;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
@@ -241,7 +250,7 @@ class LyricViewController extends ChangeNotifier {
     translationFontSize = lyricFontSize - 4;
     nowPlayingPagePref.lyricFontSize = lyricFontSize;
     nowPlayingPagePref.translationFontSize = translationFontSize;
-    AppPreference.instance.save();
+    _scheduleSave();
     LyricsLinePainter.clearPool();
     notifyListeners();
   }
@@ -253,7 +262,7 @@ class LyricViewController extends ChangeNotifier {
     translationFontSize = lyricFontSize - 4;
     nowPlayingPagePref.lyricFontSize = lyricFontSize;
     nowPlayingPagePref.translationFontSize = translationFontSize;
-    AppPreference.instance.save();
+    _scheduleSave();
     LyricsLinePainter.clearPool();
     notifyListeners();
   }
@@ -261,35 +270,35 @@ class LyricViewController extends ChangeNotifier {
   void toggleLyricTranslation() {
     showLyricTranslation = !showLyricTranslation;
     nowPlayingPagePref.showLyricTranslation = showLyricTranslation;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
   void setShowLyricTranslation(bool value) {
     showLyricTranslation = value;
     nowPlayingPagePref.showLyricTranslation = value;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
   void setShowLyricRoman(bool value) {
     showLyricRoman = value;
     nowPlayingPagePref.showLyricRoman = value;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
   void setShowLyricDuet(bool value) {
     showLyricDuet = value;
     nowPlayingPagePref.showLyricDuet = value;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
   void toggleLyricRoman() {
     showLyricRoman = !showLyricRoman;
     nowPlayingPagePref.showLyricRoman = showLyricRoman;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
@@ -297,14 +306,14 @@ class LyricViewController extends ChangeNotifier {
     if (position == rubyPosition) return;
     rubyPosition = position;
     nowPlayingPagePref.rubyPosition = position;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
   void toggleLyricBlur() {
     enableLyricBlur = !enableLyricBlur;
     nowPlayingPagePref.enableLyricBlur = enableLyricBlur;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 
@@ -313,7 +322,7 @@ class LyricViewController extends ChangeNotifier {
     if (nextWeight == lyricFontWeight) return;
     lyricFontWeight = nextWeight;
     nowPlayingPagePref.lyricFontWeight = lyricFontWeight;
-    AppPreference.instance.save();
+    _scheduleSave();
     notifyListeners();
   }
 

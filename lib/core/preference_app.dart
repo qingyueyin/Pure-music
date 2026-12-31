@@ -119,8 +119,7 @@ class AppPreference {
   Map<String, dynamic>? _rawPrefMap;
 
   /// 文件里记录的上次运行版本号，升级维护用来判断是否刚升级
-  String? get rawVersion =>
-      _rawPrefMap == null ? null : _rawPrefMap!['version'] as String?;
+  String? get rawVersion => _normalizedNullableString(_rawPrefMap?['version']);
 
   void applyStoredMap(Map<String, dynamic> prefMap) {
     _rawPrefMap = prefMap;
@@ -226,53 +225,45 @@ class AppPreference {
     folderAliases = _folderAliasesFromStoredValue(prefMap['folderAliases']);
   }
 
+  Map<String, dynamic> _settingsMap() => {
+    ...?_rawPrefMap,
+    'version': AppSettings.version,
+    'audiosPagePref': audiosPagePref.toMap(),
+    'artistsPagePref': artistsPagePref.toMap(),
+    'artistDetailPagePref': artistDetailPagePref.toMap(),
+    'albumsPagePref': albumsPagePref.toMap(),
+    'albumDetailPagePref': albumDetailPagePref.toMap(),
+    'foldersPagePref': foldersPagePref.toMap(),
+    'folderDetailPagePref': folderDetailPagePref.toMap(),
+    'playlistsPagePref': playlistsPagePref.toMap(),
+    'playlistDetailPagePref': playlistDetailPagePref.toMap(),
+    'remotePagePref': remotePagePref.toMap(),
+    'startPage': startPage,
+    'sidebarExpanded': sidebarExpanded,
+    'taskbarPlaybackControls': taskbarPlaybackControls,
+    'taskbarCoverPreview': taskbarCoverPreview,
+    'taskbarCoverScale': taskbarCoverScale,
+    'playbackPref': playbackPref.toMap(),
+    'nowPlayingPagePref': nowPlayingPagePref.toMap(),
+    'customCpFeedbackKey': customCpFeedbackKey,
+    'updateRepoSlug': updateRepoSlug,
+    'updateChannel': updateChannel,
+    'autoCheckUpdate': autoCheckUpdate,
+    'downloadProxy': downloadProxy,
+    'lastUpdateCheckTime': lastUpdateCheckTime,
+    'lastSeenUpdateTag': lastSeenUpdateTag,
+    'updateCheckUrls': updateCheckUrls,
+    'userFolders': userFolders,
+    'excludedFolderPaths': excludedFolderPaths,
+    'folderAliases': folderAliases,
+  }..remove('taskbarThumbnailCover');
+
   Future<bool> save() async {
     try {
-      final settingsDir = await getSettingsDir();
-      final appPreferencePath = path.join(
-        settingsDir.path,
+      return await AppSettings.writeSettingsFile(
         'app_preference.json',
+        json.encode(_settingsMap()),
       );
-
-      final prefMap = _rawPrefMap != null
-          ? Map<String, dynamic>.from(_rawPrefMap!)
-          : <String, dynamic>{};
-      prefMap.remove('taskbarThumbnailCover');
-      prefMap['version'] = AppSettings.version;
-      prefMap.addAll({
-        'audiosPagePref': audiosPagePref.toMap(),
-        'artistsPagePref': artistsPagePref.toMap(),
-        'artistDetailPagePref': artistDetailPagePref.toMap(),
-        'albumsPagePref': albumsPagePref.toMap(),
-        'albumDetailPagePref': albumDetailPagePref.toMap(),
-        'foldersPagePref': foldersPagePref.toMap(),
-        'folderDetailPagePref': folderDetailPagePref.toMap(),
-        'playlistsPagePref': playlistsPagePref.toMap(),
-        'playlistDetailPagePref': playlistDetailPagePref.toMap(),
-        'remotePagePref': remotePagePref.toMap(),
-        'startPage': startPage,
-        'sidebarExpanded': sidebarExpanded,
-        'taskbarPlaybackControls': taskbarPlaybackControls,
-        'taskbarCoverPreview': taskbarCoverPreview,
-        'taskbarCoverScale': taskbarCoverScale,
-        'playbackPref': playbackPref.toMap(),
-        'nowPlayingPagePref': nowPlayingPagePref.toMap(),
-        'customCpFeedbackKey': customCpFeedbackKey,
-        'updateRepoSlug': updateRepoSlug,
-        'updateChannel': updateChannel,
-        'autoCheckUpdate': autoCheckUpdate,
-        'downloadProxy': downloadProxy,
-        'lastUpdateCheckTime': lastUpdateCheckTime,
-        'lastSeenUpdateTag': lastSeenUpdateTag,
-        'updateCheckUrls': updateCheckUrls,
-        'userFolders': userFolders,
-        'excludedFolderPaths': excludedFolderPaths,
-        'folderAliases': folderAliases,
-      });
-
-      final prefJson = json.encode(prefMap);
-      await writeTextFileAtomically(appPreferencePath, prefJson);
-      return true;
     } catch (err, trace) {
       log.settings.error('legacy', err.toString(), stackTrace: trace);
       return false;
@@ -281,15 +272,10 @@ class AppPreference {
 
   Future<bool> savePlaybackOnly() async {
     try {
-      final settingsDir = await getSettingsDir();
-      final playbackPrefPath = path.join(
-        settingsDir.path,
+      return await AppSettings.writeSettingsFile(
         'playback_pref.json',
+        json.encode(playbackPref.toMap()),
       );
-
-      final prefJson = json.encode(playbackPref.toMap());
-      await writeTextFileAtomically(playbackPrefPath, prefJson);
-      return true;
     } catch (err, trace) {
       log.settings.error('legacy', err.toString(), stackTrace: trace);
       return false;
@@ -297,22 +283,32 @@ class AppPreference {
   }
 
   Future<void> loadPlaybackOnly() async {
-    try {
-      final settingsDir = await getSettingsDir();
-      final playbackPrefPath = path.join(
-        settingsDir.path,
-        'playback_pref.json',
-      );
-
-      if (File(playbackPrefPath).existsSync()) {
-        final prefJson = await File(playbackPrefPath).readAsString();
-        final prefMap = json.decode(prefJson);
-        instance.playbackPref = PlaybackPreference.fromMap(prefMap);
-        await instance._applyPlaybackPositionCheckpoint(playbackPrefPath);
-      }
-    } catch (err, trace) {
-      log.settings.error('legacy', err.toString(), stackTrace: trace);
-    }
+    await AppSettings.readSettingsFile(
+      'playback_pref.json',
+      (map) {
+        final stored = _rawPrefMap?['playbackPref'];
+        if (stored is Map<String, dynamic>) {
+          // 空预设列表表示主动清空。换歌时不能沿用旧歌的进度和队列。
+          if (map['eqPresets'] is! List) map.remove('eqPresets');
+          final changedTrack =
+              map.containsKey('lastAudioPath') &&
+              map['lastAudioPath'] != stored['lastAudioPath'];
+          for (final entry in stored.entries) {
+            if (changedTrack && entry.key.startsWith('last')) continue;
+            map.putIfAbsent(entry.key, () => entry.value);
+          }
+        }
+        playbackPref = PlaybackPreference.fromMap(map);
+      },
+      finishLoading: () async {
+        try {
+          await _applyPlaybackPositionCheckpoint();
+        } catch (err, trace) {
+          log.settings.error('legacy', err.toString(), stackTrace: trace);
+        }
+      },
+      snapshot: () => playbackPref.toMap(),
+    );
   }
 
   Future<void> savePlaybackPositionCheckpoint({
@@ -354,15 +350,13 @@ class AppPreference {
     }
   }
 
-  Future<void> _applyPlaybackPositionCheckpoint(
-    String playbackPrefPath,
-  ) async {
+  Future<void> _applyPlaybackPositionCheckpoint() async {
     final settingsDir = await getSettingsDir();
     final checkpoint = File(
       path.join(settingsDir.path, _playbackPositionCheckpointFile),
     );
     if (!await checkpoint.exists()) return;
-    final playbackFile = File(playbackPrefPath);
+    final playbackFile = File(path.join(settingsDir.path, 'playback_pref.json'));
     if (!await playbackFile.exists()) return;
     if (!(await checkpoint.stat()).modified.isAfter(
       (await playbackFile.stat()).modified,
@@ -374,38 +368,27 @@ class AppPreference {
     final audioPath = map['audioPath'];
     final positionSeconds = map['positionSeconds'];
     if (audioPath is! String ||
-        audioPath != instance.playbackPref.lastAudioPath ||
+        audioPath != playbackPref.lastAudioPath ||
         positionSeconds is! num ||
         !positionSeconds.isFinite ||
         positionSeconds <= 0) {
       return;
     }
-    instance.playbackPref.lastPositionSeconds = positionSeconds.toDouble();
+    playbackPref.lastPositionSeconds = positionSeconds.toDouble();
   }
 
   static Future<void> read() async {
-    try {
-      final settingsDir = await getSettingsDir();
-      final appPreferencePath = path.join(
-        settingsDir.path,
-        'app_preference.json',
+    await AppSettings.readSettingsFile(
+      'app_preference.json',
+      instance.applyStoredMap,
+      finishLoading: instance.loadPlaybackOnly,
+      snapshot: instance._settingsMap,
+    );
+    if (instance.userFolders.isEmpty) {
+      log.settings.info(
+        'legacy',
+        'userFolders is empty, will be set after first folder scan',
       );
-
-      final prefJson = await File(appPreferencePath).readAsString();
-      final Map<String, dynamic> prefMap = json.decode(prefJson);
-      instance.applyStoredMap(prefMap);
-      // 用独立保存的 playback_pref.json 覆盖最新播放状态
-      // （_persistLastSession 写入的是 playback_pref.json 而非 app_preference.json）
-      await instance.loadPlaybackOnly();
-
-      if (instance.userFolders.isEmpty) {
-        log.settings.info(
-          'legacy',
-          'userFolders is empty, will be set after first folder scan',
-        );
-      }
-    } catch (err, trace) {
-      log.settings.error('legacy', err.toString(), stackTrace: trace);
     }
   }
 

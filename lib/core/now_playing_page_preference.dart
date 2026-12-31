@@ -100,6 +100,7 @@ class NowPlayingPagePreference {
       look.fontWeight,
       look.enableBlur,
       showLyricRoman: look.showRoman,
+      showLyricDuet: look.showDuet,
       rubyPosition: look.rubyPosition,
       enableLyricGlow: look.enableGlow,
       liftStyle: look.liftStyle,
@@ -213,11 +214,11 @@ class NowPlayingPagePreference {
   _lyricLiftFromMap(Map<String, dynamic> map) {
     return (
       rubyPosition:
-          RubyPosition.fromString((map['rubyPosition'] as String?) ?? '') ??
+          RubyPosition.fromString(_normalizedString(map['rubyPosition'])) ??
           RubyPosition.below,
       enableGlow: _normalizedBool(map['enableLyricGlow'], defaultValue: true),
       liftStyle:
-          LyricLiftStyle.fromString((map['liftStyle'] as String?) ?? '') ??
+          LyricLiftStyle.fromString(_normalizedString(map['liftStyle'])) ??
           LyricLiftStyle.vertical,
       liftPeak: _normalizedBoundedDouble(
         map['liftPeak'],
@@ -226,9 +227,7 @@ class NowPlayingPagePreference {
         max: 6.0,
       ),
       staggerStyle:
-          LyricStaggerStyle.fromString(
-            (map['staggerStyle'] as String?) ?? '',
-          ) ??
+          LyricStaggerStyle.fromString(_normalizedString(map['staggerStyle'])) ??
           LyricStaggerStyle.smooth,
     );
   }

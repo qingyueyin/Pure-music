@@ -75,10 +75,16 @@ String? normalizedPathSetting(Object? value) {
   if (uri != null && uri.scheme.toLowerCase() == 'file') {
     final host = uri.host.toLowerCase();
     if ((host.isEmpty || host == 'localhost') && uri.path == '/') return null;
-    if (host == 'localhost') {
-      return uri.replace(host: '').toFilePath(windows: true);
+    try {
+      return (host == 'localhost' ? uri.replace(host: '') : uri)
+          .toFilePath(windows: true);
+    } on UnsupportedError {
+      return null;
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
     }
-    return uri.toFilePath(windows: true);
   }
   return normalized;
 }

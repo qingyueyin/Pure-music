@@ -13,6 +13,7 @@ import 'package:pure_music/core/zh_converter.dart';
 import 'package:pure_music/services/native/platform_service.dart';
 import 'package:pure_music/lyric/lyric_source.dart';
 import 'package:pure_music/lyric/lyric_tag_word_format.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:github/github.dart';
 import 'package:path/path.dart' as path;
@@ -123,10 +124,13 @@ Future<void> _verifyWritableDirectory(Directory directory) async {
   }
 }
 
-Future<Directory> getSettingsDir() async {
+Future<Directory> _settingsDirectory() async {
   final root = await getAppDataDir();
-  return Directory(path.join(root.path, 'settings')).create(recursive: true);
+  return Directory(path.join(root.path, 'settings'));
 }
+
+Future<Directory> getSettingsDir() async =>
+    (await _settingsDirectory()).create(recursive: true);
 
 final Map<String, Future<void>> _atomicWriteQueues = <String, Future<void>>{};
 
@@ -134,8 +138,6 @@ Future<void> _writeTextFileAtomicallyNow(
   String filePath,
   String content,
 ) async {
-  final target = File(filePath);
-  await target.parent.create(recursive: true);
   final tmpPath = '$filePath.tmp.${DateTime.now().microsecondsSinceEpoch}.$pid';
   final tmp = File(tmpPath);
   try {
@@ -177,6 +179,7 @@ Future<void> _writeQueuedTextFile({
         await previous;
       } catch (_) {}
     }
+    await File(filePath).parent.create(recursive: true);
     await _writeTextFileAtomicallyNow(filePath, content);
   } finally {
     if (identical(_atomicWriteQueues[queueKey], current())) {
@@ -264,6 +267,12 @@ LyricMatchMode? lyricMatchModeFromSettings(
   }
   return null;
 }
+
+typedef _SettingsSnapshot = ({
+  String local,
+  List<int>? original,
+  bool backupPending,
+});
 
 class AppSettings {
   static final rebuildNotifier = RebuildNotifier();
@@ -495,11 +504,15 @@ class AppSettings {
 
   static AppSettings get instance => _instance;
 
-  static String? _startupNotice;
+  static final _startupNotices = <String>[];
+  static const _lockWait = Duration(seconds: 1);
+  static final _settingsQueues = <String, Future<void>>{};
+  static final _snapshots = <String, _SettingsSnapshot>{};
 
   static String? takeStartupNotice() {
-    final notice = _startupNotice;
-    _startupNotice = null;
+    if (_startupNotices.isEmpty) return null;
+    final notice = _startupNotices.join('\n');
+    _startupNotices.clear();
     return notice;
   }
 
@@ -526,22 +539,6 @@ class AppSettings {
 
   AppSettings._();
 
-  static Future<void> _readFromJsonOld(Map<String, dynamic> settingsMap) async {
-    _readThemeMotionHotkeySettings(settingsMap);
-    _readBackgroundGlassSettings(settingsMap);
-    _readLegacyArtistSeparator(settingsMap);
-    _readLyricPreferenceSettings(settingsMap);
-    _readWindowPlaybackSettings(settingsMap);
-  }
-
-  static void _readLegacyArtistSeparator(Map<String, dynamic> settingsMap) {
-    final oldSep = settingsMap['ArtistSeparator'];
-    if (oldSep != null) {
-      _instance.artistSeparator = normalizedArtistSeparators(oldSep);
-    }
-    _instance.syncArtistSplitPattern();
-  }
-
   @visibleForTesting
   static Future<void> readFromSettingsMapForTest(
     Map<String, dynamic> settingsMap,
@@ -550,9 +547,6 @@ class AppSettings {
   static Future<void> _readFromSettingsMap(
     Map<String, dynamic> settingsMap,
   ) async {
-    if (settingsMap['Version'] == null) {
-      return _readFromJsonOld(settingsMap);
-    }
     _readThemeMotionHotkeySettings(settingsMap);
     _readLyricPreferenceSettings(settingsMap);
     _readLyricConversionAndDelaySettings(settingsMap);
@@ -1278,8 +1272,8 @@ class AppSettings {
     Map<String, dynamic> settingsMap,
   ) {
     final dls = settingsMap['DesktopLyricFontSize'];
-    if (dls != null) {
-      _instance.desktopLyricFontSize = (dls as num).clamp(12, 60).toDouble();
+    if (dls is num && dls.isFinite) {
+      _instance.desktopLyricFontSize = dls.clamp(12, 60).toDouble();
     }
 
     final dlg = settingsMap['DesktopLineGap'];
@@ -1288,25 +1282,18 @@ class AppSettings {
     }
 
     final dts = settingsMap['DesktopTranslationFontSize'];
-    if (dts != null) {
-      _instance.desktopTranslationFontSize = (dts as num)
-          .clamp(8, 48)
-          .toDouble();
+    if (dts is num && dts.isFinite) {
+      _instance.desktopTranslationFontSize = dts.clamp(8, 48).toDouble();
     }
 
     final dlfw = settingsMap['DesktopLyricFontWeight'];
-    if (dlfw != null) {
-      _instance.desktopLyricFontWeight = ((dlfw as num).toInt()).clamp(
-        100,
-        900,
-      );
+    if (dlfw is num && dlfw.isFinite) {
+      _instance.desktopLyricFontWeight = dlfw.toInt().clamp(100, 900);
     }
 
     final dbo = settingsMap['DesktopBackgroundOpacity'];
-    if (dbo != null) {
-      _instance.desktopBackgroundOpacity = (dbo as num)
-          .clamp(0.0, 1.0)
-          .toDouble();
+    if (dbo is num && dbo.isFinite) {
+      _instance.desktopBackgroundOpacity = dbo.clamp(0.0, 1.0).toDouble();
     }
 
     final dfo = settingsMap['DesktopFontOpacity'];
@@ -1315,8 +1302,8 @@ class AppSettings {
     }
 
     final dlta = settingsMap['DesktopLyricTextAlign'];
-    if (dlta != null) {
-      _instance.desktopLyricTextAlign = ((dlta as num).toInt()).clamp(0, 3);
+    if (dlta is num && dlta.isFinite) {
+      _instance.desktopLyricTextAlign = dlta.toInt().clamp(0, 3);
     }
     if (!_instance.desktopShowDoubleLine &&
         _instance.desktopLyricTextAlign == 3) {
@@ -1336,15 +1323,18 @@ class AppSettings {
         ) ??
         LyricStaggerStyle.smooth;
 
-    if (settingsMap.containsKey('DesktopTextColor')) {
-      _instance.desktopPlayedColor = settingsMap['DesktopTextColor'] as int?;
-    }
-    if (settingsMap.containsKey('DesktopPlayedColor')) {
-      _instance.desktopPlayedColor = settingsMap['DesktopPlayedColor'] as int?;
+    if (settingsMap.containsKey('DesktopPlayedColor') ||
+        settingsMap.containsKey('DesktopTextColor')) {
+      _instance.desktopPlayedColor = normalizedOptionalColorSetting(
+        settingsMap.containsKey('DesktopPlayedColor')
+            ? settingsMap['DesktopPlayedColor']
+            : settingsMap['DesktopTextColor'],
+      );
     }
     if (settingsMap.containsKey('DesktopUnplayedColor')) {
-      _instance.desktopUnplayedColor =
-          settingsMap['DesktopUnplayedColor'] as int?;
+      _instance.desktopUnplayedColor = normalizedOptionalColorSetting(
+        settingsMap['DesktopUnplayedColor'],
+      );
     }
 
     final dftc = settingsMap['DesktopFollowThemeColor'];
@@ -1409,36 +1399,301 @@ class AppSettings {
     }
   }
 
-  static Future<void> readFromJson() async {
-    String? settingsPath;
-    try {
-      final dir = await getSettingsDir();
-      settingsPath = path.join(dir.path, 'settings.json');
+  static Future<void> readFromJson() => readSettingsFile(
+    'settings.json',
+    _readFromSettingsMap,
+    snapshot: () => _instance._settingsMap(_instance.isWindowMaximized),
+  );
 
-      final settingsStr = File(settingsPath).readAsStringSync();
-      Map<String, dynamic> settingsMap = json.decode(settingsStr);
-      await _readFromSettingsMap(settingsMap);
-    } catch (err, trace) {
-      log.settings.error('legacy', err.toString(), stackTrace: trace);
-      var backedUp = false;
-      if (settingsPath != null) {
+  static Future<void> _acquireLock(
+    RandomAccessFile lock,
+    Stopwatch wait,
+  ) async {
+    while (wait.elapsed < _lockWait) {
+      try {
+        await lock.lock(FileLock.exclusive);
+        return;
+      } on FileSystemException catch (err) {
+        // Windows ERROR_LOCK_VIOLATION，其他错误直接返回给调用方。
+        if (err.osError?.errorCode != 33) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+    throw TimeoutException('等待设置文件锁超时', _lockWait);
+  }
+
+  static Future<T> _withSettingsFile<T>(
+    String name,
+    Future<T> Function(File) action,
+  ) async {
+    final wait = Stopwatch()..start();
+    final previous = _settingsQueues[name];
+    final done = Completer<void>();
+    _settingsQueues[name] = done.future;
+    try {
+      if (previous != null) await previous.timeout(_lockWait);
+      final dir = await _settingsDirectory();
+      final source = File(path.join(dir.path, name));
+      // 原子替换会换掉文件句柄，锁必须放在独立文件上。
+      final lockFile = File('${source.path}.lock');
+      RandomAccessFile lock;
+      try {
+        lock = await lockFile.open(mode: FileMode.append);
+      } on PathNotFoundException {
+        await dir.create(recursive: true);
+        lock = await lockFile.open(mode: FileMode.append);
+      }
+      try {
+        await _acquireLock(lock, wait);
+        return await action(source);
+      } finally {
+        await lock.close();
+      }
+    } finally {
+      // 排队超时也不能让后续请求越过仍在写盘的前一个请求。
+      done.complete(previous);
+    }
+  }
+
+  static Map<String, dynamic> _decodeSettings(String text) {
+    final map = jsonDecode(text);
+    if (map is! Map<String, dynamic>) {
+      throw const FormatException('Expected a settings object');
+    }
+    return map;
+  }
+
+  static Future<void> readSettingsFile(
+    String name,
+    FutureOr<void> Function(Map<String, dynamic>) apply, {
+    Future<void> Function()? finishLoading,
+    required Map<String, Object?> Function() snapshot,
+  }) async {
+    List<int>? original;
+    var backupPending = false;
+    var readFailed = false;
+    try {
+      await _withSettingsFile(name, (source) async {
+        if (!await source.exists()) return;
+        final bytes = await source.readAsBytes();
+        original = bytes;
         try {
-          final source = File(settingsPath);
-          if (await source.exists()) {
-            await source.copy('$settingsPath.bak');
-            backedUp = true;
-          }
-        } catch (backupErr, backupTrace) {
+          await apply(_decodeSettings(utf8.decode(bytes)));
+        } catch (err, trace) {
           log.settings.error(
             'legacy',
-            'settings.json backup failed: $backupErr',
-            stackTrace: backupTrace,
+            '$name 读取失败 (${err.runtimeType})',
+            stackTrace: trace,
           );
+          backupPending = !await _recoverSettings(source, bytes, err, apply);
+        }
+      });
+    } on TimeoutException {
+      readFailed = true;
+      _startupNotices.add('$name 正被占用，读取超时，请稍后重新启动');
+    } on FileSystemException catch (err, trace) {
+      readFailed = true;
+      log.settings.error(
+        'legacy',
+        '$name 读取失败 (${err.runtimeType})',
+        stackTrace: trace,
+      );
+      _startupNotices.add('$name 读取失败，请检查磁盘空间和权限');
+    }
+    if (finishLoading != null) await finishLoading();
+    if (readFailed && _snapshots.containsKey(name)) return;
+    _snapshots[name] = (
+      local: jsonEncode(snapshot()),
+      original: original,
+      backupPending: backupPending,
+    );
+  }
+
+  static Future<bool> _recoverSettings(
+    File source,
+    List<int> bytes,
+    Object err,
+    FutureOr<void> Function(Map<String, dynamic>) apply,
+  ) async {
+    final name = path.basename(source.path);
+    String? backup;
+    try {
+      backup = await _backupSettingsFile(source, bytes);
+    } catch (backupErr, backupTrace) {
+      log.settings.error(
+        'legacy',
+        '$name 备份失败 (${backupErr.runtimeType})',
+        stackTrace: backupTrace,
+      );
+    }
+    _startupNotices.add(
+      backup == null
+          ? '$name 读取和备份失败，已暂停保存该文件，请检查磁盘空间和权限后重新保存'
+          : '部分设置无法读取，原文件已备份为 $backup',
+    );
+    if (err is FormatException) {
+      try {
+        final text = utf8.decode(bytes, allowMalformed: true);
+        final recovered = _recoverSettingsFields(text);
+        if (recovered.isNotEmpty) await apply(recovered);
+      } catch (error, stack) {
+        log.settings.error(
+          'legacy',
+          '$name 恢复失败 (${error.runtimeType})',
+          stackTrace: stack,
+        );
+      }
+    }
+    return backup != null;
+  }
+
+  static Future<String> _backupSettingsFile(
+    File source,
+    List<int> bytes,
+  ) async {
+    var target = File('${source.path}.bak');
+    for (var i = 1; await target.exists(); i++) {
+      if (listEquals(bytes, await target.readAsBytes())) {
+        return path.basename(target.path);
+      }
+      target = File('${source.path}.$i.bak');
+    }
+    final tmp = File('${target.path}.tmp.$pid');
+    try {
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(target.path);
+    } catch (_) {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      rethrow;
+    }
+    return path.basename(target.path);
+  }
+
+  // 仅在整份 JSON 解码失败后，逐个解码边界清晰的顶层字段。
+  static Map<String, dynamic> _recoverSettingsFields(String text) {
+    final result = <String, dynamic>{};
+    final input = text.trimLeft();
+    if (!input.startsWith('{')) return result;
+    var start = 1;
+    var depth = 0;
+    var quoted = false;
+    for (var i = start; i <= input.length; i++) {
+      final c = i == input.length ? '}' : input[i];
+      if (quoted) {
+        if (c == '\\') i++;
+        if (c == '"') quoted = false;
+      } else if (c == '"') {
+        quoted = true;
+      } else if (c == '{' || c == '[') {
+        depth++;
+      } else if (depth == 0 && (c == ',' || c == '}')) {
+        try {
+          final field = input.substring(start, i);
+          if (!field.contains('\uFFFD')) result.addAll(jsonDecode('{$field}'));
+        } on FormatException {
+          // 跳过坏字段，继续读下一个。
+        }
+        if (c == '}') break;
+        start = i + 1;
+      } else if (c == '}' || c == ']') {
+        if (depth == 0) break;
+        depth--;
+      }
+    }
+    return result;
+  }
+
+  static void _mergeChanges(
+    Map<String, dynamic> disk,
+    Map<String, dynamic> before,
+    Map<String, dynamic> after,
+  ) {
+    for (final key in before.keys) {
+      if (!after.containsKey(key)) disk.remove(key);
+    }
+    final previousTrack = before['lastAudioPath'];
+    final storedTrack = disk['lastAudioPath'];
+    for (final entry in after.entries) {
+      final key = entry.key;
+      final old = before[key];
+      final value = entry.value;
+      // 换歌时整组替换队列和进度，避免把旧歌进度写到新歌。
+      if (previousTrack != null && key.startsWith('last')) {
+        if (previousTrack != after['lastAudioPath']) {
+          disk[key] = value;
+          continue;
+        }
+        if (storedTrack != previousTrack) continue;
+      }
+      if (old is Map<String, dynamic> && value is Map<String, dynamic>) {
+        final current = disk[key];
+        if (current is Map<String, dynamic>) {
+          _mergeChanges(current, old, value);
+          continue;
         }
       }
-      _startupNotice = backedUp
-          ? '设置读取失败，已恢复默认设置；原文件已备份为 settings.json.bak'
-          : '设置读取失败，已恢复默认设置；原文件备份失败，详情见日志';
+      if (old == value && before.containsKey(key)) continue;
+      if ((old is List || old is Map) && jsonEncode(old) == jsonEncode(value)) {
+        continue;
+      }
+      disk[key] = value;
+    }
+  }
+
+  static Future<String?> _settingsToWrite(
+    File source,
+    _SettingsSnapshot? base,
+    String content,
+  ) async {
+    final List<int> bytes;
+    try {
+      bytes = await source.readAsBytes();
+    } on PathNotFoundException {
+      return content;
+    }
+    if (base != null && listEquals(bytes, base.original)) {
+      if (base.backupPending) await _backupSettingsFile(source, bytes);
+      return content;
+    }
+    final Map<String, dynamic> disk;
+    try {
+      final text = utf8.decode(bytes);
+      if (text == base?.local) return content;
+      disk = _decodeSettings(text);
+    } on FormatException {
+      await _backupSettingsFile(source, bytes);
+      return content;
+    }
+    if (base == null) return content;
+    if (content == base.local) return null;
+    _mergeChanges(disk, _decodeSettings(base.local), _decodeSettings(content));
+    return jsonEncode(disk);
+  }
+
+  static Future<bool> writeSettingsFile(String name, String content) async {
+    try {
+      return await _withSettingsFile(name, (source) async {
+        final output = await _settingsToWrite(source, _snapshots[name], content);
+        if (output == null) return true;
+        await _writeTextFileAtomicallyNow(source.path, output);
+        // 合进来的其他实例设置不算本地修改。
+        _snapshots[name] = (local: content, original: null, backupPending: false);
+        return true;
+      });
+    } on TimeoutException {
+      final message = '$name 正被占用，设置未保存，请稍后重试';
+      log.settings.error('legacy', message);
+      showTextOnSnackBar(message, variant: ToastVariant.error);
+      return false;
+    } on FileSystemException catch (err, trace) {
+      log.settings.error(
+        'legacy',
+        '$name 保存失败 (${err.runtimeType})',
+        stackTrace: trace,
+      );
+      return false;
     }
   }
 
@@ -1571,8 +1826,36 @@ class AppSettings {
     'MidiSoundfontPath': midiSoundfontPath,
   };
 
-  Future<void> _writeSettingsFile(
-    Map<String, Object?> settingsMap, {
+  Map<String, Object?> _settingsMap(bool maximized) {
+    final position = windowPosition;
+    final placement = windowPlacementPx;
+    return {
+      ..._themeMotionHotkeySettingsMap(),
+      ..._lyricSettingsMap(),
+      ..._desktopLyricSettingsMap(),
+      ..._materialAppearanceSettingsMap(),
+      'IsWindowMaximized': maximized,
+      ..._windowFontPlaybackSettingsMap(),
+      'WindowSize': encodedWindowSizeSetting(
+        windowSize.width,
+        windowSize.height,
+      ),
+      if (position != null)
+        'WindowPosition': encodedWindowPositionSetting(
+          position.dx,
+          position.dy,
+        ),
+      if (placement != null)
+        'WindowPlacementPx': encodedWindowPlacementPxSetting(
+          placement.x,
+          placement.y,
+          placement.width,
+          placement.height,
+        ),
+    };
+  }
+
+  Future<bool> _writeSettingsFile({
     required bool isMaximized,
     required bool isFullScreen,
     required bool isMinimized,
@@ -1601,32 +1884,12 @@ class AppSettings {
       sizeToSave.width,
       sizeToSave.height,
     ]);
-    sizeToSave = Size(normalizedSize.width, normalizedSize.height);
-    windowSize = sizeToSave;
-    settingsMap['WindowSize'] = encodedWindowSizeSetting(
-      sizeToSave.width,
-      sizeToSave.height,
+    windowSize = Size(normalizedSize.width, normalizedSize.height);
+    windowPosition = positionToSave;
+    return writeSettingsFile(
+      'settings.json',
+      json.encode(_settingsMap(isMaximized)),
     );
-    if (positionToSave != null) {
-      windowPosition = positionToSave;
-      settingsMap['WindowPosition'] = encodedWindowPositionSetting(
-        positionToSave.dx,
-        positionToSave.dy,
-      );
-    }
-    final placementPx = windowPlacementPx;
-    if (placementPx != null) {
-      settingsMap['WindowPlacementPx'] = encodedWindowPlacementPxSetting(
-        placementPx.x,
-        placementPx.y,
-        placementPx.width,
-        placementPx.height,
-      );
-    }
-    final settingsStr = json.encode(settingsMap);
-    final dir = await getSettingsDir();
-    final settingsPath = path.join(dir.path, 'settings.json');
-    await writeTextFileAtomically(settingsPath, settingsStr);
   }
 
   Future<bool> saveSettings() async {
@@ -1634,21 +1897,11 @@ class AppSettings {
       final isMaximized = await windowManager.isMaximized();
       final isFullScreen = await windowManager.isFullScreen();
       final isMinimized = await windowManager.isMinimized();
-      final settingsMap = <String, Object?>{
-        ..._themeMotionHotkeySettingsMap(),
-        ..._lyricSettingsMap(),
-        ..._desktopLyricSettingsMap(),
-        ..._materialAppearanceSettingsMap(),
-        'IsWindowMaximized': isMaximized,
-        ..._windowFontPlaybackSettingsMap(),
-      };
-      await _writeSettingsFile(
-        settingsMap,
+      return await _writeSettingsFile(
         isMaximized: isMaximized,
         isFullScreen: isFullScreen,
         isMinimized: isMinimized,
       );
-      return true;
     } catch (err, trace) {
       log.settings.error('legacy', err.toString(), stackTrace: trace);
       return false;

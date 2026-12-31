@@ -795,6 +795,9 @@ class _EntryState extends State<Entry>
       value: ThemeProvider.instance,
       builder: (context, _) {
         final theme = Provider.of<ThemeProvider>(context);
+        final useDark = theme.themeMode == ThemeMode.dark ||
+            (theme.themeMode == ThemeMode.system &&
+                MediaQuery.platformBrightnessOf(context) == Brightness.dark);
         return Listener(
           onPointerDown: _onPointerDown,
           child: MaterialApp.router(
@@ -806,11 +809,7 @@ class _EntryState extends State<Entry>
             ),
             theme: fromSchemeAndFontFamily(
               fontFamily: theme.fontFamily,
-              colorScheme: theme.lightScheme,
-            ),
-            darkTheme: fromSchemeAndFontFamily(
-              fontFamily: theme.fontFamily,
-              colorScheme: theme.darkScheme,
+              colorScheme: useDark ? theme.darkScheme : theme.lightScheme,
             ),
             themeAnimationDuration: Duration.zero,
             themeAnimationCurve: Curves.easeInOutCubic,

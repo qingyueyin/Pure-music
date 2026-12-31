@@ -426,15 +426,13 @@ Future<bool> _loadSettingsAndCaches(
   Directory settingsDir,
 ) async {
   CoverImageCache.instance.configure(indexPath: supportPath);
+  await AppSettings.readFromJson();
   if (File(path.join(settingsDir.path, 'settings.json')).existsSync()) {
-    await AppSettings.readFromJson();
     await loadPrefFont();
   }
-  if (File(path.join(settingsDir.path, 'app_preference.json')).existsSync()) {
-    await AppPreference.read();
-    // 升级后的一次性轻量维护（日志过期清理 + WAL checkpoint）
-    await UpgradeMaintenance.runIfNeeded();
-  }
+  await AppPreference.read();
+  // 升级后的一次性轻量维护（日志过期清理 + WAL checkpoint）
+  await UpgradeMaintenance.runIfNeeded();
   await HotkeysHelper.registerHotKeys();
   await AlbumColorCache.instance.init();
   try {

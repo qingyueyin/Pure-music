@@ -98,7 +98,7 @@ class EqPreset {
 }
 
 List<EqPreset> _eqPresetsFromStoredValue(Object? value) {
-  if (value is! Iterable) return const [];
+  if (value is! Iterable) return [];
   return _uniqueEqPresets(
     value.map(_eqPresetFromStoredValue).whereType<EqPreset>(),
   );
@@ -376,21 +376,7 @@ bool _looksLikeFolderPath(String value) {
       RegExp(r'^[A-Za-z]:').hasMatch(normalized);
 }
 
-String _normalizedFolderPath(String value) {
-  final normalized = value.trim();
-  final uri = Uri.tryParse(normalized);
-  if (uri != null && uri.scheme.toLowerCase() == 'file') {
-    final host = uri.host.toLowerCase();
-    if ((host.isEmpty || host == 'localhost') && uri.path == '/') {
-      return '';
-    }
-    if (host == 'localhost') {
-      return uri.replace(host: '').toFilePath(windows: true);
-    }
-    return uri.toFilePath(windows: true);
-  }
-  return normalized;
-}
+String _normalizedFolderPath(String value) => normalizedPathSetting(value) ?? '';
 
 String _normalizedNonEmptyString(
   Object? value, {

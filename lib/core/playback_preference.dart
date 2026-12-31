@@ -228,7 +228,7 @@ class PlaybackPreference {
       transitionFadeInMs: transition.fadeInMs,
       sleepTimerAction:
           SleepTimerAction.fromString(
-            (map['sleepTimerAction'] as String?) ?? '',
+            _normalizedString(map['sleepTimerAction']),
           ) ??
           SleepTimerAction.pause,
       sharedOutputDevice: _normalizedOutputDeviceName(
